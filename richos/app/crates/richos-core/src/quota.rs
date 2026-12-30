@@ -1556,7 +1556,7 @@ impl Service {
             view.first_label = Some(in_use.label);
         }
         view.api_credits = self.credit_status(&readings, now);
-        if view.api_credits.selected.is_some() || view.api_credits.remaining_plan.is_some() {
+        if view.api_credits.selected.is_some() {
             view.held_until = None;
             view.admission = Admission::Ready;
             view.release = None;

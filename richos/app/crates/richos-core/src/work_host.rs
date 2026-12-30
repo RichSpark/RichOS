@@ -582,9 +582,10 @@ impl WorkHost {
             let Some(quota) = quota else { return false };
             // Only the input that was actually refused needs to wait for
             // a safe move. A different live lease does not block new input.
-            while quota.wait_for_balance(&stopped) {
-                if quota.billing_account().id == hold.account || backend.lease.lock().unwrap().as_ref()
-                    .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref())) {
+            while !quota.is_shutdown() && !stopped() {
+                if !quota.team_balance_paused() && (quota.billing_account().id == hold.account
+                    || backend.lease.lock().unwrap().as_ref()
+                        .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref()))) {
                     return true;
                 }
                 std::thread::sleep(crate::upstream::SystemRetryClock::POLL);
@@ -819,7 +820,6 @@ impl WorkHost {
             return Some(until);
         }
         let view = quota.view_at(at);
-        if view.api_credits.remaining_plan.as_deref() == Some(id) { return None; }
         view.accounts.iter().find(|row| row.id == id).and_then(|row| row.exhausted_until)
             .or(view.held_until).filter(|until| *until > at)
     }
@@ -1396,7 +1396,7 @@ impl WorkHost {
     }
 
     fn balance_paused(&self) -> bool {
-        self.quota.lock().unwrap().as_ref().is_some_and(|q| q.balance_paused())
+        self.quota.lock().unwrap().as_ref().is_some_and(|q| q.team_balance_paused())
     }
 
     pub fn wake_messages(self: &Arc<Self>, binding: &ThreadBinding) {

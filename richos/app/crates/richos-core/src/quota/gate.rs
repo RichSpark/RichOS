@@ -62,16 +62,19 @@ enum Call { Reading, Dispatch, Helper }
 /// account used up, or the setting on Pause, where the five-hour line pauses the team and moves
 /// nobody) there is no switch, and the hold holds the helper as before.
 fn decide_call(state: &Path, account: Option<&str>, call: Call, now: u64) -> (Admission, Option<super::stagger::Release>) {
-    // An API lease has no subscription windows, even if publication failed.
-    if account.is_some_and(super::credits::is_api) {
+    let api = account.is_some_and(super::credits::is_api);
+    let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
+        return (if api { Admission::Ready } else { Admission::Unknown }, None);
+    };
+    // A still-running credit lease can outlive its balance. Its team calls
+    // then use the same plan gate as a lease that never had credits.
+    if api && !view.api_credits.connections.values().any(|c|
+        Some(c.route.as_str()) == account && c.stopped == Some(super::credits::Failure::Balance)) {
         return (Admission::Ready, None);
     }
-    let Ok(view) = read_json::<View>(&state.join("claude-quota.json")) else {
-        return (Admission::Unknown, None);
-    };
     // A busy lease can still name the depleted plan. Admit its dispatches
     // and helpers on the team's selection. A reading of that plan stays held.
-    if (view.api_credits.selected.is_some() || view.api_credits.remaining_plan.is_some()) && (account.is_none() || !matches!(call, Call::Reading)) {
+    if view.api_credits.selected.is_some() && (account.is_none() || !matches!(call, Call::Reading)) {
         return (Admission::Ready, None);
     }
     let carries_on = matches!(call, Call::Helper) && view.accounts.len() > 1 && account.is_some_and(|id|
@@ -1334,6 +1337,20 @@ mod tests {
         gate(&dispatch, &state, &scope, "1", Duration::ZERO, Duration::ZERO).unwrap();
         service.credit_preferences(Some(true), None).unwrap();
         assert!(gate(&dispatch, &state, &scope, "1", Duration::ZERO, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn api_credits_parity_pauses_dispatch_on_both_leases() {
+        let (_root, service, state, scope) = setup();
+        atomic_write(&scope, &json!({"version":1,"actions_allowed":true})).unwrap();
+        let key = super::super::credits::fixture(&service, "1");
+        publish(&service, 3_600_000);
+        service.credit_failed(&key, super::super::credits::Failure::Balance);
+        let dispatch = json!({"tool_name":"Agent","session_id":"stu","tool_use_id":"new"});
+        for account in ["1", &key] {
+            assert!(gate(&dispatch, &state, &scope, account, Duration::ZERO, Duration::ZERO).is_err());
+            assert!(!decide_call(&state, Some(account), Call::Helper, crate::util::now_millis()).0.allows_work());
+        }
     }
 
     #[test]

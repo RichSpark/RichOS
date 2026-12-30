@@ -48,6 +48,7 @@ pub struct Status {
     pub selected: Option<String>,
     #[serde(default)]
     pub plans_out: bool,
+    /// Room for Rich after the team has paused. Never overrides team admission.
     #[serde(default)]
     pub remaining_plan: Option<String>,
     #[serde(default)]
@@ -248,11 +249,7 @@ fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Res
     match &credits.selected {
         Some(id) if id == owner && connection.available(now) && stored.available(now) => Ok(true),
         None if !credits.plans_out && command.get_args().next() == Some("--print".as_ref()) => {
-            let accounts = crate::claude_accounts::Accounts::open(dir)?;
-            let plan = match credits.remaining_plan {
-                Some(id) => accounts.list().into_iter().find(|a| a.id == id).ok_or_else(changed)?,
-                None => accounts.in_use(),
-            };
+            let plan = crate::claude_accounts::Accounts::open(dir)?.in_use();
             command.env(super::gate::ACCOUNT_ENV, &plan.id);
             let original = || std::env::var_os("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR").map(Into::into);
             if let Some(folder) = plan.folder.or_else(original) {
@@ -531,13 +528,12 @@ impl Service {
                     .is_some_and(|c| c.available(now))
             })
             .map(|a| a.id.clone());
-        // Early handoff chooses credits when possible. If the credits are
-        // empty the remaining plan capacity is still usable, including by Stu.
+        // Every plan has reached the team's line. Only Rich can use the
+        // remaining room. A balance refusal is not a fresh plan window.
+        status.plans_out = true;
         if empty && status.selected.is_none() {
             status.remaining_plan = room;
-        }
-        status.plans_out = status.remaining_plan.is_none();
-        if empty && status.plans_out && status.selected.is_none() {
+            if status.remaining_plan.is_some() { return status; }
             status.balance_pause = Some(BalancePause {
                 sign_in: plan_at.is_none(),
                 plan_at,
@@ -575,6 +571,12 @@ impl Service {
                 .is_some()
     }
 
+    pub(crate) fn team_balance_paused(&self) -> bool {
+        if !self.balance_stopped() { return false; }
+        let status = self.credit_status(&self.readings(), crate::util::now_millis());
+        status.plans_out && status.selected.is_none()
+    }
+
     pub(crate) fn wait_for_balance(&self, stopped: &dyn Fn() -> bool) -> bool {
         while self.balance_paused() {
             if self.is_shutdown() || stopped() {
@@ -596,11 +598,11 @@ impl Service {
     pub(crate) fn check_balance_at(&self, now: u64, needed: impl FnOnce() -> bool, check: impl FnOnce(&str) -> bool) {
         if !self.balance_stopped() { return; }
         let status = self.credit_status(&self.readings(), now);
-        if !status.plans_out && status.remaining_plan.is_none() {
+        if !status.plans_out {
             self.clear_balance(None);
             return;
         }
-        if status.balance_pause.is_none() { return; }
+        if status.selected.is_some() { return; }
         let Some(c) = status.connections.values()
             .filter(|c| c.enabled && c.stopped == Some(Failure::Balance))
             .min_by_key(|c| c.retry_at)
@@ -1239,6 +1241,62 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
         assert_eq!(s.billing_account().id, "1");
     }
 
+    fn plan_window(used: f64) -> Vec<Window> {
+        vec![Window { id: "five_hour".into(), label: "5h".into(), used_percent: used,
+            resets_at: Some(now_millis() + 3_600_000), duration_ms: 18_000_000 }]
+    }
+
+    #[test]
+    fn api_credits_parity_rich_and_team() {
+        let mut differences = Vec::new();
+        // Each pair is (Rich, team). Default automatic pause is 93%.
+        for (used, expected) in [
+            //     no credits          working credits          empty credits
+            (90., [("plan", "plan"), ("plan", "plan"),       ("plan", "plan")]),
+            (94., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
+            (99., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
+            (100.,[("wait", "wait"), ("credits", "credits"), ("wait", "wait")]),
+        ] {
+            for (credits, want) in ["none", "working", "empty"].into_iter().zip(expected) {
+                let root = Scratch::new();
+                let s = Service::open(root.path()).unwrap();
+                let key = (credits != "none").then(|| fixture(&s, "1"));
+                let now = now_millis();
+                s.before_turn("1", Some((plan_window(used), now)));
+                if credits == "empty" {
+                    s.credit_failed(key.as_ref().unwrap(), Failure::Balance);
+                }
+                let route = if is_api(&s.billing_account().id) { "credits" } else { "plan" };
+                let gate = gate::admission(&root.path().join("engine-state"), now + 1);
+                let team = if gate.allows_work() { route } else { "wait" };
+                // With no connection a full plan gets the ordinary provider refusal.
+                let rich = if s.balance_paused() || (credits == "none" && used == 100.
+                    && s.limit_reached("1", Some(now + 3_600_000)) == crate::claude_accounts::AfterLimit::NoRoom)
+                { "wait" } else { route };
+                eprintln!("{used}% {credits}: Rich {rich}, team {team}");
+                if (rich, team) != want || gate.allows_work() != s.view().admission.allows_work() {
+                    differences.push((used, credits, want, (rich, team)));
+                }
+            }
+        }
+        assert!(differences.is_empty(), "{differences:?}");
+    }
+
+    #[test]
+    fn api_credits_parity_early_stop_is_not_a_fresh_plan() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let key = fixture(&s, "1");
+        s.before_turn("1", Some((plan_window(94.), now_millis())));
+        s.credit_failed(&key, Failure::Balance);
+        let status = s.view().api_credits;
+        assert!(status.plans_out && status.history.back_at.is_none());
+        assert_eq!(status.history.changes[0].event, "balance");
+        let due = status.connections["1"].retry_at.unwrap();
+        s.check_balance_at(due, || true, |_| true);
+        assert_eq!(s.billing_account().id, key);
+    }
+
     #[test]
     fn api_credits_balance_uses_room_after_early_handoff() {
         for (id, used) in [("five_hour", 94.), ("seven_day", 99.)] {
@@ -1256,7 +1314,8 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
             s.check_balance_at(now, || true, |_| panic!("the plan has room"));
             assert!(!s.balance_paused());
             assert_eq!(s.billing_account().id, "1");
-            assert!(gate::admission(&root.path().join("engine-state"), now).allows_work());
+            assert!(!gate::admission(&root.path().join("engine-state"), now).allows_work());
+            assert!(s.team_balance_paused());
             s.before_turn("1", Some((windows(100.), now + 1)));
             assert!(s.balance_paused());
             let home = s.accounts.add("Home").unwrap();
