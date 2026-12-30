@@ -1,4 +1,5 @@
 """Offline rendering and viewing for ordinary Three.js project files."""
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -127,17 +128,19 @@ def draw(scripts, assets, first, count, output, active):
     require(len(payload) <= 24 * 1024 * 1024, "oversized renderer input")
     active()
     # Use a seekable input so Stop also works while a long clip is being encoded.
-    with tempfile.TemporaryFile(dir=output.parent) as request, tempfile.TemporaryFile(dir=output.parent) as errors:
+    with (tempfile.TemporaryFile(dir=output.parent) as request,
+          tempfile.TemporaryFile(dir=output.parent) as errors,
+          output.open("w+b") if still else nullcontext(subprocess.PIPE) as target):
         request.write(payload)
         request.seek(0)
         encoder = None
-        renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=subprocess.PIPE,
+        renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=target,
                                     stderr=errors)
         try:
             if still:
-                data = finish(renderer, active)
-                require(data.startswith(b"\x89PNG\r\n\x1a\n"), "unreadable picture")
-                output.write_bytes(data)
+                finish(renderer, active)
+                target.seek(0)
+                require(target.read(8) == b"\x89PNG\r\n\x1a\n", "unreadable picture")
             else:
                 encoder = subprocess.Popen([*FFMPEG, "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
                                             "-i", "pipe:0", "-an", *HD_COLOR, "-c:v", "h264_videotoolbox", "-allow_sw", "1",

@@ -25,9 +25,19 @@ static void fail(NSError *error) {
                         arguments:@{@"index": @(self.index)}
                           inFrame:nil inContentWorld:WKContentWorld.pageWorld
                 completionHandler:^(id result, NSError *error) {
-        if (error || ![result isKindOfClass:NSString.class] || [result length] > 16000000) fail(error);
-        NSData *bytes = [[NSData alloc] initWithBase64EncodedString:result options:0];
-        if (!bytes.length || fwrite(bytes.bytes, 1, bytes.length, stdout) != bytes.length) exit(5);
+        if (error || ![result isKindOfClass:NSString.class] || ![result length]) fail(error);
+        // WebKit has already returned the full string. Decode in complete base64
+        // groups so the next copy stays bounded even for a dense frame.
+        NSString *encoded = result;
+        const NSUInteger chunk = 1024 * 1024;
+        for (NSUInteger pos = 0; pos < encoded.length; pos += chunk) {
+            @autoreleasepool {
+                NSRange range = NSMakeRange(pos, MIN(chunk, encoded.length - pos));
+                NSString *part = [encoded substringWithRange:range];
+                NSData *bytes = [[NSData alloc] initWithBase64EncodedString:part options:0];
+                if (!bytes.length || fwrite(bytes.bytes, 1, bytes.length, stdout) != bytes.length) exit(5);
+            }
+        }
         self.index++;
         [self nextFrame];
     }];

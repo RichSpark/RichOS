@@ -158,11 +158,12 @@ def work(root, state, thread, args, media, active):
                 source = [read(local(root, n)).decode() for n in args["scripts"]]
                 files = {n:base64.b64encode(read(local(root, n))).decode() for n in args.get("assets", [])}
                 media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active)
+            preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
             active()
             os.replace(result, out)
         blocks.append({"type":"text", "text":str(out)})
-        if out.suffix.lower() == ".png":
-            blocks.append(image(read(out)))
+        if preview is not None:
+            blocks.append(image(preview))
     if args.get("look"):
         path = local(root, args["look"])
         if path.suffix.lower() == ".mp4":

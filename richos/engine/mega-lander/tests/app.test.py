@@ -156,6 +156,18 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual((root/"notes.md").read_text(), note)
             with self.assertRaisesRegex(ValueError, "new assignment"):
                 project("revision", continue_from="fixture-task")
+        def draw(scripts, assets, first, frames, output, active):
+            output.write_bytes(b"full picture")
+        with patch.object(self.app.MEDIA, "draw", side_effect=draw), \
+                patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview") as pixels:
+            blocks = project(scripts=["studio.js"], output="detail.png")
+            self.assertTrue(pixels.call_args.kwargs["preview"])
+            self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
+            self.assertEqual((root/"detail.png").read_bytes(), b"full picture")
+            pixels.side_effect = ValueError("unreadable picture")
+            with self.assertRaisesRegex(ValueError, "unreadable picture"):
+                project(scripts=["studio.js"], output="second.png")
+            self.assertFalse((root/"second.png").exists())
         (root/"exit").symlink_to(root.parent)
         with patch.object(self.app, "assignment_record", side_effect=assignment):
             with self.assertRaisesRegex(ValueError, "redirected"):

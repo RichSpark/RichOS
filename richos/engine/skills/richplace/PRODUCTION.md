@@ -18,7 +18,7 @@ For a revision after delivery, Stu opens the new assignment with `continue_from`
 
 ## Rendering and inspecting
 
-For example, after writing `scene.js`, draw a still with `{"scripts":["studio.js","scene.js"],"frame":48,"output":"view.png"}`. Include any other scripts and assets the scene uses. Use fresh output names. A render can replace an existing file.
+For example, after writing `scene.js`, draw a still with `{"scripts":["studio.js","scene.js"],"frame":48,"output":"view.png"}`. Include any other scripts and assets the scene uses. The tool returns a preview up to 1024 pixels on the long side. Inspect the saved full-resolution PNG for detail. Use fresh output names. A render can replace an existing file.
 
 If WebKit reports only “Script error” at line zero, check the combined source for syntax errors and repeated declarations. In the project folder, list the same scripts in the same order as the draw call. This parses the shared scope without running it.
 
