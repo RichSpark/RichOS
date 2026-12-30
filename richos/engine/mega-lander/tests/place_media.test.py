@@ -157,6 +157,20 @@ class Design(unittest.TestCase):
             command = start.call_args.args[0]
             self.assertEqual(command[command.index("-b:v") + 1], "2M")
 
+    def test_daylight_direction_and_parquet_are_physical_scene_inputs(self):
+        light = dict(direction=[0,.4,1], target=[1,1,0], color="#ffeedd", span=9, power=5)
+        floor = dict(id="floor", shape="box", size=[6,.04,5], position=[3,-.02,2.5],
+                     color="#775533", finish="herringbone", boardWidth=.08)
+        scene = dict(view=dict(eye=[1,1,3], at=[0,1,0]), evidence="Window orientation estimated",
+                     daylight=light, objects=[floor])
+        self.assertEqual(media.validate(dict(mode="preview", scene=scene)), 0)
+        for update in (dict(direction=[0,0,0]), dict(power=float("nan")), dict(span=-1), dict(color="url")):
+            with self.assertRaises(ValueError):
+                media.validate(dict(mode="preview", scene=dict(scene, daylight=dict(light, **update))))
+        for update in (dict(boardWidth=0), dict(shape="chair")):
+            with self.assertRaisesRegex(ValueError, "floor box"):
+                media.validate(dict(mode="preview", scene=dict(scene, objects=[dict(floor, **update)])))
+
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}
         end = {"eye":[1, 1, 4], "at":[0, 1, 0]}

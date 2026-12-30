@@ -511,6 +511,7 @@ DRAW = {"name": "place_draw", "description": "Inspect your RichPlace work. Send 
                             "tests": {"type": "array", "items": {"type": "object"}},
                             "evidence": {"type": "string"},
                             "view": {"type": "object"}, "cut": {"type": "object"},
+                            "daylight": {"type": "object"},
                             "objects": {"type": "array", "items": {"type": "object"}},
                             "remove": {"type": "array", "items": {"type": "string"}}}}}
 
@@ -537,7 +538,7 @@ def scene_key(scene):
 def revise_scene(scene, args):
     if not scene:
         raise ValueError("start with a scene")
-    for key in ("view", "tests", "evidence", "sky"):
+    for key in ("view", "tests", "evidence", "sky", "daylight"):
         if key in args:
             scene[key] = args[key]
     if "objects" in args or "remove" in args:

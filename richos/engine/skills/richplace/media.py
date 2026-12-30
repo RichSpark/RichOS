@@ -220,6 +220,17 @@ def shot_frames(shot):
 def validate(inputs):
     scene = inputs["scene"]
     camera(scene["view"])
+    if "daylight" in scene:
+        sun = scene["daylight"]
+        require(isinstance(sun, dict), "daylight requires a direction and shadow area")
+        vector(sun.get("target"))
+        vector(sun.get("direction"))
+        require(sun["direction"][1] > 0 and number(sun.get("span"), .1, 5000),
+                "point from the subject toward the sky and include the lit area")
+        require(number(sun.get("power", 2.4), 0, 100) and number(sun.get("ambient", 1.9), 0, 20)
+                and number(sun.get("exposure", 1.1), .01, 20), "invalid daylight intensity")
+        if "color" in sun:
+            require(re.fullmatch("#[0-9a-fA-F]{6}", words(sun, "color")), "invalid daylight color")
     # Evidence stays in the size-bounded source file. It never reaches the
     # renderer. Longer descriptions and paragraph breaks preserve uncertainties.
     evidence = scene.get("evidence")
@@ -249,8 +260,11 @@ def validate(inputs):
         for key in ("trim", "accent", "tint"):
             if key in obj:
                 require(re.fullmatch("#[0-9a-fA-F]{6}", words(obj, key)), "invalid trim or accent")
-        require(obj.get("finish", "paint") in ("paint", "wood", "cloth", "metal", "glass", "stone"),
+        require(obj.get("finish", "paint") in ("paint", "wood", "cloth", "metal", "glass", "stone", "herringbone"),
                 "invalid material")
+        if obj.get("finish") == "herringbone":
+            require(obj["shape"] == "box" and "surface" not in obj
+                    and number(obj.get("boardWidth", .075), .01, .5), "use herringbone on a floor box")
         if obj["shape"] == "light":
             require(number(obj.get("power"), 0, 5000), "invalid lamp intensity")
     require(sum(o["shape"] == "light" for o in scene["objects"]) <= 12, "too many lamps")
@@ -369,7 +383,7 @@ def frames(build, inputs, count, active):
     if inputs.get("selection") is not None:
         data["selection"] = inputs["selection"]
     data["assets"] = library(inputs["scene"], active)
-    data["scene"] = {k: v for k, v in data["scene"].items() if k in ("objects", "view")}
+    data["scene"] = {k: v for k, v in data["scene"].items() if k in ("objects", "view", "daylight")}
     # Photo bytes are private comparison material only. Never use them in
     # a film or pass their filesystem location into the renderer.
     view = data["scene"]["view"] = dict(data["scene"].get("view", {}))

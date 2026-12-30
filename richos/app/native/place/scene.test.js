@@ -1,6 +1,12 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {frameAt,photoCrop,frameSize,viewAt} = require("./scene.js");
+const {frameAt,photoCrop,frameSize,viewAt,parquet} = require("./scene.js");
+for (const [x,y] of [[.24,.6],[5.95,.25],[6.1,.3],[10.38,2.91],[3.6,11.84]]) {
+  assert.equal(parquet(x,y),parquet(x+12,y));
+  assert.equal(parquet(x,y),parquet(x,y+12));
+}
+assert.ok(parquet(3,.5)>parquet(3,0));
+assert.ok(parquet(10.5,2.5)>parquet(10,2.5));
 assert.deepEqual(frameSize({frames:0, mode:"preview"}), [1280,720]);
 assert.deepEqual(frameSize({frames:48, mode:"animatic"}), [640,360]);
 assert.deepEqual(frameSize({frames:48, mode:"film"}), [1920,1080]);

@@ -4,6 +4,19 @@
 (() => {
   "use strict";
   const size = [1280, 720];
+  // Interlocking six-to-one boards. A twelve-cell square repeats seamlessly.
+  function parquet(x, y) {
+    const i = Math.floor(x), j = Math.floor(y);
+    const slot = ((i-j)%12+12)%12;
+    const horizontal = slot < 6;
+    const length = horizontal ? slot+x-i : 11-slot+y-j;
+    const width = horizontal ? y-j : x-i;
+    const board = horizontal ? j%12 : 12+i%12;
+    const grain = Math.sin(width*51 + board + 2*Math.sin(length*1.7) + Math.sin(width*14));
+    const light = 215 + 15*Math.sin(board*93) + 8*grain + (horizontal ? 6 : -6);
+    const edge = Math.min(length,6-length,width,1-width);
+    return Math.round(light*(.64+.36*Math.min(1,edge*38)));
+  }
   function frameSize(input) {
     if (!input.frames) return size;
     return input.mode === "animatic" ? [640, 360] : [1920, 1080];
@@ -40,7 +53,7 @@
     return [(w-width)/2, (h-height)/2, width, height];
   }
   if (typeof module === "object") {
-    module.exports = {frameAt,photoCrop,frameSize,viewAt};
+    module.exports = {frameAt,photoCrop,frameSize,viewAt,parquet};
     return;
   }
 
@@ -60,7 +73,8 @@
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
         const grain = seed / 4294967296;
         const wave = Math.sin(y * 0.36 + Math.sin(x / 62) + 1.8 * Math.sin(y / 11 + x / 120));
-        const value = finish === "wood" ? 222 + 19 * wave + 14 * grain :
+        const value = finish === "herringbone" ? parquet((x+.5)*12/512,(y+.5)*12/512) + 8*grain :
+          finish === "wood" ? 222 + 19 * wave + 14 * grain :
           finish === "cloth" ? 199 + 21 * (x % 2 + y % 2) + 14 * grain :
           235 + 9 * Math.sin(x / 30 + y / 49 + wave / 6) + 10 * grain;
         const index = 4 * (512 * y + x);
@@ -93,7 +107,8 @@
     renderer.shadowMap.enabled = !draft;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    const daylight = input.scene.daylight;
+    renderer.toneMappingExposure = daylight?.exposure ?? 1.1;
     const world = new THREE.Scene();
     world.background = new THREE.Color(0xe6edf2);
     if (sky) {
@@ -101,7 +116,7 @@
       world.background = sky;
       world.backgroundBlurriness = .34;
     }
-    world.add(new THREE.HemisphereLight(0xfffaf0, 0xd4c9c4, sky ? .62 : 1.9));
+    world.add(new THREE.HemisphereLight(0xfffaf0, 0xd4c9c4, daylight?.ambient ?? (sky ? .62 : 1.9)));
     const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.015, 25000);
     const textures = new Map(["wood", "cloth", "stone"].map(name => [name, texture(name)]));
     const geometry = {
@@ -136,7 +151,15 @@
           if (!node) throw Error("invalid primitive");
         } else {
           const glass = o.finish === "glass", metal = o.finish === "metal";
-          const map = textures.get(o.finish) || null;
+          let map = textures.get(o.finish) || null;
+          if (o.finish === "herringbone") {
+            if (!map) textures.set(o.finish, texture(o.finish));
+            map = textures.get(o.finish).clone();
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            const scale = 12 * (o.boardWidth ?? .075);
+            map.repeat.set(o.size[0]/scale, o.size[2]/scale);
+            map.anisotropy = Math.min(8,renderer.capabilities.getMaxAnisotropy());
+          }
           const surface = new THREE.MeshStandardMaterial({
             color: o.color, roughness: metal ? 0.31 : 0.76, metalness: metal ? 0.65 : 0,
             transparent: glass, opacity: glass ? 0.23 : 1, depthWrite: !glass,
@@ -166,14 +189,20 @@
       }
       return {node, o};
     });
-    const sun = new THREE.DirectionalLight(0xffefdc, 2.4);
+    // The light is a direction from a point in the model, never attached to
+    // the moving lens. Fit the shadow map to the part of the site being lit.
+    const sun = new THREE.DirectionalLight(daylight?.color ?? 0xffefdc, daylight?.power ?? 2.4);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, {left:-18, right:18, top:18, bottom:-18, near:0.1, far:100});
+    const radius = (daylight?.span ?? 36)/2;
+    const distance = Math.max(20, radius*2);
+    Object.assign(sun.shadow.camera, {left:-radius, right:radius, top:radius, bottom:-radius,
+                                     near:0.1, far:distance*2});
     sun.shadow.camera.updateProjectionMatrix();
-    sun.shadow.normalBias = 0.012;
-    sun.target.position.set(...input.scene.view.at);
-    sun.position.copy(sun.target.position).add(new THREE.Vector3(-9, 14, 6));
+    sun.shadow.normalBias = Math.min(.012,radius/800);
+    sun.target.position.set(...(daylight?.target ?? input.scene.view.at));
+    const direction = new THREE.Vector3(...(daylight?.direction ?? [-9,14,6]));
+    sun.position.copy(sun.target.position).addScaledVector(direction.normalize(),distance);
     world.add(sun, sun.target);
     const output = canvas(input.frames ? width : width * 2, height);
     const context = output.getContext("2d");
