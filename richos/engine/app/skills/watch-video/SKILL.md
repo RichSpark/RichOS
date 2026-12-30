@@ -38,6 +38,8 @@ are done here.
 
 ## 3. Watch a video: the pictures
 
+For a local RichPlace film, use the bundled scripts with a fresh work folder from step 1. Set `film` to the absolute path. Run `"$RICHOS_ENGINE_ROOT/skills/watch-video/watch.sh" "$film" "$work" --every 1`, read `$work/watched.md` and inspect the images in order. For a move or cut run `"$RICHOS_ENGINE_ROOT/skills/watch-video/frames-at.sh" "$film" "$work/detail" --at "$times"` with comma-separated times in seconds. A silent film is complete without a transcript. For sound use the app’s steps below when the script has no transcript.
+
 Use a local video where it already is. Reuse a copy you can identify as the
 same video, including a download from step 2. When asked about a YouTube link and
 no local copy is known, save a playable copy in the user's Downloads under

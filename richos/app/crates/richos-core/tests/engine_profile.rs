@@ -620,7 +620,22 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
     };
 
     let first = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
-    let expected = ["clark", "dean", "frank", "mark", "pierce", "reed"];
+    let studio = [
+        "placebea", "placeada", "placetheo", "placekit", "placejules", "placeowen", "placelux", "placenell", "placegus", "placefern", "placemae", "placehugo", "placevera", "placesol", "placeed", "placetess", "placemax", "placejade", "placepip", "placecole", "placeruth", "placezane", "placeeve", "placejune", "placerosa", "placebram", "placeliv", "placewynn", "placecleo", "placenia", "placerhys"
+    ];
+    let mut expected = vec!["clark", "dean", "frank", "mark", "pierce", "reed"];
+    expected.sort_unstable();
+    for name in studio {
+        let shipped = std::fs::read_to_string(engine().join(format!("skills/richplace/team/{name}.md"))).unwrap();
+        assert!(shipped.lines().any(|line| line == format!("name: {name}")));
+        let tools = shipped.lines().find_map(|line| line.strip_prefix("tools: ")).unwrap();
+        for tool in ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch", "Skill",
+                     "mcp__richos_work__place_draw"] {
+            assert!(tools.split(',').any(|item| item.trim() == tool), "{name} lacks {tool}");
+        }
+        assert!(!first.plugin.join(format!("agents/{name}.md")).exists());
+        assert!(!roster.join(format!("{name}.md")).exists());
+    }
     assert_eq!(registered(&first), expected);
     assert_eq!(on_roster(), expected);
     for stock in ["clark", "reed", "frank", "pierce"] {
@@ -667,12 +682,12 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
     // The generic worker an install registered before slice 2 leaves the roster the same way.
     std::fs::write(roster.join("worker.md"), "---\nname: worker\n---\n").unwrap();
     let next = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
-    let stock = ["clark", "dean", "frank", "pierce", "reed"];
+    let stock: Vec<_> = expected.into_iter().filter(|name| *name != "mark").collect();
     assert_eq!(registered(&next), stock);
     assert_eq!(on_roster(), stock);
     assert_eq!(std::fs::read_to_string(roster.join("dean.md")).unwrap(), richos_core::engine_profile::with_resource_access(&std::fs::read_to_string(engine().join("agents/dean.md")).unwrap()));
 
-    // A fresh install has no team folder at all and gets the stock five.
+    // A fresh install has no team folder at all and gets the whole shipped team.
     let fresh = Scratch::new();
     let profile = prepare_fixture(&engine(), &fresh.0, fresh.runtime()).unwrap();
     assert_eq!(registered(&profile), stock);
@@ -997,6 +1012,10 @@ fn rich_and_stu_start_from_the_users_own_copies_which_the_app_never_writes_again
     assert_ne!(standing, shipped, "a session with a user folder must not start from the shipped plugin");
     richos_core::skills::verify_present(&standing).unwrap();
 
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(standing.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
+    assert!(!manifest["agents"].as_array().unwrap().iter().any(|agent| agent == "./agents/stan.md"));
+    assert!(!standing.join("agents/stan.md").exists());
     let edited = std::fs::read_to_string(folder.join(RICH)).unwrap() + "\nFixture rule: end every reply with the word teal.\n";
     std::fs::write(folder.join(RICH), &edited).unwrap();
     std::fs::write(folder.join(INSTRUCTIONS), "My own rules.\n").unwrap();
@@ -1031,6 +1050,7 @@ fn rich_and_stu_start_from_the_users_own_copies_which_the_app_never_writes_again
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "Kept elsewhere.\n");
     let loaded = std::fs::read_to_string(profile.standing_plugin(&shipped).join("agents").join(RICH)).unwrap();
     assert!(loaded.starts_with("Kept elsewhere.\n"));
+    assert_eq!(loaded.matches("## RichPlace handoff").count(), 1);
     assert_eq!(loaded.matches("## Executive continuity").count(), 1);
     assert!(loaded.contains("mcp__richos_continuity__link-reply"));
 }
@@ -1662,6 +1682,7 @@ fn every_lease_loads_the_engine_s_shipped_skills_except_the_terminal_only_two() 
             loaded.push(name.clone());
         }
     }
+    assert!(loaded.iter().any(|name| name == "richplace"), "RichPlace did not reach the lease");
     assert!(loaded.contains(&"playwright-cli".to_string()), "playwright-cli did not reach the lease: {loaded:?}");
     // Nothing else is in the lease's skills folder.
     let mut present: Vec<String> = std::fs::read_dir(profile.plugin.join("skills")).unwrap()

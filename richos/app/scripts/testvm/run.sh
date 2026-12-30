@@ -36,6 +36,8 @@
 # into the fixture home, a login keychain ready) and NO app launched, for a proof
 # about `claude` itself rather than about the app (`run-walk.py --no-app`). It
 # prints `pid=none` and nothing is drawn.
+# Add --no-login with --no-app --no-tailnet and an empty home to exercise
+# signed services with stand-ins in a fresh guest without copying either login.
 #
 # Prints, on success:
 #   vm=<name> ip=<guest ip> pid=<app pid IN THE GUEST> ssh=<user@ip> elapsed=<s>
@@ -50,11 +52,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
 
-BUNDLE=""; FIXTURE_HOME=""; VM="richos-test-1"; ENGINE=""; KEEP=0; TAILNET=1; NOAPP=0; NEWUSER=0; AUDIO=0
+BUNDLE=""; FIXTURE_HOME=""; VM="richos-test-1"; ENGINE=""; KEEP=0; TAILNET=1; NOAPP=0; NEWUSER=0; AUDIO=0; NO_LOGIN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --bundle) BUNDLE="$2"; shift 2 ;;
     --no-app) NOAPP=1; shift ;;
+    --no-login) NO_LOGIN=1; shift ;;
     --new-user) NEWUSER=1; shift ;;
     --home)   FIXTURE_HOME="$2"; shift 2 ;;
     --vm)     VM="$2"; shift 2 ;;
@@ -100,18 +103,20 @@ SLOT="$(python3 "$HERE/slots.py" check 2>&1)" || die "no guest is booted outside
   The slot is held for that run only and is free again the moment it ends."
 
 # --- 0. what this host can give the guest, asked BEFORE anything boots --------
-# Both of these are properties of THIS Mac, so they are answered before a 25 GB
-# clone exists to clean up. A guest gets the host's claude binary and the host's
-# claude login at every run (see claude-sync.sh / claude-login.sh); a host that
-# has neither cannot hand over either, and finding that out after a boot costs a
-# minute and leaves a VM behind.
+# Check the binary and required login before cloning. Stand-in walks use an empty
+# fixture and never inspect, copy or refresh either subscription login.
 host_claude_path >/dev/null 2>&1 \
   || die "no claude binary on this host at $TESTVM_HOST_CLAUDE — the app shells out to it; install Claude Code first"
 # host-check says WHY it refuses (signed out, or the app's account list unreadable), and that
 # reason is the one passed on: a fixed "not logged in" sent the reader to /login for a list
 # that could not be read (Tom's review of 9bbb8777).
-HOST_LOGIN_REFUSAL="$("$HERE/claude-login.sh" host-check 2>&1 >/dev/null)" \
-  || die "the host's Claude login cannot be handed to the guest: ${HOST_LOGIN_REFUSAL#\[testvm\] }"
+if [ "$NO_LOGIN" = 1 ]; then
+  [ "$NOAPP$KEEP$TAILNET" = 100 ] || die "--no-login requires a disposable --no-app --no-tailnet walk without account setup"
+  [ -z "$(ls -A "$FIXTURE_HOME")" ] || die "--no-login requires an empty fixture"
+else
+  HOST_LOGIN_REFUSAL="$("$HERE/claude-login.sh" host-check 2>&1 >/dev/null)" \
+    || die "the host's Claude login cannot be handed to the guest: ${HOST_LOGIN_REFUSAL#\[testvm\] }"
+fi
 
 START=$(date +%s)
 preflight_tart
@@ -126,6 +131,9 @@ printf '%s\n' "$SLOT" > "$STATE/slot"
 # disk until it diverges. This is what makes a per-run disposable VM practical
 # rather than a 25 GB copy each time.
 CREATED_CLONE=0
+if [ "$NO_LOGIN" = 1 ] && vm_exists "$VM"; then
+  die "--no-login requires a fresh clone"
+fi
 if ! vm_exists "$VM"; then
   CREATED_CLONE=1
   log "cloning $TESTVM_BASE_VM -> $VM (copy-on-write)"
@@ -400,7 +408,9 @@ fi
 # WHOSE login: the account the app has in use on this Mac (claude-accounts.json
 # inUse; claude-login.sh "WHICH ACCOUNT"), so a guest is never signed in as an
 # account the app has already left for being nearly used up.
-if [ "$NEWUSER" -eq 1 ]; then
+if [ "$NO_LOGIN" = 1 ]; then
+  CLAUDE_LOGIN_LINE="claude login: no credentials requested (--no-login)"
+elif [ "$NEWUSER" -eq 1 ]; then
   # A new user is signed out until they sign in; the walk signs in when it means to.
   CLAUDE_LOGIN_LINE="claude login: guest NOT logged in (--new-user: nothing pushed)"
 else
@@ -415,7 +425,7 @@ printf '%s\n' "$CLAUDE_LOGIN_LINE" >&2
 WORK_HOST_FOLDER="${TESTVM_WORK_HOST_FOLDER:-$HOME/Library/Application Support/com.richos.app/claude-accounts/2}"
 WORK_HOST_ITEM="Claude Code-credentials-$(printf '%s' "$WORK_HOST_FOLDER" | shasum -a 256 | cut -c1-8)"
 WORK_GUEST_FOLDER="$GUEST_HOME/claude-accounts/2"
-if [ "$NEWUSER" -eq 0 ] && /usr/bin/security find-generic-password -s "$WORK_HOST_ITEM" -a "${USER:-alex}" >/dev/null 2>&1; then
+if [ "$NO_LOGIN" = 0 ] && [ "$NEWUSER" -eq 0 ] && /usr/bin/security find-generic-password -s "$WORK_HOST_ITEM" -a "${USER:-$(id -un)}" >/dev/null 2>&1; then
   "$HERE/claude-login.sh" push --account "$WORK_HOST_ITEM" --host-folder "$WORK_HOST_FOLDER" \
     --guest-home "$GUEST_HOME" "$VM" "$WORK_GUEST_FOLDER" >&2 || true
 fi

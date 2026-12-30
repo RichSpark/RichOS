@@ -1065,7 +1065,7 @@ impl LeaseFactory for EngineLeaseFactory {
             .map(|b| b.clone())
             .unwrap_or_else(|_| PathBuf::from("claude"));
         let skills = dir.join("app");
-        let doctrine = skills.join("agents/stu.md");
+        let doctrine = skills.join(if binding.is_production() { "agents/stan.md" } else { "agents/stu.md" });
         let executable = std::env::current_exe().map_err(|e| CognitionError::Io(e.to_string()))?;
         // **AND THE CONTENT, not just the release** (2026-09-18). `EngineDemand::pinned` carries
         // the digest of the asset this build was built against, so the directory a stale nightly
@@ -2731,6 +2731,25 @@ fn start_window_services(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--render-richplace")) {
+        unsafe extern "C" {
+            fn richos_render_place(program: *const u8, length: usize) -> i32;
+        }
+        const LIBRARY: &str = concat!(
+            include_str!("../../third-party/three/three.min.js"),
+            "\n;",
+            include_str!("../../native/place/furniture.js"),
+            "\n;",
+            include_str!("../../native/place/models.js"),
+            "\n;",
+            include_str!("../../native/place/scene.js"),
+        );
+        let program = format!("({})({})", include_str!("../../native/place/bridge.js"),
+                              serde_json::to_string(LIBRARY).expect("embedded worker library"));
+        // SAFETY: the string stays alive while the native reader copies its bytes.
+        std::process::exit(unsafe { richos_render_place(program.as_ptr(), program.len()) });
+    }
     // Media is optional. Never verify or calibrate a speech model on the
     // path that starts a chat. A transcription can ask after setup finishes.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-model")) {

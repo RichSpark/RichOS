@@ -57,6 +57,7 @@
 #   D5  a missing NSMicrophoneUsageDescription fails
 #   D5b a missing NSAudioCaptureUsageDescription fails (meeting notes, Granola PRD V4)
 #   D5c a bundle without Contents/MacOS/richos-companion fails
+#   D5d a bundle without Contents/MacOS/richplace-render fails
 #   D6  a bundle whose signature was removed fails
 #   D7  --expect-notarized fires the stapled-ticket check
 #   D8  a bundle with no CFBundleShortVersionString fails — it cannot say which version
@@ -366,6 +367,8 @@ make_bundle() {   # make_bundle <dir>
   cp "$TMP/fixture" "$b/Contents/MacOS/RichOS"
   cp "$TMP/fixture" "$b/Contents/MacOS/richos-companion"
   codesign --force --sign - --timestamp=none "$b/Contents/MacOS/richos-companion" >/dev/null 2>&1
+  cp "$TMP/fixture" "$b/Contents/MacOS/richplace-render"
+  codesign --force --sign - --timestamp=none "$b/Contents/MacOS/richplace-render" >/dev/null 2>&1
   cp "$SB/src-tauri/icons/icon.icns" "$b/Contents/Resources/icon.icns"
   printf '# Third-party notices\n\n## Bundled data compiled into the application\n' \
     > "$b/Contents/Resources/THIRD-PARTY-NOTICES.md"
@@ -448,6 +451,11 @@ make_bundle "$BUNDLE"; rm -f "$BUNDLE/Contents/MacOS/richos-companion"
 codesign --force --sign - --timestamp=none "$BUNDLE" >/dev/null 2>&1
 run bash "$SBS" --verify-only "$BUNDLE"
 expect "D5c a bundle without the capture companion fails" 1 "Contents/MacOS/richos-companion is missing"
+
+make_bundle "$BUNDLE"; rm -f "$BUNDLE/Contents/MacOS/richplace-render"
+codesign --force --sign - --timestamp=none "$BUNDLE" >/dev/null 2>&1
+run bash "$SBS" --verify-only "$BUNDLE"
+expect "D5d a bundle without the RichPlace renderer fails" 1 "Contents/MacOS/richplace-render is missing"
 
 make_bundle "$BUNDLE"; codesign --remove-signature "$BUNDLE" >/dev/null 2>&1
 run bash "$SBS" --verify-only "$BUNDLE"

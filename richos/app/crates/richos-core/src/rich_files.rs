@@ -124,6 +124,23 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
         return Err("That is a folder or a special file. Attach one regular file at a time.".into());
     }
     let canonical = std::fs::canonicalize(given).map_err(|e| format!("I could not resolve that path: {e}."))?;
+    // A project belongs to the conversation that supplied its private material.
+    // Open the actual file without consulting the team's working notes.
+    if let Ok(receipts) = root.join("work-receipts").canonicalize() {
+        if let Ok(relative) = canonical.strip_prefix(&receipts) {
+            use sha2::{Digest, Sha256};
+            let identity = serde_json::to_vec(&[entity_id, thread_id]).map_err(|e| e.to_string())?;
+            let partition = format!("{:x}", Sha256::digest(identity));
+            let mut parts = relative.iter();
+            let owner = parts.next();
+            if parts.next().is_some_and(|p| p.to_string_lossy().starts_with("place-")) {
+                if owner != Some(std::ffi::OsStr::new(&partition)) {
+                    return Err("This project belongs to another conversation.".into());
+                }
+                std::fs::File::open(&canonical).map_err(|e| format!("Could not open the project file: {e}"))?;
+            }
+        }
+    }
     let canonical = canonical.to_string_lossy().into_owned();
     let id = attachment_id(thread_id, turn_id, &canonical);
     if let Some(existing) = all(root).into_iter().find(|row| row.id == id) {
@@ -481,6 +498,21 @@ mod tests {
             actions_allowed: allowed, answer_method: "typed".into(), surface: "mac".into(),
         }).unwrap();
         path
+    }
+
+    #[test]
+    fn a_shared_project_file_can_go_directly_to_its_own_conversation() {
+        use sha2::{Digest, Sha256};
+        let dir = Dir::new("project");
+        let root = &dir.0;
+        let folder = root.join("work-receipts").join(format!("{:x}", Sha256::digest(br#"["a","b"]"#))).join("place-example");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Notes.md");
+        let attach_to = |thread| attach(root, "a", thread, "turn", "stu", file.to_str().unwrap());
+        assert!(attach_to("b").is_err());
+        std::fs::write(&file, "Keep the shelves.").unwrap();
+        assert!(attach_to("other").is_err());
+        assert!(attach_to("b").is_ok());
     }
 
     #[test]
