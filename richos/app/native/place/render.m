@@ -1,8 +1,13 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 
-// A signed, noninteractive child. No URL loader, filesystem bridge or page
-// source comes from the project. Only the compiled scripts are executable.
+// A signed, noninteractive child. Only the bundled bridge runs in the
+// page. It builds a worker from in-memory files under the page's CSP.
+static void fail(NSError *error) {
+    NSString *reason = error.userInfo[@"WKJavaScriptExceptionMessage"] ?: error.localizedDescription;
+    fprintf(stderr, "%s\n", reason.UTF8String ?: "unable to draw frame");
+    exit(4);
+}
 @interface PlaceRenderer : NSObject <WKNavigationDelegate>
 @property(nonatomic, strong) WKWebView *page;
 @property(nonatomic, strong) NSDictionary *data;
@@ -20,7 +25,7 @@
                         arguments:@{@"index": @(self.index)}
                           inFrame:nil inContentWorld:WKContentWorld.pageWorld
                 completionHandler:^(id result, NSError *error) {
-        if (error || ![result isKindOfClass:NSString.class] || [result length] > 16000000) exit(4);
+        if (error || ![result isKindOfClass:NSString.class] || [result length] > 16000000) fail(error);
         NSData *bytes = [[NSData alloc] initWithBase64EncodedString:result options:0];
         if (!bytes.length || fwrite(bytes.bytes, 1, bytes.length, stdout) != bytes.length) exit(5);
         self.index++;
@@ -32,12 +37,12 @@
     (void)navigation;
     [page evaluateJavaScript:self.program completionHandler:^(id result, NSError *error) {
         (void)result;
-        if (error) exit(3);
+        if (error) fail(error);
         [page callAsyncJavaScript:@"await window.placeSetup(input)" arguments:@{@"input":self.data}
                 inFrame:nil inContentWorld:WKContentWorld.pageWorld
                 completionHandler:^(id value, NSError *failure) {
             (void)value;
-            if (failure) exit(3);
+            if (failure) fail(failure);
             [self nextFrame];
         }];
     }];
@@ -56,7 +61,7 @@ int richos_render_place(const char *program, size_t length) {
         id data = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
         if (![data isKindOfClass:NSDictionary.class] || ![data[@"frames"] isKindOfClass:NSNumber.class]) return 2;
         NSInteger frames = [data[@"frames"] integerValue];
-        if (frames < 0 || frames > 4320) return 2;
+        if (frames <= 0 || frames > 4320) return 2;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -64,10 +69,10 @@ int richos_render_place(const char *program, size_t length) {
         PlaceRenderer *renderer = [PlaceRenderer new];
         renderer.page = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720) configuration:config];
         renderer.page.navigationDelegate = renderer;
-        renderer.count = MAX(1, frames);
+        renderer.count = frames;
         renderer.data = data;
         renderer.program = [[NSString alloc] initWithBytes:program length:length encoding:NSUTF8StringEncoding];
-        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:\"><body>" baseURL:nil];
+        [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'\"><body>" baseURL:nil];
         [NSApp run];
         return 7;
     }

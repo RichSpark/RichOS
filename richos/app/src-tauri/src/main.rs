@@ -2758,7 +2758,7 @@ fn main() {
         unsafe extern "C" {
             fn richos_render_place(program: *const u8, length: usize) -> i32;
         }
-        const PROGRAM: &str = concat!(
+        const LIBRARY: &str = concat!(
             include_str!("../../third-party/three/three.min.js"),
             "\n;",
             include_str!("../../native/place/furniture.js"),
@@ -2767,9 +2767,10 @@ fn main() {
             "\n;",
             include_str!("../../native/place/scene.js"),
         );
-        // SAFETY: the embedded program lives for the entire process. The native
-        // reader consumes exactly this many bytes on the process main thread.
-        std::process::exit(unsafe { richos_render_place(PROGRAM.as_ptr(), PROGRAM.len()) });
+        let program = format!("({})({})", include_str!("../../native/place/bridge.js"),
+                              serde_json::to_string(LIBRARY).expect("embedded worker library"));
+        // SAFETY: the string stays alive while the native reader copies its bytes.
+        std::process::exit(unsafe { richos_render_place(program.as_ptr(), program.len()) });
     }
     // Media is optional. Never verify or calibrate a speech model on the
     // path that starts a chat. A transcription can ask after setup finishes.

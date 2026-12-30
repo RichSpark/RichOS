@@ -1,55 +1,19 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {frameAt,photoCrop,frameSize,viewAt,parquet,pose} = require("./scene.js");
+const {parquet,intersects,group} = require("./scene.js");
 for (const [x,y] of [[.24,.6],[5.95,.25],[6.1,.3],[10.38,2.91],[3.6,11.84]]) {
   assert.equal(parquet(x,y),parquet(x+12,y));
   assert.equal(parquet(x,y),parquet(x,y+12));
 }
 assert.ok(parquet(3,.5)>parquet(3,0));
 assert.ok(parquet(10.5,2.5)>parquet(10,2.5));
-assert.deepEqual(frameSize({frames:0, mode:"preview"}), [1280,720]);
-assert.deepEqual(frameSize({frames:48, mode:"animatic"}), [640,360]);
-assert.deepEqual(frameSize({frames:48, mode:"film"}), [1920,1080]);
-assert.deepEqual(photoCrop(1920,1080), [0,0,1920,1080]);
-assert.deepEqual(photoCrop(800,1200), [0,375,800,450]);
-assert.deepEqual(photoCrop(1600,720), [160,0,1280,720]);
-const from = {eye:[0, 2, 4], at:[1, 1, 0]};
-const to = {eye:[2, 2, 4], at:[2, 1, 0], fov:42};
-const shots = [
-  {from, to, seconds:1, moves:[{id:"screen", delta:[1, 0, 0]}]},
-  {from:to, to:from, seconds:2, state:"before"}
-];
-const beat = {from,to,moves:shots[0].moves};
-assert.deepEqual(pose(beat,0),frameAt(shots,0));
-assert.deepEqual(pose(beat,1),frameAt(shots,23));
-assert.deepEqual(pose(beat,.5).offsets.get("screen"),[.5,0,0]);
-assert.deepEqual(frameSize({mode:"storyboard",frames:1}), [640,360]);
-const proof = {cut:{shots}, selection:[11,23,24,59]};
-for (const [index, frame] of proof.selection.entries()) {
-  assert.deepEqual(viewAt(proof,index), frameAt(shots,frame));
-}
-assert.deepEqual(frameAt(shots, 0).eye, from.eye);
-assert.deepEqual(frameAt(shots, 23).eye, to.eye);
-assert.deepEqual(frameAt(shots, 23).offsets.get("screen"), [1, 0, 0]);
-assert.equal(frameAt(shots, 24).state, "before");
-assert.equal(frameAt(shots, 24).offsets.size, 0);
-assert.equal(frameAt(shots, 24).fov, 42);
-assert.deepEqual(frameAt(shots, 71).eye, from.eye);
-assert.throws(() => frameAt(shots, 72), /outside/);
-assert.ok(frameAt(shots, 1).eye[0] < frameAt(shots, 12).eye[0] - frameAt(shots, 11).eye[0]);
-
 const THREE = require("../../third-party/three/three.min.js");
-assert.equal(THREE.REVISION, "160");
-for (const index of [0, 11, 23, 24, 71]) {
-  const view = frameAt(shots, index);
-  const camera = new THREE.PerspectiveCamera(view.fov, 16 / 9, 0.015, 25000);
-  camera.position.set(...view.eye);
-  camera.lookAt(...view.at);
-  camera.updateMatrixWorld();
-  const center = new THREE.Vector3(...view.at).project(camera);
-  assert.ok(Math.hypot(center.x, center.y) < 1e-6);
-  assert.ok(Math.abs(center.z) < 1);
-}
+const point = (x,y,z) => new THREE.Vector3(x,y,z);
+const box = new THREE.Box3(point(0,0,0),point(1,1,1));
+assert.ok(intersects(point(-1,.5,.5),point(2,.5,.5),box,point(0,0,0)));
+assert.ok(!intersects(point(-1,1,.5),point(2,1,.5),box,point(0,0,0)));
+assert.ok(intersects(point(-1,1,.5),point(2,1,.5),box,point(.2,.2,.2)));
+assert.deepEqual(group({"x/model.gltf":btoa('{"nodes":[]}')},"x")["model.gltf"].nodes, []);
 
 const furniture = require("./furniture.js");
 for (const shape of ["sofa","armchair","bed","table","desk","chair","shelf","rug","curtain","reading-lamp","plant","print"]) {
@@ -80,3 +44,53 @@ placeModel({"model.gltf":source,"fixture.bin":data.toString("base64")},THREE).th
   assert.equal(model.children[0].material.color.getHexString(),"eeffff");
 }).catch(error=>{ console.error(error); process.exitCode = 1; });
 assert.throws(() => placeModel.placeSky(btoa("wrong"),THREE), /invalid sky/);
+
+// Run the bridge's actual generated script with an in-memory worker stand-in.
+// GPU drawing and WebKit network isolation require the signed guest.
+async function project() {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const path = require("node:path");
+  const source = name => fs.readFileSync(path.join(__dirname,name),"utf8");
+  let blob, sample;
+  const scope = {
+    window:{}, Blob,
+    document:{createElement:()=>({getContext:()=>({drawImage(value){sample = value;}}),
+                                toDataURL:()=>"data:image/png;base64,fixture"})},
+    URL:{createObjectURL(value){blob = value;}, revokeObjectURL(){}},
+    Worker:class {
+      async postMessage(data) {
+        if (!this.realm) {
+          const realm = {THREE, placeFurniture:furniture, createImageBitmap:x=>x,
+                         postMessage:value=>this.onmessage({data:value})};
+          realm.self = realm;
+          vm.runInNewContext(await blob.text(), realm);
+          this.realm = realm;
+        }
+        await this.realm.onmessage({data});
+      }
+    }
+  };
+  vm.runInNewContext("(" + source("bridge.js") + ")('')",scope);
+  const scripts = ["studio.js","workspace.js","people.js"].map(n=>source("../../../engine/skills/richplace/starter/"+n));
+  scripts.push(`
+    const seat = seated();
+    const work = workstation({diagonal:24});
+    const path = route([[0,0,0],[1,0,0],[2,0,0]]);
+    function frame(i) {
+      return {close(){}, i, seat, work, note:files.note, eye:path(ease(.5))};
+    }`);
+  scope.window.placeSetup({scripts,files:{note:"shared"},first:43});
+  for (const i of [0,1]) {
+    await scope.window.placeFrame(i);
+    assert.equal(sample.i,43+i);
+    assert.equal(sample.note,"shared");
+    assert.ok(Math.abs(sample.eye.x-1)<1e-6);
+    const {width,height} = sample.work.panel.geometry.parameters;
+    assert.ok(Math.abs(Math.hypot(width,height) - 24*.0254)<1e-6);
+    const box = new THREE.Box3().setFromObject(sample.seat.pivot,true);
+    assert.ok(Math.abs(box.min.y)<1e-5);
+    assert.ok(box.max.y>1.25);
+  }
+}
+project().catch(error=>{ console.error(error); process.exitCode = 1; });

@@ -102,41 +102,6 @@ pub fn list(root: &Path, entity_id: &str, thread_id: &str) -> Vec<Row> {
         .collect()
 }
 
-// A file can exist before the studio has decided to release it. The work
-// service owns that decision. Enforce it for both a worker and a later reply.
-fn check_place_delivery(root: &Path, entity: &str, thread: &str, path: &Path) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
-    let Some(project) = path.ancestors().skip(1).find(|p| {
-        p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("place-"))
-            && p.parent().and_then(Path::parent).and_then(Path::file_name) == Some(std::ffi::OsStr::new("work-receipts"))
-    }) else { return Ok(()) };
-    let pending = "This RichPlace file is still private. Return the current preview or a checked result.";
-    let receipts = root.join("work-receipts").canonicalize().map_err(|_| pending)?;
-    if project.parent().and_then(Path::parent) != Some(receipts.as_path()) {
-        return Err(pending.into());
-    }
-    let state = project.join("current.json");
-    let meta = state.symlink_metadata().map_err(|_| pending)?;
-    if !meta.is_file() || meta.len() > 1024 * 1024 { return Err(pending.into()) }
-    let job: Value = serde_json::from_slice(&std::fs::read(state).map_err(|_| pending)?).map_err(|_| pending)?;
-    let canonical = path.to_str().ok_or(pending)?;
-    for (stage, current) in [("preview", "preview"), ("checked_design", "design"), ("checked", "candidate")] {
-        let record = &job[stage];
-        if record["conversation"] != json!([entity, thread])
-            || record["revision"] != job["revision"]
-            || record["key"].as_str().is_none() || record["key"] != job[current]["key"]
-            || !record["deliver"].as_array().is_some_and(|files| files.iter().any(|file| file == canonical)) {
-            continue;
-        }
-        let expected = record["files"][canonical].as_str().ok_or(pending)?;
-        let mut digest = Sha256::new();
-        let mut input = std::fs::File::open(path).map_err(|_| pending)?;
-        io::copy(&mut input, &mut digest).map_err(|_| pending)?;
-        if format!("{:x}", digest.finalize()) == expected { return Ok(()) }
-    }
-    Err(pending.into())
-}
-
 /// Write down one file for a turn. The path must be absolute and name a regular file that is
 /// there now; a symbolic link is refused, because the card would open whatever it points at
 /// later. Returns the row, or the existing one when this file is already on this turn.
@@ -159,7 +124,23 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
         return Err("That is a folder or a special file. Attach one regular file at a time.".into());
     }
     let canonical = std::fs::canonicalize(given).map_err(|e| format!("I could not resolve that path: {e}."))?;
-    check_place_delivery(root, entity_id, thread_id, &canonical)?;
+    // A project belongs to the conversation that supplied its private material.
+    // Open the actual file without consulting the team's working notes.
+    if let Ok(receipts) = root.join("work-receipts").canonicalize() {
+        if let Ok(relative) = canonical.strip_prefix(&receipts) {
+            use sha2::{Digest, Sha256};
+            let identity = serde_json::to_vec(&[entity_id, thread_id]).map_err(|e| e.to_string())?;
+            let partition = format!("{:x}", Sha256::digest(identity));
+            let mut parts = relative.iter();
+            let owner = parts.next();
+            if parts.next().is_some_and(|p| p.to_string_lossy().starts_with("place-")) {
+                if owner != Some(std::ffi::OsStr::new(&partition)) {
+                    return Err("This project belongs to another conversation.".into());
+                }
+                std::fs::File::open(&canonical).map_err(|e| format!("Could not open the project file: {e}"))?;
+            }
+        }
+    }
     let canonical = canonical.to_string_lossy().into_owned();
     let id = attachment_id(thread_id, turn_id, &canonical);
     if let Some(existing) = all(root).into_iter().find(|row| row.id == id) {
@@ -520,34 +501,18 @@ mod tests {
     }
 
     #[test]
-    fn place_working_files_cannot_be_attached_before_checking_or_after_a_change() {
+    fn a_shared_project_file_can_go_directly_to_its_own_conversation() {
         use sha2::{Digest, Sha256};
-        let dir = Dir::new("place");
+        let dir = Dir::new("project");
         let root = &dir.0;
-        let folder = root.join("work-receipts/partition/place-job");
-        let render = folder.join("render");
-        std::fs::create_dir_all(&render).unwrap();
-        let file = render.join("Film.mp4");
-        std::fs::write(&file, b"verified bytes").unwrap();
-        let file = file.canonicalize().unwrap();
-        let path = file.to_str().unwrap();
-        let send = |thread: &str| attach(root, "company", thread, "turn", "worker", path);
-        let candidate = json!({"key":"render", "revision":1, "conversation":["company","room"],
-                               "deliver":[path], "files":{(path):format!("{:x}",Sha256::digest(b"verified bytes"))}});
-        let save = |job: Value| std::fs::write(folder.join("current.json"),job.to_string()).unwrap();
-        save(json!({"revision":1,"candidate":candidate}));
-        assert!(send("room").is_err());
-        save(json!({"revision":1,"candidate":candidate,"checked":candidate}));
-        assert!(send("other").is_err());
-        assert!(send("room").is_ok());
-        save(json!({"revision":1,"candidate":{"key":"new"},"checked":candidate}));
-        assert!(send("room").is_err());
-        save(json!({"revision":2,"candidate":candidate,"checked":candidate}));
-        assert!(send("room").is_err());
-        save(json!({"revision":1,"candidate":candidate,"checked":candidate}));
-        std::fs::write(path,b"other bytes").unwrap();
-        assert!(send("room").is_err());
-        assert_eq!(all(root).len(), 1);
+        let folder = root.join("work-receipts").join(format!("{:x}", Sha256::digest(br#"["a","b"]"#))).join("place-example");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Notes.md");
+        let attach_to = |thread| attach(root, "a", thread, "turn", "stu", file.to_str().unwrap());
+        assert!(attach_to("b").is_err());
+        std::fs::write(&file, "Keep the shelves.").unwrap();
+        assert!(attach_to("other").is_err());
+        assert!(attach_to("b").is_ok());
     }
 
     #[test]

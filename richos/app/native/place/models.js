@@ -16,10 +16,7 @@ async function placeModel(files, THREE) {
   }
   const images = await Promise.all(source.images.map(async image => {
     if (!Object.hasOwn(files, image.uri)) throw Error("missing map");
-    const bitmap = new Image();
-    bitmap.src = "data:image/jpeg;base64," + files[image.uri];
-    await bitmap.decode();
-    const texture = new THREE.Texture(bitmap);
+    const texture = new THREE.Texture(await bitmap(files[image.uri]));
     texture.flipY = false;
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
     texture.needsUpdate = true;
@@ -106,10 +103,7 @@ function placeSky(data, THREE) {
 
 async function placeFinish(files, THREE) {
   async function load(key) {
-    const image = new Image();
-    image.src = "data:image/jpeg;base64," + files[key];
-    await image.decode();
-    const map = new THREE.Texture(image);
+    const map = new THREE.Texture(await bitmap(files[key]));
     map.wrapS = map.wrapT = THREE.RepeatWrapping;
     map.needsUpdate = true;
     return map;
