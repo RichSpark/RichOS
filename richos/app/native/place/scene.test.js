@@ -133,11 +133,29 @@ project().catch(error=>{ console.error(error); process.exitCode = 1; });
 // Geometry in metres, independent of a GPU and of any particular project.
 function production() {
   const fs = require("node:fs"), path = require("node:path");
-  const modules = ["casting","interiors","planting","daylight","optics"].map(name =>
+  const modules = ["casting","interiors","planting","daylight","optics","cloth"].map(name =>
     fs.readFileSync(path.join(__dirname,"../../../engine/skills/richplace/starter",name+".js"),"utf8"));
   const api = new Function("THREE","placeFurniture",modules.join("\n")+"\n"+
-    "return {placeLoft,placeHand,placeReach,placeExpression,placeDaylight,placePlant,placeInteriors};")(THREE,furniture);
+    "return {placeCloth,placeLoft,placeHand,placeReach,placeExpression,placeDaylight,placePlant,placeInteriors};")(THREE,furniture);
   const root = new THREE.Scene();
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(1,1,6,6));
+  const center = point(0,0,0);
+  const drape = api.placeCloth(sheet,{frames:12,floor:-.48,self:.01,
+    pin:(i,t)=>i<7 ? point(i/6-.5+t/100,.5,0) : null,
+    contacts:()=>[{a:center,b:point(.05,0,0),radius:.12}]});
+  const positions = drape(11).geometry.attributes.position;
+  assert.ok(sheet.userData.deform);
+  assert.ok(Math.abs(positions.getX(0)+.39)<1e-6);
+  for (let i=0; i<positions.count; i++) {
+    assert.ok(new THREE.Vector3().fromBufferAttribute(positions,i).length()>=.12299);
+    assert.ok(positions.getY(i)>=-.47701);
+  }
+  const end = positions.array.slice();
+  drape(2.5);
+  assert.ok(Math.abs(positions.getX(0)+.475)<1e-6);
+  assert.notDeepEqual(positions.array,end);
+  drape(11);
+  assert.deepEqual(positions.array,end);
   const surface = api.placeLoft({parent:root,rows:[[0,0,0,0,0],[.5,0,-.3,.3,.4],[1,0,0,0,0]],
     spacing:.04,point,paint:()=>new THREE.Color(0xbbaaff)});
   const mapped=api.placeLoft({parent:root,rows:[[0,0,0,0,0],[1,0,0,1,1]],

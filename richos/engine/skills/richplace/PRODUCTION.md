@@ -53,6 +53,13 @@ Draw with `{"scripts":["trace.js","geometry.js","shot.js"],"trace":{"width":1280
 - Use `trace.state` to replace default sky lighting. For a window add `portals:[{p,u,v}]` to traceScene. Give a corner and two full edge vectors whose cross product faces outdoors. Model the actual openings. Sky uses linear RGB arrays for zenith, horizon and ground multiplied by level. Optional sun uses elevation and azimuth in degrees from +Z toward +X, lux, kelvin and angular softness.
 - Place practicals on fixed scene nodes with e.g. `node.userData.lamp={id:"task",lm:600,radius:.03,kelvin:2900}`. For an emitting rectangle use `rect:[width,height]` and nits. Set dimmers and exposure in `trace.state`, e.g. `{"lamps":{"task":1},"picture":{"ev100":6,"whiteKelvin":3600}}`. Use `fade:{from,until,to}` for a transition to a second lighting state in clip-local frames. Match light positions and sun direction across the fade. Inspect shadows on both sides of any moving occluder.
 
+## Fabric in motion
+
+Use `cloth.js` for an indexed sheet or garment. Call `const drape = placeCloth(mesh,{frames, pin, contacts, floor})` once before the shot. In `pose(t)`, call `drape(t)` to sample or revisit the baked motion. Include the whole frame range, with a lead-in for settling. Use mesh-local metres throughout.
+
+- Return a moving Three.js vector from `pin(vertexIndex,t)` for attached vertices and null for free fabric. Return an array of `{a,b,radius}` from `contacts(t)` for body and furniture capsules, using vector endpoints. Omit b for a sphere.
+- Tune stretch and bend compliance, damping and contact thickness. Optional `self` is particle separation in metres. Set it below the shortest edge. Inspect collisions and folds at the tightest poses. Particle contact can miss a thin edge or a fast move. Refine the mesh, collision shapes and substeps where the shot needs it.
+
 ## Generating and editing images
 
 Use a separate `place_draw` call for image generation. Set `generate` to the visual brief and `output` to a fresh PNG name. Add `references` with the project PNG or JPEG names for an edit. Use `transparent: true` for cutouts. For this generation request, OpenAI receives the brief and selected images through the connected Codex account. When permission covers only descriptions and generated references, exclude source files and their crops, tracings or identifiable derivatives. This permission is separate from the team's use of its model provider. Use authorized material, crop out irrelevant details first and omit names and locations. Never send the whole project or ask for a key.
