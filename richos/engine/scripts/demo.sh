@@ -554,7 +554,7 @@ MODEL_TIERS="fable > opus > sonnet > haiku"
 # 7's Layer MC warns on a blank declaration and runs its three-sided canary on a
 # declared one — a sample repo with no ceiling would demonstrate an engine whose
 # newest blocking guard announces that it is enforcing nothing.
-MODEL_CEILING="opus"
+MODEL_CEILING="fable"
 CFG
 
 # ---------------------------------------------------------------------------

@@ -399,6 +399,28 @@ class GateAdmission(unittest.TestCase):
         with open(self.state+'/claude-quota.json') as f: view=json.load(f)
         view['preHold']={'five_hour':speed}
         with open(self.state+'/claude-quota.json','w') as f: json.dump(view,f)
+    def test_selected_credits_have_no_plan_windows(self):
+        from unittest.mock import patch
+        import os
+        self.publish(five=100, week=100, held_until=(NOW+600)*1000)
+        path=self.state+'/claude-quota.json'
+        with open(path) as f: view=json.load(f)
+        connection={'route':'api-test','enabled':True}
+        view['apiCredits']={'selected':'2','connections':{'2':connection}}
+        with open(path,'w') as f: json.dump(view,f)
+        self.assertFalse(self.gate()['held'])
+        self.assertTrue(watcher.gate_admission(self.state,NOW,'2')['held'])
+        self.assertFalse(watcher.gate_admission(self.state,NOW,'2',new_review=True)['held'])
+        with patch.dict(os.environ, RICHOS_CLAUDE_ACCOUNT='api-test'):
+            for body in (json.dumps(view), 'unreadable'):
+                with open(path,'w') as f: f.write(body)
+                reading=watcher.read_app(self.state,NOW)
+                self.assertEqual((reading['state'],reading['windows']),('ok',[]))
+                self.assertFalse(watcher.gate_admission(self.state,NOW,'api-test')['held'])
+        view['apiCredits']['selected']=None
+        with open(path,'w') as f: json.dump(view,f)
+        self.assertTrue(self.gate()['held'])
+
     def test_the_account_in_use_at_its_line_holds_until_its_reset(self):
         self.publish()
         g=self.gate()
