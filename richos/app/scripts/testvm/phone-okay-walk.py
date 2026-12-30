@@ -18,12 +18,12 @@ pressed on the Mac after the pairing but macOS's own question about reading the 
   no-chat   a message that names no chat is refused and reaches no chat
   new-chat  a chat started in the SECOND company: made once for one message id, in that company, the Mac
             still showing the chat it showed, Rich's answer in the new chat. An unknown company is refused
-  once      a job asked from the phone: the phone is told of the okay and gives it with Allow once; the
-            Mac's card closes and the job runs to its end
+  once      a job asked from the phone: the phone is told of the okay, its chat says Needs you in the list
+            and the okay is given with Allow once; the Mac's card closes and the job runs to its end
   time      the next job asks again: Allow all for the next 1 minute, chosen on the phone
   always    after that minute the next job asks again: Always allow
   stop      the next job has no card. The connection is cut and opened again while it runs: the hello
-            has the job. Stop from the phone ends it and the Mac tells the phone that it stopped
+            has the job. A Stop kept for another job stops nothing; Stop for this one ends it and the Mac says so
 
 Every answer of the Mac is kept in --out (rows.json). Exit 0 when nothing was wrong. The Mac's public
 address is removed again at the end and run-walk.py quits the app and deletes the guest.
@@ -174,7 +174,8 @@ class PhoneOkayWalk(jobs.JobWalk):
                              unknown.get('status') != 422 and 'an unknown company was not refused') if w]
         if not made:
             return wrong
-        answered = self.wait_until(lambda: self.hello('thread_id=' + made).get('messages', 0) >= 2, 180)
+        count = lambda m: m if isinstance(m, int) else len(m or [])  # the watch prints a hello's rows as their number
+        answered = self.wait_until(lambda: count(self.hello('thread_id=' + made).get('messages')) >= 2, 180)
         hello = self.hello('thread_id=' + made)
         entry = [c for c in hello.get('chats') or [] if c['id'] == made]
         row['entry'], row['answered_after_s'] = entry, answered
@@ -201,6 +202,11 @@ class PhoneOkayWalk(jobs.JobWalk):
         row['mac_card_stands'] = self.present('Allow once')
         self.shot('okay-%s-card.png' % answer['answer'])
         self.screen_consent()
+        listed = [c.get('state') for c in self.hello().get('chats') or [] if c['id'] == self.chat]
+        row['chat_says_in_the_list'] = listed
+        if answer['answer'] == 'time':  # a time without the length the phone showed gives nothing
+            bare, _ = self.post({'thread_id': self.chat, 'kind': 'okay', 'okay_id': okay['id'], 'answer': 'time'})
+            row['a_time_without_its_length'] = bare.get('status')
         taken, _ = self.post({'thread_id': self.chat, 'kind': 'okay', 'okay_id': okay['id'], **answer})
         row['answer'] = taken
         again, _ = self.post({'thread_id': self.chat, 'kind': 'okay', 'okay_id': okay['id'], **answer})
@@ -212,6 +218,8 @@ class PhoneOkayWalk(jobs.JobWalk):
         row['after_the_okay'], row['result_came'] = states, self.receipts() > before
         answered = (taken.get('body') or {}).get('answered') or {}
         return [w for w in (not row['mac_card_stands'] and 'the Mac showed no card',
+                            listed != ['needs_you'] and 'the chat of the open okay does not say Needs you: %s' % listed,
+                            row.get('a_time_without_its_length', 422) != 422 and 'a time without its length was taken',
                             taken.get('status') != 200 and 'the Mac did not take the phone\'s answer',
                             (answered.get('answer'), answered.get('by')) != (answer['answer'], 'phone') and 'the answer is not recorded as the phone\'s',
                             again.get('status') != 409 and 'the same press again was not refused',
@@ -252,15 +260,20 @@ class PhoneOkayWalk(jobs.JobWalk):
         back = self.hello().get('job') or {}
         row['after_the_connection_came_back'] = back.get('state')
         self.shot('stop-before.png')
-        stopped, _ = self.post({'thread_id': self.chat, 'kind': 'job_stop'})
+        other, _ = self.post({'thread_id': self.chat, 'kind': 'job_stop', 'job_id': 'a-job-that-is-over'})
+        row['stop_for_another_job'] = other.get('status')
+        time.sleep(2)
+        row['still_running_after_it'] = (self.hello().get('job') or {}).get('state')
+        stopped, _ = self.post({'thread_id': self.chat, 'kind': 'job_stop', 'job_id': back.get('id')})
         row['stop'] = stopped
         time.sleep(3)
         row['hello_after'] = (self.hello().get('job') or {}).get('state')
         row['mac_stop_button_gone'] = not self.present('Stop')
         self.shot('stop-after.png')
-        again, _ = self.post({'thread_id': self.chat, 'kind': 'job_stop'})
+        again, _ = self.post({'thread_id': self.chat, 'kind': 'job_stop', 'job_id': back.get('id')})
         row['stop_again'] = {'status': again.get('status')}
         return wrong + [w for w in (back.get('state') not in RUNNING and 'the reconnected phone was not given the running job',
+                                    (other.get('status') != 409 or row['still_running_after_it'] not in RUNNING) and 'a Stop kept for another job stopped this one',
                                     not (stopped.get('status') == 200 and stopped['body'].get('stopped') is True) and 'the Mac did not say stopped',
                                     row['hello_after'] != 'stopped' and 'the job does not say stopped',
                                     not row['mac_stop_button_gone'] and 'Rich still has the pointer') if w]
