@@ -120,7 +120,9 @@ impl PhoneBridge {
         let order = state.nav.lock().unwrap().state().company_order.clone();
         // The chat whose job waits for the person (an okay or Rich's question) needs them.
         let asking = super::jobs::desk().job().filter(super::jobs::asks).and_then(|job| job["thread_id"].as_str().map(str::to_owned));
-        Self::project_chats(tree, &order, held_calls(), asking.as_deref(), |row| self.last_words(&state, row))
+        Self::project_chats(tree, &order, held_calls(), asking.as_deref(), |row| {
+            Self::last_words(&self.cache, row, || crate::question_host::payload(&state, &row.id).ok())
+        })
     }
 
     fn project_chats(
@@ -168,7 +170,7 @@ impl PhoneBridge {
         }));
         chats.sort_by_key(|(chat, _, _)| std::cmp::Reverse(chat.last_at));
         let chats: Vec<Value> = chats.into_iter().enumerate().map(|(place, (chat, company, row))| {
-            let words = row.filter(|row| place < LAST_WORDS_CHATS && !row.archived).and_then(&last_words);
+            let words = row.filter(|_| place < LAST_WORDS_CHATS).and_then(&last_words);
             super::chats::entry(&chat, company, words.as_deref())
         }).collect();
         serde_json::json!({"companies": companies, "chats": chats})
@@ -176,17 +178,22 @@ impl PhoneBridge {
 
     /// One line of the chat's last message, through the same gated rows the phone reads. Read
     /// again only when the chat has moved.
-    fn last_words(&self, state: &AppState, row: &crate::ThreadRow) -> Option<String> {
+    fn last_words(cache: &Mutex<Cache>, row: &crate::ThreadRow, read: impl FnOnce() -> Option<Value>) -> Option<String> {
         let key = (row.last_activity, row.message_count);
-        if let Some((at, count, words)) = self.cache.lock().unwrap().last_words.get(&row.id) {
+        if let Some((at, count, words)) = cache.lock().unwrap().last_words.get(&row.id) {
             if (*at, *count) == key {
                 return words.clone();
             }
         }
-        let words = crate::question_host::payload(state, &row.id).ok()
+        // Search can keep the line we already showed before archiving. Never open
+        // an archived conversation just to fill in a search result.
+        if row.archived {
+            return None;
+        }
+        let words = read()
             .and_then(|payload| super::rows::rows_from_payload(&payload).into_iter().rev()
                 .find_map(|row| row["text"].as_str().map(super::chats::one_line).filter(|line| !line.is_empty())));
-        self.cache.lock().unwrap().last_words.insert(row.id.clone(), (key.0, key.1, words.clone()));
+        cache.lock().unwrap().last_words.insert(row.id.clone(), (key.0, key.1, words.clone()));
         words
     }
 
@@ -535,6 +542,24 @@ mod tests {
         assert_eq!(recent.len(), 20);
         assert_eq!(recent[0], "thr_1");
         assert!(!recent.contains(&"thr_2"));
+    }
+
+    #[test]
+    fn archive_keeps_current_words_without_reading_another_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spine = sidebar(dir.path());
+        let id = spine.create_thread_unopened("Plans", &richos_core::entity::EntityId::parse("north").unwrap()).unwrap();
+        let mut nav = crate::nav::NavState::default();
+        nav.archived_threads.push(id.clone());
+        let tree = crate::build_navigation_tree(&spine, &nav);
+        let cache = std::sync::Mutex::new(super::Cache::default());
+        let words = || PhoneBridge::project_chats(&tree, &[], vec![], None, |row| {
+            PhoneBridge::last_words(&cache, row, || panic!("archive read"))
+        })["chats"][0]["last_words"].clone();
+        assert_eq!(words(), Value::Null);
+        let row = &tree.groups[0].threads[0];
+        cache.lock().unwrap().last_words.insert(id, (row.last_activity, row.message_count, Some("All done".into())));
+        assert_eq!(words(), "All done");
     }
 
     /// The phone's list names a conversation as the Mac's rail does: the CEO's rename when he
