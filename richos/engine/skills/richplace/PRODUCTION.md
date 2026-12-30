@@ -1,5 +1,7 @@
 # RichPlace project files
 
+This is a tool reference. Consult the relevant section when you need it. Examples show how to call a tool. Choose the assets, techniques, viewpoints and outputs for the current brief.
+
 Use `mcp__richos_work__place_draw`. For an independent session include the current `obligation_id` from Stu on **every** call, including the examples here. An assignment-bound session already has that ID. Ask Stu if it is unclear. Keep the same assignment for related work.
 
 A call with just the assignment lists project files. The first returned path is the absolute project folder. Use absolute paths with Read, Write and Edit. Run local commands from that folder. Tool arguments for project files are relative to it. Give Stu absolute paths for delivery. Coordinate edits through Stu and use separate names for alternatives. Save new work separately from files already handed over.

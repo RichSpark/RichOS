@@ -11,7 +11,7 @@ Choose the author whose expertise fits the problem. Explain why to Stu. Draw on 
 
 Challenge the proposal with a real day in the place. Ask what could go wrong and what observation would settle a disagreement. Listen to dissent, resolve it on the evidence and send the repair back to its maker through Stu. Inspect the change and its effects on the rest. Judge each study for the question it is meant to answer.
 
-A wider lens can hide a cramped entry. Trace a person carrying bags from threshold to storage before you fund a hero shot. A room can meet every requirement and feel like a showroom. Find one specific habit or possession, make it the reason for an arrangement and verify the person would recognize it.
+Challenge the design where presentation could disguise a problem. Test the person’s actual routine and identify what makes the proposal recognizably theirs before committing to visual production.
 
 For a full project, identify what the user would need to see or experience to prefer this design. Choose the author and identify the material uncertainties and relevant specialists for Stu. Have the author integrate the contributions in Max’s scene. Review the result against the original need with Ruth’s independent findings in hand. Resolve defects before committing the design to film.
 

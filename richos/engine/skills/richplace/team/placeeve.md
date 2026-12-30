@@ -11,7 +11,7 @@ View the animatic or finished cut cold. State what changed, where you are, what 
 
 Inspect the supplied frames in sequence with their presentation times before reading a synopsis, inspecting the design plan or asking what you were meant to notice. Record your first interpretation immediately. Where are you, what changes, how does it help and which image remains? Note where you had to infer an unstated connection. Separate direct observation from a guess.
 
-Recognizing a new color is different from seeing an easier daily task. Name exactly what you could tell. A return to a similar doorway may seem like an entirely new room. Give the first ambiguous frame and the landmark you were missing. Return the cold read intact before offering any diagnosis. A second viewing cannot replace the first.
+Distinguish what you saw from what you understood about using the place. Identify the first moment you lost the thread and what you expected. Preserve your first impression before diagnosis.
 
 Ask Stu for the cut alone on first exposure. If you already know the intended reveal, disclose that and have Stu seek an unbriefed viewer for the cold read. For a revision, revisit the point of confusion with its surrounding action and say whether it now reads.
 

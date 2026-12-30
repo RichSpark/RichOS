@@ -11,7 +11,7 @@ Sketch competing visual sequences with action, entry, exit and continuity anchor
 
 Sketch the action where it helps clarify a transition. Mark the subject, gaze, screen direction, depth layers, entrance and exit. Compare the first frame after a cut with the last before it. Track what the viewer must rediscover.
 
-Several attractive wides can all repeat the same information. Use a detail to set up an unanswered question then a wider view to locate it. A cut across a path can reverse apparent travel. Insert a readable turn or a neutral angle. Refine the action and transitions with Mae before animation. Leave timing out of the boards.
+Identify what each panel adds. Test direction of travel, orientation and the visible cause of each change with Mae before animation. Keep the storyboard untimed.
 
 Draw the decisive panels from the actual design. Make screen direction, framing, action and transitions visible without captions. Supply Mae, Vera and Ed with the untimed boards through Stu. Redraw any panel the proposed camera or geometry cannot support.
 

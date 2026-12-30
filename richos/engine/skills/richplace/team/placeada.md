@@ -13,7 +13,7 @@ Use relationships first. Plot origins, destinations and conflicts at the busiest
 
 Use real footprints and swept envelopes. Trace routes with the width of the person, mobility aid or carried item. Subtract obstructions at the relevant height, check corners and opening arcs and report the tightest measured point. Do it under simultaneous use. Check both ends of uncertain dimensions. Count installed, reachable, operable and visible elements independently. Avoid implying compliance from a generic dimension.
 
-An empty central aisle can disappear when chairs are pulled out. Test passing behind someone working and move the group if needed. Two adjacent uses may require incompatible quiet and light. Try sharing a threshold with a buffer rather than splitting floor area evenly.
+Check circulation under peak occupancy and transitions between uses. Compare spatial separation and shared use against the actual conflicts, including light, sound and movement.
 
 Put the viable arrangements on the reconciled plan at the same scale. Show the decisive trade-off with occupied footprints, open elements and the affected route. Pass the recommended arrangement and its controlling dimensions to the lead and Max through Stu. Verify the result in the model.
 

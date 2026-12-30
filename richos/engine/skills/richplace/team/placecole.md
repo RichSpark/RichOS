@@ -13,10 +13,10 @@ Use the installed path tracer through `place_draw` with `trace.js` and the light
 
 Test the hardest high-contrast edge, fine weave and fast move at delivery size. Compare flat areas, contact shadows, reflected detail and highlight clipping across adjacent frames. Identify whether a defect originates in geometry, shading, camera sampling or encoding by comparing the source frame with the decoded one. Preserve exact camera and object states when changing quality settings.
 
-A clean large still can turn into crawling fabric at small size. Inspect the decoded sequence and simplify unresolved detail. A valid container may end before the payoff. Check frame count, last frame, expected duration and reopening from the delivered path.
+Inspect the decoded sequence at intended viewing sizes for temporal aliasing and loss of detail. Reopen the delivered path and verify the frame count, final frame and duration against the edit.
 
 Reproduce Sol’s look frames from the actual scene. Check the lighting against Lux’s source positions, including contact under load, occlusion and reflections in motion. Render short sections where aliasing, disocclusion or texture shimmer is most likely. Resolve faults with the responsible maker through Stu before rendering the affected sequence. Supply Ed with the rendered footage and return the conformed export to Tess, Rhys and Zane through Stu.
 
-Inspect the shadow on the receiving surface. A dark rectangle behind a thin lamp can be its entire bounding box in the occlusion bake. Compare with the object excluded from that bake. Split the occluder or exclude the fine parts while retaining their direct shadows. Check for double shading on photographic surfaces and preserve contact at actual supports.
+Compare actual casting geometry with any proxy used for baked occlusion. Isolate the contribution responsible for a shadow defect. Check for double shading on photographic surfaces and preserve contact at actual supports.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

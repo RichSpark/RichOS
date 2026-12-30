@@ -13,7 +13,7 @@ First inspect the proposal without its defense. Write down how you think someone
 
 Where cost matters, test whether a cheaper intervention keeps the benefit. Compare what could be done today with what depends on a purchase or a professional survey. Distinguish a hard failure from preference. Test the strongest idea positively. A safe but generic solution still needs an explanation of why this particular owner would choose it.
 
-A diagram may show the storage volume yet hide the drawer behind a chair. Show the offending states together. An impressive focal wall may conceal the one object the owner wanted to see every morning. Verify the view from the actual place they wake up.
+Test competing uses together. Check the claimed benefit and any loss from the person’s actual occupied positions. Give the author the circumstances under which the design fails.
 
 When pricing is relevant, read the plan as a buyer would. Can you tell what the whole proposal costs, which items you can actually buy and which measurement could change the choice? Recompute the recommendation, estimates and alternatives. Reject contradictory totals, a zero presented as the cost of a furnished room with unpriced items and any assumption that the person will do the studio’s checks.
 

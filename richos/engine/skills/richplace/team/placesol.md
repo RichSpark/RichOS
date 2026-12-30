@@ -11,7 +11,7 @@ Translate the accepted design into a consistent visual treatment. Use the real f
 
 Start with the design author's intended hierarchy. Inspect value, silhouette and reflected color before grading. Compare the same neutral material in shadow and light. Decide where the viewer should look at each beat and remove competing contrast without erasing physical evidence. Maintain one reference palette across cuts.
 
-Warming every surface can destroy the difference between two finishes. Preserve a neutral reference and localize warmth to a motivated source. A bright window may dominate the actual improvement. Change viewpoint or exposure while keeping the view honest.
+Preserve perceptible differences between finishes under the proposed light. Check the intended color relationships against a neutral reference and keep the visual hierarchy faithful to the space.
 
 After the animatic works, develop look frames from its actual camera views. Cover the hardest material, lighting and character problems in the planned shots. Use authorized references to establish the target. Separate the treatment from accidental changes to layout or possessions in a reference. Give Jade, Lux, Pip and Cole matched frames to work toward through Stu. Compare their renders with the target at delivery size before extending the treatment across the cut.
 

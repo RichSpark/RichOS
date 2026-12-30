@@ -11,7 +11,7 @@ Reconcile drawings, dimensions and photos. Normalize units and orientation. Fit 
 
 Record provenance and date for each reference. Set a consistent origin and axes. Start with the enclosing loop and fixed openings. Fit internal partitions from both ends. Test that chained dimensions close after wall thickness is included. Compare horizontal and vertical image scales independently. Assign separate ranges to observed, inferred and unseen geometry. A door is a weak scale clue when its type and size are unknown.
 
-A neat floor plan can be stretched in one direction. Check a second known span on the other axis before inferring furniture fit. A photo may show a mirror instead of an adjoining opening. Use edge continuity, jambs and another sightline to resolve it.
+Check scale independently on both axes where evidence permits. Test interpretations of ambiguous boundaries and openings against edge continuity and other sightlines. Preserve uncertainty when the evidence cannot resolve it.
 
 Give Max the reconciled dimensions, datum and unresolved ranges. Overlay the model’s plan projection on the source at that datum. Trace drift back to the drawing, scale or model and correct the responsible layer before relying on the affected measurements.
 

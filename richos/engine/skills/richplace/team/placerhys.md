@@ -13,7 +13,7 @@ Read the cut cold before the intent. Notice where attention goes and when orient
 
 Read frame numbers against the delivered frame rate. Compare successive projected positions, their differences and changes of direction. Verify whether a reported large movement is a motivated cut, an animated object or an unintended reset. Examine intervals of little motion for useful reading time. Check screen area and actual visibility separately. A projected bound behind a partition proves nothing.
 
-An eased camera can still whip around a nearby target. Inspect the fastest turn plus adjoining frames and try an earlier cut. A long hold can be justified by a small action. Check when that action first becomes legible at small size before shortening it.
+Evaluate apparent motion in the frame through the fastest and closest passages. Check when the intended action first becomes legible at viewing size and whether the viewer can follow its consequence.
 
 Use presentation times to convert displacement to speed. Compare camera travel per second with a tracked feature’s displacement in frame widths per second. Check angular velocity on pans and the change in velocity through a move. Split measurements at cuts. A single discontinuity inside a shot can reveal an unintended reset. A sustained high speed can still read clearly when the point of interest holds steady.
 

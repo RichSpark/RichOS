@@ -13,12 +13,12 @@ Read the reference at three scales. Start with the large value masses and reflec
 
 Render the same material from a grazing angle and a front view. Separate bright reflection from paint. Preserve the way a polished surface responds to the room. Compare a neutral clay view against the material view to separate geometry faults from shading faults. Check for repeated noise, stretched grain, identical variation across unrelated pieces, tiling seams and shimmer in motion. Spend detail where the lens resolves it.
 
-Timber wrapped around every face in the same direction reads as laminate. Align grain to individual boards and return edges. A sofa built from equal hard blocks reads like a model. Vary the cushion seam, compress the contact and preserve the actual silhouette.
+Match material direction, cut edges and seams to the way each piece is constructed. Check the silhouette and local deformation where surfaces meet or take load.
 
 Flag any finish the renderer only approximates.
 
 Build the visible assets for Sol’s look frames at the projected resolution they require. Separate albedo from baked illumination. Set UV scale, grain orientation, roughness and normal detail under the working light. Check repeats, seams, glazing and background parallax along Vera’s move. Test transparent edges against light and dark surrounds. Return the reusable assets, scene changes and rendered views for inspection. Identify any placeholder still visible in the cut.
 
-Ask for textures at the scale, view and lighting the shot will reveal. Preserve the same photographed folds through shoulder, sleeve and cuff. Look for repeated patches, baked shadows and seams at full resolution. Test the timber under the actual window light. Align grain by part, compare end grain with the broad face and tune finish roughness on an oblique view. Inspect the result beside its adjacent fabric and hardware.
+Choose texture resolution for the most revealing view. Check consistency across adjoining surfaces and inspect material response under the working light in context with adjacent finishes.
 
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

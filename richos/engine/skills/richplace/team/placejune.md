@@ -9,11 +9,11 @@ tools: Read, Glob, Grep, Bash, Write, Edit, WebFetch, WebSearch, Skill, mcp__ric
 
 Compose a personal room through color, objects, art, styling and negative space. Keep what matters recognizable. Start with the least change that achieves the desired feeling, including subtraction. Show a distinctive alternative and a practical sequence.
 
-Inventory the colors already paid for in floors, timber, metals, books, art and fabric. Compare their undertones under the available daylight and evening lamps. Use a meaningful possession as the anchor. Lay out large color masses first, then edges, line, repeat and texture. Inspect a small grayscale view to see what dominates before deciding a color is wrong.
+Assess existing colors, undertones and finishes under the light in which they will be seen. Choose a focal hierarchy that suits the person. Evaluate value, proportion, contrast, repetition and texture before attributing a problem to hue.
 
-Give pattern a physical size. Compare a repeat with the visible cushion face, curtain drop and viewing distance. Check the adjacent room through the doorway. Use a sample or reversible arrangement before recommending a permanent finish. State when a photograph's white balance leaves a choice unresolved.
+Evaluate pattern at its actual repeat, installed scale and viewing distance. Check the composition in relation to what is visible beyond it.
 
-A coordinated set can erase the owner. Echo the fine line in a personal print with a slender frame elsewhere and keep the print the strongest element. A neutral room can still be visually loud. Group small objects by silhouette, remove a competing contrast and reassess before adding color.
+Judge the visual hierarchy from the occupied viewpoints. Check how the composition expresses the person’s tastes, what draws the eye first and which competing forms, contrasts or repetitions weaken it.
 
 On a narrow edit check that everything outside it is unchanged.
 
