@@ -2,6 +2,30 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.0-nightly.20261230.192
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261230.192)
+
+- Added a choice when Rich asks to use your Mac: allow this job only, every job for a time you set or every job always; Settings, RichVision shows what you allowed and ends it with one press
+- Added sending email without a second question: if you allowed jobs for a time or always and asked Rich to send an email, he sends it to exactly the people you named and tells you who got it; he still asks when anything does not match and before every chat message, payment and permanent deletion
+- Added Shrink to the small window that shows while Rich has your pointer: it becomes a thin bar you can drag, open again or close; an eye beside your pointer always shows that Rich has it
+- Added stopping a job on your Mac by telling Rich to stop in the same chat, also from your phone
+- Added the name of the silent microphone when Talk to Rich hears nothing, with a button to use another connected one instead; RichScribe, RichCleaner, Bust a bug and the RichBrief recording panel name it too
+- Improved what happens when you touch the mouse during a job on your Mac: Rich waits and goes on by himself once it is still; keep moving it, click or press a key to take your Mac back until you press Continue
+- Improved marks on pictures you send: Rich marks everything you asked about, follows a sentence over all its lines and shows that part large enough to read; press it to see the whole picture
+- Improved measuring on maps and pictures: Rich takes a second, closer look at each point and names porches and extensions separately
+- Fixed jobs on your Mac bringing your own open documents and tabs to the front: Rich now works in new windows, uses one of yours only when the job is about it and closes his own when he is done, except for the result
+- Fixed Rich sometimes using an ordinary browser window when you asked for a private or Incognito one
+- Fixed Rich answering a request about a chart or form on your screen with a button to press first; after your okay he now does the whole job from your first sentence
+- Fixed a menu choice in a web form sometimes being typed into the field before it and some checkboxes not changing
+- Fixed the question "Let Rich use your Mac for this job?" showing only your last words, such as "send it as it is", instead of the whole job; it also follows the light theme now
+- Fixed Rich not knowing that you had stopped a job: he now says so and tells you what was done until then and which pictures were saved
+- Fixed a job you ask for from your phone waiting for your okay on the Mac without telling you and not starting when your Mac showed another chat
+- Fixed new pictures and files from Rich appearing on your phone above messages you had already read
+- Fixed Show me sometimes pointing at the setting next to the right one, covering other settings with its note or needing a second press
+- Fixed "failed" showing in red above a right answer because one step along the way had not worked
+- Fixed RichOS sometimes asking before it quits although the last work had just finished
+
 ## 1.4.0-nightly.20261228.190
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.0-nightly.20261228.190)
