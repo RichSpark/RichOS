@@ -74,6 +74,10 @@ class Design(unittest.TestCase):
         self.assertEqual(second["first_frame"], 24)
         self.assertEqual(second["cut_position_changes"], ["shade"])
         self.assertEqual(first["projected_bounds_before_occlusion"]["shade"]["seconds"], 1)
+        # 16.5 frames must give 17 in both the encoded cut and review index.
+        shot["seconds"] = .6875
+        self.assertEqual(media.validate(project), 34)
+        self.assertEqual(media.analyse(scene, [shot, shot])[1]["first_frame"], 17)
         bad = copy.deepcopy(project)
         bad["scene"]["objects"].append(obj)
         with self.assertRaisesRegex(ValueError, "duplicate"):

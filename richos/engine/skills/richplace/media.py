@@ -134,6 +134,11 @@ def clearances(scene):
     return results
 
 
+def shot_frames(shot):
+    # Match the renderer's Math.round for positive durations, including ties.
+    return math.floor(shot["seconds"] * 24 + .5)
+
+
 def validate(inputs):
     scene = inputs["scene"]
     camera(scene["view"])
@@ -178,7 +183,7 @@ def validate(inputs):
         camera(shot["from"])
         camera(shot["to"])
         require(number(shot["seconds"], .5, 45), "invalid shot duration")
-        frames += round(shot["seconds"] * 24)
+        frames += shot_frames(shot)
         require(shot.get("state", "after") in ("before", "after"), "invalid shot state")
         require(len(shot.get("moves", [])) <= 100, "too many simultaneous actions")
         if "label" in shot:
@@ -344,7 +349,7 @@ def analyse(scene, shots):
     frame = 0
     previous = {}
     for shot in shots:
-        count = math.floor(shot["seconds"] * 24 + .5)
+        count = shot_frames(shot)
         a, b = shot["from"], shot["to"]
         moves = {m["id"]: m["delta"] for m in shot.get("moves", [])}
         subjects = shot.get("focus", [])
