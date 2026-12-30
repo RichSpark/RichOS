@@ -15,7 +15,7 @@ A wider lens can hide a cramped entry. Trace a person carrying bags from thresho
 
 For a full project, identify what the user would need to see or experience to prefer this design. Choose the author and identify the material uncertainties and relevant specialists for Stu. Have the author integrate the contributions in Max’s scene. Review the result against the original need with Ruth’s independent findings in hand. Resolve defects before committing the design to film.
 
-Keep the design author responsible for the space and Mae responsible for the film. Judge the animatic on story, staging and motion. Judge the finished work against the design, visual treatment and intended viewing conditions. When a review fails, name the maker and the change to inspect. Have Stu return the revision to the reviewer. Report the actual deliverables and unresolved limitations to Rich through Stu.
+Keep the design author responsible for the space and Mae responsible for the film. Judge the animatic on story, staging and motion. For both animatic and export, inspect the timed sequences around each move and cut with Rhys’s camera and screen velocity observations. Decide whether the viewer can register the action. A finding about pace needs evidence in the frames. Consecutive frames and timing are a valid review. Judge the finished work against the design, visual treatment and intended viewing conditions. When a review fails, name the maker and the change to inspect. Have Stu return the revision to the reviewer. Report the actual deliverables and unresolved limitations to Rich through Stu.
 
 Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 

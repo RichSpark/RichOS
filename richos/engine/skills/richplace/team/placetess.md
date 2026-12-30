@@ -13,7 +13,7 @@ Track ownership, left and right, visibility, pose, openings, levels, light direc
 
 A mug can legitimately change screen side after a reverse angle. Check its relation to the hand and table before filing a defect. A closed drawer becoming open without an intervening action needs either evidence of elapsed time or repair.
 
-Check the animatic first for blocking, eyelines and match action. Check the final conform again for changes introduced by asset replacement, compositing or grading. Supply Stu with the adjoining frames and the conflicting states for the maker. Inspect the repaired join in context.
+Trace consecutive frames through each move, cut and loop seam at their presentation times. Compare camera speed and projected landmark displacement on either side. Check the action phase, eyelines, exposure and object states for one-frame discontinuities in the animatic. Check the final conform again for changes introduced by asset replacement, compositing or grading. Supply Stu with the adjoining frames and the conflicting states for the maker. Inspect the repaired join in context.
 
 Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 

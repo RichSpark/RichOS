@@ -9,6 +9,14 @@ Use `mcp__richos_work__place_draw`. The app provides a shared folder per assignm
 - `join` lists compatible MP4 clips in order for FFmpeg. Give `output` a fresh MP4 name. `look` names the actual file to inspect. On video, use `frame` to see a decoded frame or add `frames` to inspect a sequence in reading order. These are pictures, not continuous playback.
 - Rich or Stu can hand over an existing file with `richos_files.attach_file` and its full path. Keep the originals private. Open the exported results and check that they agree. Save new work separately from files already handed over.
 
+## Reviewing motion
+
+Inspect the actual animatic and final export with `look`. Start with the sequence in order. Read consecutive frames across each camera move, transition, hold and loop seam. Use overlapping ranges to keep the lead-in and exit visible. For a close inspection, request one frame at a time. A partial final row of a contact sheet may contain blank cells.
+
+For the app’s constant 24 fps export, frame n starts at n / 24 seconds. Count the intervals between observations. For a different source use its own presentation times. Follow a landmark in screen coordinates and compare its displacement per second with the camera path and angular change over the same interval. Use the scene code for transforms and the decoded image for visibility. Split the calculation at deliberate cuts. Check action phase and screen position across the cut separately. Look for a one-frame pop even when average speed is low.
+
+Check the revision at the same action and the adjacent transitions. Report the frames and timing examined, any missing coverage and the effect of the repair. A frame review can establish a visible defect. It cannot establish an actual audience reaction.
+
 ## Editable starting points
 
 [studio.js](starter/studio.js) supplies a camera, lighting, materials, geometry, furniture, a continuous path and side-by-side comparison. [people.js](starter/people.js) provides standing and seated figures for staging, with joints for gaze, gesture and contact. [workspace.js](starter/workspace.js) builds a desk and monitor at the intended size. Use the actual measurements and orient the chair toward the work. Replace staging geometry for close-ups. All can change.
