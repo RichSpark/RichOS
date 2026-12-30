@@ -97,7 +97,7 @@ fun Composer(
     modifier: Modifier = Modifier,
     pending: List<Attachment> = emptyList(),
     menuOpen: Boolean = false,
-    focusOnOpen: Boolean = false,
+    focusForCompany: String? = null,
 ) {
     val c = Rich.colors
     val t = Rich.type
@@ -105,7 +105,7 @@ fun Composer(
     var pressed by remember { mutableStateOf(false) }
     val editor = rememberDraftEditor(draft, onEvent)
     val requester = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(Unit) { if (focusOnOpen && disabledReason == null) requester.requestFocus() }
+    LaunchedEffect(focusForCompany) { if (focusForCompany != null && disabledReason == null) requester.requestFocus() }
     val keyboardVisible = WindowInsets.isImeVisible
     var keyboardWasVisible by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current

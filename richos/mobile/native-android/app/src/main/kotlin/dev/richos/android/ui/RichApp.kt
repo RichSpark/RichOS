@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Box
@@ -65,6 +66,7 @@ import dev.richos.android.design.EdgeCuedRegion
 import dev.richos.android.design.Rich
 import dev.richos.android.design.RichTheme
 import dev.richos.android.design.lamp
+import dev.richos.android.design.plane
 import dev.richos.android.design.speckle
 import dev.richos.android.ui.composer.Composer
 import dev.richos.android.ui.composer.ComposerCardView
@@ -573,9 +575,10 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                 }
                 var prompt by remember(app.currentChat?.companyId) { mutableStateOf(false) }
                 if (prompt) BasicText("Choose a company first.", style = Rich.type.readStrong.copy(color = Rich.colors.ink),
-                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp)
+                        .plane(RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 9.dp))
                 Composer(
-                    focusOnOpen = app.newChat,
+                    focusForCompany = if (app.newChat) app.currentChat?.companyId else null,
                     draft = model.app.draft,
                     voice = model.voice,
                     disabledReason = model.composerDisabledReason,

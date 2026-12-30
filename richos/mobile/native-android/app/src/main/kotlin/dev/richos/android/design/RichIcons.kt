@@ -49,7 +49,7 @@ object RichIcons {
     }
 
     val Find = icon("find", listOf(circle(10.5f, 10.5f, 6.5f), "M15.5 15.5L21 21"))
-    val Pen = icon("pen", listOf("M14 5l5 5M4 20l4.5-1L20 7.5a2 2 0 0 0 0-3l-.5-.5a2 2 0 0 0-3 0L5 15.5z"))
+    val Pen = icon("pen", listOf("M12 4.5H6.5A2.5 2.5 0 0 0 4 7v10.5A2.5 2.5 0 0 0 6.5 20H17a2.5 2.5 0 0 0 2.5-2.5V12", "M18.2 3.3a1.9 1.9 0 0 1 2.7 2.7L13 13.9l-3.5.8.8-3.5z"))
     val Pin = icon("pin", listOf("M14 3l7 7-3 1-4 4v4l-9-9h4l4-4zM9 15l-6 6"))
     val Mic = icon("mic", listOf(rect(9f, 3f, 6f, 11f, 3f), "M5 11a7 7 0 0 0 14 0", "M12 18v3"), width = 2.2f)
     val Send = icon("send", listOf("M12 19V5", "M6 11l6-6 6 6"), width = 2.2f)

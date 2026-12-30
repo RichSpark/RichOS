@@ -96,6 +96,14 @@ class ChatNavigationTest {
         }
     }
 
+    @Test fun keyboardWaitsForTheCompany() {
+        show()
+        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithTag("message-field").assertIsNotFocused()
+        compose.onNodeWithText("Lumen").performClick()
+        compose.onNodeWithTag("message-field").assertIsFocused()
+    }
+
     @Test fun chooseSendSearchAndReturn() {
         val core = show()
         compose.onNodeWithText("New chat").performClick()

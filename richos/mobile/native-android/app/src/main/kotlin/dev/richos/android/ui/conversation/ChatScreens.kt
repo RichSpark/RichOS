@@ -251,12 +251,12 @@ private fun ChatRow(chat: ConversationThread, model: ScreenModel, company: Boole
         Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicText(highlight(chat.name, term), Modifier.weight(1f), style = t.bodyStrong.copy(color = c.ink, lineHeight = 22.sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (chat.pinned) RichIcon(RichIcons.Pin, c.inkSoft, 17.dp, Modifier.semantics { contentDescription = "Pinned" })
             BasicText(time, style = t.stamp.copy(color = c.inkSoft))
         }
         Row(Modifier.padding(top = 2.dp).heightIn(min = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicText(if (company || chat.companyId == null) chat.company ?: "No company" else chat.lastWords.orEmpty(), Modifier.weight(1f),
                 style = t.read.copy(color = if (state == "new") c.ink else c.inkSoft, lineHeight = 21.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (chat.pinned) RichIcon(RichIcons.Pin, c.inkSoft, 17.dp, Modifier.semantics { contentDescription = "Pinned" })
             if (!large) StateTag(state)
         }
         if (large) StateTag(state)
