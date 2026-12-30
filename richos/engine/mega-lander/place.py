@@ -262,6 +262,32 @@ def inputs_for(app, root, obligation, job, args):
     return inputs
 
 
+def comparison_photo(app, scope, scene, *, drawing=False):
+    """Only a matching photo in this conversation can supply the existing view."""
+    import re
+
+    view = scene.get("view", {})
+    name = view.get("photo")
+    if name is None:
+        return None
+    thread = scope["binding"]["thread_id"]
+    # Same segment rule as richos-core/src/attachments.rs.
+    segment = thread if re.fullmatch("[a-zA-Z0-9_-]{1,64}", thread) else "x." + digest(thread)[:32]
+    root = app.state().parent / "attachments" / segment
+    if not isinstance(name, str) or not name:
+        raise ValueError("use the original photo attachment path")
+    path = Path(name)
+    if (path.parent.parent != root or ".." in path.parts or path.resolve() != path or
+            not path.is_file() or path.stat().st_nlink != 1 or
+            path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"}):
+        raise ValueError("use a photo attached to this conversation")
+    checksum = fingerprint(path)
+    if not drawing and checksum != view.get("photo_sha256"):
+        raise ValueError("draw and inspect this photo before production")
+    view["photo_sha256"] = checksum
+    return path
+
+
 def fingerprint(path):
     if path.is_symlink() or not path.is_file() or not path.stat().st_size:
         raise ValueError("missing RichPlace output")
@@ -409,6 +435,7 @@ def produce(app, scope, obligation, job, inputs):
         design = {**inputs, "mode": "design"}
         del design["cut"]
         base = produce(app, scope, obligation, job, design)
+    photo = comparison_photo(app, scope, inputs["scene"])
     key = digest(json.dumps([revision, inputs], allow_nan=False, sort_keys=True))
     target = directory / key
     media = app.load("place_media", STUDIO / "media.py")
@@ -446,7 +473,7 @@ def produce(app, scope, obligation, job, inputs):
                                 raise ValueError("the design changed before film production")
                     outputs = media.finish_film(build, inputs, active)
                 else:
-                    outputs = media.render(build, inputs, active)
+                    outputs = media.render(build, dict(inputs, original=photo), active)
                 active()
                 candidate = {"key": key, "revision": revision, "mode": inputs["mode"],
                              "source": str(target / "Source.json"),
@@ -571,7 +598,8 @@ def draw(app, scope, args):
         scene = revise_scene(dict(initial), args)
         if len(json.dumps(scene, ensure_ascii=False).encode()) >= 1024 * 1024:
             raise ValueError("simplify the scene before saving a draft")
-        inputs = {"mode": "preview", "scene": scene}
+        photo = comparison_photo(app, scope, scene, drawing=True)
+        inputs = {"mode": "preview", "scene": scene, "original": photo}
         if args.get("cut"):
             inputs.update(mode="film", cut=args["cut"])
         count = media.validate(inputs)

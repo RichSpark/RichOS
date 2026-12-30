@@ -260,6 +260,30 @@ class DesktopWork(unittest.TestCase):
                 response = self.call("place_draw", dict(receipt=worker["id"], **args))
                 return json.loads(response[1]["text"])
             shell = json.loads(result[1]["text"])
+            folder = self.app.state().parent/"attachments"/self.scope["binding"]["thread_id"]/"message"
+            folder.mkdir(parents=True)
+            photo = folder/"source.jpg"
+            photo.write_bytes(b"reference")
+            def existing(path):
+                return dict(scene["view"], photo=str(path))
+            draw(view=existing(photo))
+            handoff = media.frames.call_args.args[1]
+            self.assertEqual(handoff["original"], photo)
+            measured = handoff["scene"]
+            match = self.app.PLACE.comparison_photo
+            self.assertEqual(match(self.app.place_host(), self.scope, measured), photo)
+            photo.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "inspect"):
+                match(self.app.place_host(), self.scope, measured)
+            other = folder.parents[1]/"other"/"message"/"source.jpg"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"unrelated")
+            link = folder/"alias.jpg"
+            link.symlink_to(other)
+            for invalid in (other, link, folder/"missing.jpg", "https://example.invalid/image.jpg"):
+                with self.assertRaisesRegex(ValueError, "this conversation"):
+                    draw(view=existing(invalid))
+            self.assertEqual(draw(view=scene["view"]), shell)
             study = draw(scene=dict(scene, evidence="Side study"), sketch=True)
             self.assertEqual(set(study), {"sketch"})
             self.assertEqual(draw(), shell)

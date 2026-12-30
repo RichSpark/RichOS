@@ -296,6 +296,21 @@ def library(scene, active, fetch=False):
     return assets
 
 
+def photo_pixels(source):
+    """Decode locally and hand the canvas only a bounded image, never a URL."""
+    import base64
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory(dir=os.environ["RICHOS_APP_STATE"]) as directory:
+        scaled = Path(directory) / "image.jpg"
+        result = subprocess.run(["/usr/bin/sips", "--resampleHeightWidthMax", "1920",
+                                 "--setProperty", "format", "jpeg", str(source), "--out", str(scaled)],
+                                timeout=30, capture_output=True)
+        require(result.returncode == 0 and scaled.is_file(), "cannot decode the existing photo")
+        return base64.b64encode(scaled.read_bytes()).decode("ascii")
+
+
 def frames(build, inputs, count, active):
     binary = os.environ.get("RICHOS_RESOURCE_READER")
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
@@ -303,6 +318,14 @@ def frames(build, inputs, count, active):
     data["frames"] = count
     data["assets"] = library(inputs["scene"], active)
     data["scene"] = {k: v for k, v in data["scene"].items() if k in ("objects", "view")}
+    # Photo bytes are private comparison material only. Never use them in
+    # a film or pass their filesystem location into the renderer.
+    view = data["scene"]["view"] = dict(data["scene"].get("view", {}))
+    view.pop("photo", None)
+    view.pop("photo_sha256", None)
+    if not count and inputs.get("original"):
+        data["original"] = photo_pixels(inputs["original"])
+        active()
     process = encoder = None
     output = build / ("Film.mp4" if count else "Comparison.png")
     try:

@@ -26,8 +26,14 @@
     }
     throw Error("frame outside edit");
   }
+  // Center-crop to the comparison lens. Never stretch a reference photo.
+  function photoCrop(w,h) {
+    const scale = Math.min(w/size[0], h/size[1]);
+    const width = size[0]*scale, height = size[1]*scale;
+    return [(w-width)/2, (h-height)/2, width, height];
+  }
   if (typeof module === "object") {
-    module.exports = {frameAt};
+    module.exports = {frameAt,photoCrop};
     return;
   }
 
@@ -59,6 +65,12 @@
     return new THREE.CanvasTexture(c);
   }
   window.placeSetup = async input => {
+    let original;
+    if (!input.frames && input.original) {
+      original = new Image();
+      original.src = "data:image/jpeg;base64," + input.original;
+      await original.decode();
+    }
     const models = new Map();
     const finishes = new Map();
     let sky;
@@ -172,18 +184,26 @@
       renderer.render(world, camera);
       if (renderer.getContext().isContextLost()) throw Error("renderer unavailable");
       context.drawImage(renderer.domElement, x, 0);
-      if (view.label) {
+      label(view.label, x);
+    }
+    function label(text, x) {
+      if (text) {
         context.font = "500 30px -apple-system, sans-serif";
         context.fillStyle = "rgba(14,20,28,0.78)";
-        context.fillRect(x + 32, 632, Math.min(1216, context.measureText(view.label).width + 40), 58);
+        context.fillRect(x + 32, 632, Math.min(1216, context.measureText(text).width + 40), 58);
         context.fillStyle = "#fff";
-        context.fillText(view.label, x + 52, 670, 1176);
+        context.fillText(text, x + 52, 670, 1176);
       }
     }
     window.placeFrame = index => {
       if (input.frames) draw(frameAt(input.cut.shots, index), 0);
       else {
-        draw({...input.scene.view, state:"before", label:"Existing"}, 0);
+        if (original) {
+          context.drawImage(original, ...photoCrop(original.naturalWidth, original.naturalHeight), 0, 0, ...size);
+          label("Existing photo", 0);
+        } else {
+          draw({...input.scene.view, state:"before", label:"Existing (modeled)"}, 0);
+        }
         draw({...input.scene.view, state:"after", label:input.mode === "preview" ? "Preview" : "Proposed"}, 1280);
       }
       return output.toDataURL("image/png").split(",")[1];

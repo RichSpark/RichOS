@@ -1,6 +1,9 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {frameAt} = require("./scene.js");
+const {frameAt,photoCrop} = require("./scene.js");
+assert.deepEqual(photoCrop(1920,1080), [0,0,1920,1080]);
+assert.deepEqual(photoCrop(800,1200), [0,375,800,450]);
+assert.deepEqual(photoCrop(1600,720), [160,0,1280,720]);
 const from = {eye:[0, 2, 4], at:[1, 1, 0]};
 const to = {eye:[2, 2, 4], at:[2, 1, 0], fov:42};
 const shots = [
