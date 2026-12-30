@@ -48,7 +48,7 @@ export async function validCases() {
 	return [
 		await capture('text message', (api) => api.sendText(text('01J8CONFORMANCE000000000001', 'where are we on the proposal?'))),
 		await capture('text with non-ASCII, quotes and a newline (UTF-8 bytes are hashed)', (api) => api.sendText(text('01J8CONFORMANCE000000000002', 'Café “naïve” 🚀\nsecond line with a \\ backslash'))),
-		await capture('text with no thread_id (the Mac uses its active thread)', (api) => api.sendText({ clientId: '01J8CONFORMANCE000000000003', text: 'no thread', sentAt: '2026-09-22T13:00:01.000Z' })),
+		await capture('text with no thread_id (signed like any other; a Mac from design round 174 on refuses it with 422, see chats-and-jobs.json)', (api) => api.sendText({ clientId: '01J8CONFORMANCE000000000003', text: 'no thread', sentAt: '2026-09-22T13:00:01.000Z' })),
 		await capture('voice message (WAV bytes, metadata in the signed query)', (api) => api.sendVoice({ clientId: '01J8CONFORMANCEVOICE0000001', threadId: 'thr_5c1e', bytes: wav, seconds: 0.01, sentAt: '2026-09-22T13:00:02.000Z' })),
 		await captureStream('event stream, first connect (no since)', 'thr_5c1e', null),
 		await captureStream('event stream, reconnect with since', 'thr_5c1e', 41),

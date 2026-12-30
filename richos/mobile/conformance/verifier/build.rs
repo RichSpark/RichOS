@@ -232,6 +232,32 @@ fn main() {
         generated.push_str("}\n");
     }
 
+    // DESIGN ROUNDS 172 (VERSION B) AND 174: the phone's list of chats and the job on the Mac.
+    // `chats.rs` and `jobs.rs` are compiled whole and unchanged; of `rows.rs` and `previews.rs`,
+    // which reach the app, only the pure items they need or the corpus proves.
+    println!("cargo::rustc-check-cfg=cfg(mac_chats_and_jobs)");
+    if routes_src.contains("pub const CHATS_CAPABILITY") {
+        println!("cargo::rustc-cfg=mac_chats_and_jobs");
+        for m in ["chats", "jobs"] {
+            let path = phone_dir().join(format!("{m}.rs"));
+            println!("cargo:rerun-if-changed={}", path.display());
+            let _ = writeln!(generated, "#[path = {:?}]\npub mod {m};", path.display().to_string());
+        }
+        let rows = read("rows.rs");
+        let previews = read("previews.rs");
+        let _ = write!(
+            generated,
+            "pub mod rows {{\n{}{}}}\npub mod previews {{\nuse std::path::Path;\n{}{}}}\n",
+            item(production(&rows), "rows.rs", "pub fn iso8601("),
+            item(production(&rows), "rows.rs", "fn civil_from_days("),
+            item(production(&previews), "previews.rs", "pub const LONGEST_SIDE"),
+            item(production(&previews), "previews.rs", "pub fn offered("),
+        );
+        for header in ["pub const CHATS_CAPABILITY", "pub const JOBS_CAPABILITY", "pub const NO_CHAT", "pub const RECENT_CHATS", "pub const RECENT_MESSAGES"] {
+            native_routes.push_str(&item(routes_src, "routes.rs", header));
+        }
+    }
+
     let _ = write!(
         generated,
         "pub mod listen {{\n{}}}\npub mod routes {{\n{}{}{}{}{}{}}}\n",

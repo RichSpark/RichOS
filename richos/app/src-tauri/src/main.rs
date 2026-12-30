@@ -1598,6 +1598,13 @@ fn tell_the_phone_the_threads(app: &AppHandle) {
         let runtime = Arc::clone(&runtime);
         tauri::async_runtime::spawn_blocking(move || runtime.threads_changed());
     }
+    tell_the_phone_the_sidebar(app);
+}
+
+/// The sidebar changed by the person's own hand (a rename, a pin, an archive, the companies'
+/// order): its observer (`chat_list::watch`) looks again, and the paired phone's list follows.
+fn tell_the_phone_the_sidebar(app: &AppHandle) {
+    drop(app.emit("rich://chat-list-preferences", ()));
 }
 
 #[richos_command::command]
@@ -6821,6 +6828,8 @@ struct ThreadRow {
     id: String,
     title: String,
     display_title: String,
+    #[serde(skip)]
+    titled: bool,
     entity_id: Option<String>,
     binding_revision: u64,
     created_at: u64,
@@ -6898,7 +6907,8 @@ fn turn_state_str(s: TurnState) -> &'static str {
 
 /// The rail takes the same scoped turns as the chat list. Grouping supplies no turns for
 /// unbound threads and drops quarantined turns.
-fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool) {
+fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool, Option<u64>) {
+    let mut last_message = None;
     let mut pending = false;
     let mut last: Option<&Turn> = None;
     for turn in turns.iter().copied().filter(|turn| turn.source != Source::Internal) {
@@ -6906,8 +6916,19 @@ fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool) {
         if last.is_none_or(|previous| turn.created_at >= previous.created_at) {
             last = Some(turn);
         }
+        // A reply can arrive after another chat has started. The timeline stamps it
+        // with the text run's time, even if the turn is still working.
+        if turn.superseded_by.is_some() || turn.tier == Some(AttentionTier::Silent) {
+            continue;
+        }
+        if !turn.pressed && !matches!(turn.source, Source::Agent | Source::Proactive) {
+            last_message = last_message.max(Some(turn.created_at));
+        }
+        if let Some(reply) = turn.text_runs.last() {
+            last_message = last_message.max(Some(reply.at));
+        }
     }
-    (last.map(|turn| turn_state_str(turn.state).to_string()), pending)
+    (last.map(|turn| turn_state_str(turn.state).to_string()), pending, last_message)
 }
 
 /// The sentence an unbound thread is explained with. It is the CORE error's own wording
@@ -6961,16 +6982,18 @@ fn project_navigation_tree(
 
     let summaries = history.summaries();
     let row = |s: &ThreadSummary| -> ThreadRow {
-        let (last_turn_state, has_pending_turn) = thread_turn_facts(history.turns_for(&s.id));
+        let (last_turn_state, has_pending_turn, last_message) = thread_turn_facts(history.turns_for(&s.id));
         let display_title = nav_state.display_title(&s.id, &s.title);
         ThreadRow {
             id: s.id.clone(),
             title: s.title.clone(),
+            titled: !display_title.trim().is_empty() && (display_title != "New thread"
+                || nav_state.renamed_threads.contains_key(&s.id) || nav_state.auto_titles.contains_key(&s.id)),
             display_title,
             entity_id: s.entity_id.clone(),
             binding_revision: s.binding_revision,
             created_at: s.created_at,
-            last_activity: s.last_activity,
+            last_activity: last_message.unwrap_or(s.last_activity),
             message_count: s.message_count,
             pinned: nav_state.pinned_threads.iter().any(|t| t == &s.id),
             archived: nav_state.archived_threads.iter().any(|t| t == &s.id),
@@ -8839,20 +8862,25 @@ fn set_company_order(_app: AppHandle, state: State<AppState>, order: Vec<String>
     state.nav.lock().unwrap().set_company_order(order, spine.entity_registry()).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     if let Some(host) = _app.try_state::<Arc<dictation_app::Host>>() { host.publish_vocabulary(); }
+    tell_the_phone_the_sidebar(&_app);
     Ok(())
 }
 
 #[richos_command::command]
-fn set_thread_pinned(state: State<AppState>, thread_id: String, pinned: bool) -> Result<(), String> {
-    state.nav.lock().unwrap().set_thread_pinned(&thread_id, pinned).map_err(|e| e.to_string())
+fn set_thread_pinned(app: AppHandle, state: State<AppState>, thread_id: String, pinned: bool) -> Result<(), String> {
+    state.nav.lock().unwrap().set_thread_pinned(&thread_id, pinned).map_err(|e| e.to_string())?;
+    tell_the_phone_the_sidebar(&app);
+    Ok(())
 }
 
 /// Archive REMOVES FROM THE NORMAL LIST (§3.2) — it does not delete, and it does not touch
 /// the thread's entity home. An archived thread is still bound to exactly the entity it was
 /// always bound to and is still fully readable from the archive view.
 #[richos_command::command]
-fn set_thread_archived(state: State<AppState>, thread_id: String, archived: bool) -> Result<(), String> {
-    state.nav.lock().unwrap().set_thread_archived(&thread_id, archived).map_err(|e| e.to_string())
+fn set_thread_archived(app: AppHandle, state: State<AppState>, thread_id: String, archived: bool) -> Result<(), String> {
+    state.nav.lock().unwrap().set_thread_archived(&thread_id, archived).map_err(|e| e.to_string())?;
+    tell_the_phone_the_sidebar(&app);
+    Ok(())
 }
 
 /// **Haiku's title for a new conversation** (CEO, 2026-10-19), kept as a display title beside
@@ -9804,6 +9832,25 @@ mod entity_choice_tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Design round 174: "Starting a chat on the phone does not change what the Mac shows."
+    /// A launch opens in no conversation, and `create_thread` opens the chat it makes when
+    /// none is open: a Mac that had just been started showed the chat the phone began.
+    #[test]
+    fn a_chat_the_phone_starts_is_not_opened_on_the_mac_also_when_the_mac_has_none_open() {
+        let (mut spine, path) = spine_for("phone-chat-unopened");
+        assert_eq!(spine.active_thread(), None, "a launch opens in no conversation");
+        let made = spine.create_thread_unopened("New thread", &id("deeply")).unwrap();
+        assert_eq!(spine.active_thread(), None, "the Mac opened the chat the phone started");
+        assert_eq!(spine.ledger().thread_binding(&made).unwrap().entity_id(), &id("deeply"));
+        assert!(spine.create_thread_unopened("New thread", &id("not-a-company")).is_err(), "an unknown company got a chat");
+        // With a chat open the Mac stays in it.
+        let open = spine.create_thread("Planning", &id("richos")).unwrap();
+        spine.switch_thread(&open).unwrap();
+        spine.create_thread_unopened("New thread", &id("deeply")).unwrap();
+        assert_eq!(spine.active_thread(), Some(open.as_str()));
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn a_launch_selects_no_conversation_when_the_company_already_has_some() {
         let (mut spine, path) = spine_for("launch-none");
@@ -10172,6 +10219,19 @@ mod navigation_tests {
         assert_eq!(row.title, "Running");
         assert_eq!(row.display_title, "Rich's desk");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_phone_keeps_a_ledger_title_but_waits_for_a_name_on_a_new_chat() {
+        let (mut spine, path) = spine_from_real_ledger("phone-titles");
+        let company = EntityId::parse("richos").unwrap();
+        let new = spine.create_thread_unopened("New thread", &company).unwrap();
+        let tree = build_navigation_tree(&spine, &nav::NavState::default());
+        let row = |id: &str| tree.groups.iter().flat_map(|g| &g.threads).find(|t| t.id == id).unwrap();
+        assert_eq!(row(BOUND_ID).display_title, "Running");
+        assert!(row(BOUND_ID).titled);
+        assert!(!row(&new).titled);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// CEO, 2026-10-19: Haiku's title replaces the provisional one in the sidebar by itself,

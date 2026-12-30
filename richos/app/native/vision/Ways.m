@@ -174,8 +174,10 @@ static void says(RVTouch *way, NSString *does, NSString *covers) {
 }
 
 - (void)show:(BOOL)number {
-    says(_time,[@"Allow all for the next " stringByAppendingString:RVAllow.lengthWords],
-        [@"Every job until " stringByAppendingString:RVAllow.lengthEnds]);
+    NSString *gives=[@"Allow all for the next " stringByAppendingString:RVAllow.lengthWords];
+    BOOL other=_time.title.length && ![_time.title isEqual:gives];
+    says(_time,gives,[@"Every job until " stringByAppendingString:RVAllow.lengthEnds]);
+    if (other && _retimed) _retimed();
     if (number) _number.stringValue=@(RVAllow.length).stringValue;
     _minutes.accessibilitySelected=!RVAllow.hours;
     _hours.accessibilitySelected=RVAllow.hours;

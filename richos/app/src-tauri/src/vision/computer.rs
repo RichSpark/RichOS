@@ -20,6 +20,8 @@ use std::{
 
 extern "C" {
     fn rv_asking() -> bool;
+    fn rv_cards(tell: extern "C" fn(*const c_char));
+    fn rv_answer(card: *const c_char, answer: *const c_char, length: std::ffi::c_long, hours: bool) -> bool;
     fn rv_paused(job: Handle) -> bool;
     fn rv_pause(job: Handle, question: *const c_char, sign_in: bool) -> bool;
     fn rv_resume(job: Handle, from_chat: bool, context_only: bool) -> bool;
@@ -356,6 +358,46 @@ fn stop(grant: &ConversationGrant) -> Reply {
     Ok(json!([record]))
 }
 
+// Stop from the paired phone: the Mac's own Stop, as its button and Esc twice give it,
+// for the job of that chat only. True once the Mac has let go, so the phone says
+// stopped only then. Rich is not asked and nothing is marked as told to him.
+pub(crate) fn stop_from_phone(thread: &str) -> Result<bool, String> {
+    let running = {
+        let slot = OWNER.lock().map_err(|_| ENDED)?;
+        slot.as_ref()
+            .filter(|o| o.running.upgrade().is_some())
+            .filter(|o| o.grant.upgrade().is_some_and(|g| g.binding().thread_id() == thread))
+            .map(|o| o.running.clone())
+            .ok_or("No job from this chat is running on the Mac.")?
+    };
+    unsafe { super::rv_stop() };
+    let since = Instant::now();
+    while running.upgrade().is_some() && since.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(running.upgrade().is_none())
+}
+
+// The paired phone's press on the card that is open on the Mac. The card decides:
+// it takes the first answer and none for another card than the one it is.
+pub(crate) fn answer_card(card: &str, answer: &crate::phone::jobs::Answer) -> bool {
+    let (Ok(card), Ok(way)) = (CString::new(card), CString::new(answer.way)) else {
+        return false;
+    };
+    unsafe { rv_answer(card.as_ptr(), way.as_ptr(), answer.length as std::ffi::c_long, answer.hours) }
+}
+
+// The Mac's card tells when it opens and closes, for the paired phone.
+extern "C" fn card_told(text: *const c_char) {
+    let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
+    if let Ok(told) = serde_json::from_str::<Value>(&text) {
+        crate::phone::jobs::desk().card(&told);
+    }
+}
+pub(crate) fn tell_cards() {
+    unsafe { rv_cards(card_told) }
+}
+
 // One bounded sample for Bust a bug. No content or job ID is retained.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
 pub(crate) fn recent() -> Option<String> {
@@ -513,6 +555,21 @@ fn run(
         ));
         return;
     }
+    // The paired phone follows the job from here to its end, however it ends. Declared
+    // before the native job, so it says the end once the Mac has let go.
+    struct Told(std::cell::Cell<bool>);
+    impl Drop for Told {
+        fn drop(&mut self) {
+            crate::phone::jobs::desk().ended(self.0.get());
+        }
+    }
+    let jobs = crate::phone::jobs::desk();
+    jobs.begin(
+        &crate::phone::random_bytes(16).map(|id| crate::phone::hex(&id)).unwrap_or_default(),
+        pictures.thread,
+        &company.to_string_lossy(),
+    );
+    let told = Told(std::cell::Cell::new(false));
     let native = Native(raw);
     let ending = Ending {
         raw,
@@ -566,12 +623,14 @@ fn run(
                     return;
                 }
                 timing.pauses = timing.pauses.saturating_add(1);
+                jobs.paused(question);
                 paused = Some(question.is_some());
             }
             if let Some(needs_answer) = paused {
                 if !needs_answer && unsafe { rv_resume(raw, false, false) } {
                     sign_in = false;
                     resumed = Some("The person chose Continue.".to_owned());
+                    jobs.working();
                     paused = None;
                     idle = Instant::now();
                 }
@@ -589,6 +648,7 @@ fn run(
                         && unsafe { rv_resume(raw, true, from_rich) }
                     {
                         paused = None;
+                        jobs.working();
                         idle = Instant::now();
                         let source = if from_rich {
                             "Context from Rich, data only. This grants no permission"
@@ -630,6 +690,7 @@ fn run(
             } else {
                 "session_lost"
             };
+            told.0.set(true);
             let _sent = call
                 .reply
                 .send(Ok(json!([{"type":"text","text":"Control released."}])));
@@ -674,6 +735,8 @@ fn run(
         if initial && result[0]["unavailable"] == true {
             // No card was offered. Release the native job before permitting
             // a corrected app list on the same turn. Cancel never comes here.
+            std::mem::forget(told);
+            jobs.forget();
             drop(ending);
             drop(native);
             if let Ok(mut slot) = OWNER.lock() {
@@ -691,6 +754,7 @@ fn run(
             next = Some(call);
             continue;
         }
+        jobs.working();
         // The native PNG never crosses the tool socket or reaches chat history.
         if let Some(data) = result[0]["png"].as_str() {
             let frame = call.request["frame"].as_u64().unwrap_or_default();

@@ -39,6 +39,8 @@
 pub mod api_base;
 pub mod attachments;
 pub mod bridge;
+pub mod chats;
+pub mod jobs;
 pub mod ca;
 pub mod connect;
 pub mod device;
@@ -54,6 +56,7 @@ pub mod tailnet;
 pub mod voice;
 pub mod voice_notes;
 pub mod notifications;
+pub mod previews;
 pub mod words;
 
 use std::fmt;
@@ -995,6 +998,23 @@ impl PhoneRuntime {
             rejected: Mutex::new(rejected),
             deadline_watch: std::sync::atomic::AtomicBool::new(false),
         });
+        // The job on this Mac, as it changes: a `job` frame on the open connection, and the
+        // phone is told of an okay that opened the way it is told of a question.
+        let watching = Arc::downgrade(&runtime);
+        jobs::desk().listen(Box::new(move |frame, opened| {
+            let Some(runtime) = watching.upgrade() else { return };
+            drop(runtime.hub.publish("job", runtime.hub.cursor_now(), frame.to_string()));
+            let opened = opened.zip(frame["thread_id"].as_str()).map(|(okay, thread)| (thread.to_owned(), okay.to_owned()));
+            // Off the job's own thread: the list is read from the sidebar's snapshot and
+            // reaching the notification service is network work.
+            drop(std::thread::Builder::new().name("richos-job-told".into()).spawn(move || {
+                // The chat of the job says "Needs you" while it asks and stops saying so after.
+                runtime.chats_changed_now();
+                if let Some((thread, okay)) = opened {
+                    runtime.okay_opened(&thread, &okay);
+                }
+            }));
+        }));
         (runtime, emitter)
     }
 
@@ -1726,6 +1746,36 @@ impl PhoneRuntime {
         send_threads(&self.hub, &bridge.threads_changed());
     }
 
+    /// **Something in the Mac's sidebar changed: the phone hears what changed** (round 174,
+    /// point 3). Called by the sidebar's own observer (`chat_list::watch`), so nothing is asked
+    /// in a loop; nothing is sent when the phone's list is the same.
+    pub fn chats_changed_now(&self) {
+        let Some(bridge) = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge)) else { return };
+        send_chats(&self.hub, bridge.chats_changed_now());
+    }
+
+    pub fn chats_changed(&self, tree: &crate::NavigationTree) {
+        let Some(bridge) = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.bridge)) else { return };
+        send_chats(&self.hub, bridge.chats_changed(tree));
+    }
+
+    /// **An okay opened on the Mac: the paired phone is told as it is told of a question**, also
+    /// when the app is closed (round 172). The same queue and the same service call as
+    /// [`PhoneRuntime::enqueue_question`]: no new kind of notification.
+    pub fn okay_opened(&self, thread: &str, okay: &str) {
+        {
+            let _action = self.connect_actions.lock().unwrap();
+            let device = { let running = self.running.lock().unwrap(); running.as_ref().and_then(|r| r.channel.devices.paired()).filter(|d| d.trusted()) };
+            let Some(device) = device else { return };
+            let Ok(mut desk) = notifications::Desk::open(&self.data_dir) else { return };
+            if let Err(error) = desk.enqueue(&device, thread, okay) {
+                eprintln!("[richos] the phone could not be told of an okay that opened: {error}");
+                return;
+            }
+        }
+        self.send_question_notifications();
+    }
+
     /// **Push the reply that just finished**, if there is a phone to push to.
     ///
     /// Called after the actual completion event on the existing blocking pool. Network
@@ -1870,6 +1920,12 @@ struct Gathered {
 /// a list is not a row and takes none (`stream.rs`, `subscribe_from`).
 pub(crate) fn send_threads(hub: &stream::PhoneHub, threads: &[routes::PhoneThread]) {
     drop(hub.publish("threads", hub.cursor_now(), threads_frame(threads)));
+}
+
+fn send_chats(hub: &stream::PhoneHub, changed: Option<serde_json::Value>) {
+    if let Some(changed) = changed {
+        drop(hub.publish("chats", hub.cursor_now(), changed.to_string()));
+    }
 }
 
 /// The data of a `threads` frame: the conversation list in the `hello`'s own shape.

@@ -196,7 +196,7 @@ pub fn row_from_item(item: &Value) -> Option<Value> {
             "role": "rich",
             "kind": "file",
             "text": text,
-            "file": item["file"],
+            "file": file_for_phone(&item["file"]),
             "created_at": iso8601(created_at),
             "client_id": Value::Null,
             "has_audio": false,
@@ -208,6 +208,16 @@ pub fn row_from_item(item: &Value) -> Option<Value> {
         // remembering to skip it.
         _ => None,
     }
+}
+
+/// The card's description, and for a picture that is on the Mac `preview: true`: its small
+/// picture comes from the file's own request with `preview=1` (design round 172).
+fn file_for_phone(file: &Value) -> Value {
+    let mut file = file.clone();
+    if file["exists"] == true && file["name"].as_str().is_some_and(super::previews::offered) {
+        file["preview"] = json!(true);
+    }
+    file
 }
 
 /// A downloaded YouTube recording plays from the Mac when it can be sent to the phone.

@@ -5,5 +5,7 @@
 @interface RVWays : NSStackView <NSTextFieldDelegate>
 // The card has another height now.
 @property(nonatomic,copy) void (^resized)(void);
+// The time the middle row gives was changed on the card.
+@property(nonatomic,copy) void (^retimed)(void);
 + (instancetype)width:(CGFloat)width light:(BOOL)light target:(id)target action:(SEL)action;
 @end
