@@ -120,10 +120,50 @@ function placeCast(files, folder="human") {
     }
     const palette={skin:0xb87855,top:0x5d807c,trousers:0x394358,shoe:0x392820,hair:0x382624,...tones};
     const sections={skin:[],top:[],trousers:[],shoe:[],hair:[]};
+    // Split triangles where they cross a hem. Shared edge vertices get
+    // identical skin weights on both sides, so the seam stays closed in motion.
+    const seams=new Map();
+    function seam(i,j,t) {
+      const key=Math.min(i,j)+":"+Math.max(i,j);
+      if(seams.has(key)) return seams.get(key);
+      const id=surface.length;
+      seams.set(key,id);
+      surface.push(surface[i].clone().lerp(surface[j],t));
+      points.push(points[i].clone().lerp(points[j],t));
+      const w=new Map();
+      for(const [k,s] of [[i,1-t],[j,t]]) {
+        for(const [bone,weight] of influence[k]) w.set(bone,(w.get(bone)||0)+weight*s);
+      }
+      const row=[...w].sort((a,b)=>b[1]-a[1]).slice(0,4);
+      const total=row.reduce((s,a)=>s+a[1],0);
+      while(row.length<4) row.push([0,0]);
+      influence.push(row.map(([b,s])=>[b,s/total]));
+      return id;
+    }
+    function emit(zone,polygon) {
+      for(let n=2;n<polygon.length;n++) sections[zone].push(polygon[0],polygon[n-1],polygon[n]);
+    }
     for(const face of faces) {
-      const zones=face.map(i=>cut[i]);
-      const zone=zones.find(z=>z!=="skin")||"skin";
-      for(let j=2;j<face.length;j++) sections[zone].push(face[0],face[j-1],face[j]);
+      const zones=new Set(face.map(i=>cut[i]));
+      if(zones.size===1) {emit(cut[face[0]],face);continue;}
+      let low,high,level;
+      if(zones.has("shoe")) [low,high,level]=["shoe","trousers",rest["foot.L"].y+.025];
+      else if(zones.has("trousers")) [low,high,level]=["trousers","top",rest.root.y+.065];
+      else if(zones.has("top") && face.every(i=>points[i].y>rest.neck01.y-.1))
+        [low,high,level]=["top","skin",rest.neck02.y];
+      else {emit(zones.has("hair")?"hair":"top",face);continue;}
+      const a=[],b=[];
+      for(let n=0;n<face.length;n++) {
+        const i=face[n],j=face[(n+1)%face.length];
+        const u=points[i].y-level,v=points[j].y-level;
+        if(u<=0) a.push(i);
+        if(u>=0) b.push(i);
+        if(u*v<0) {
+          const k=seam(i,j,u/(u-v));
+          a.push(k); b.push(k);
+        }
+      }
+      emit(low,a); emit(high,b);
     }
     const parts={};
     for(const [zone,indices] of Object.entries(sections)) {
