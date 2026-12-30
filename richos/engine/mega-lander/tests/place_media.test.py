@@ -36,6 +36,20 @@ class Design(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "scene evidence"):
                 media.validate(dict(scene=dict(scene,evidence=bad), mode="preview"))
 
+    def test_plan_preserves_detailed_notes_and_rejects_malformed_items(self):
+        plan = dict(idea="Fit the desk.\nLeave room for a visitor.", currency="EUR",
+                    assumptions=["Check door swing. " * 90, "Reuse chair."],
+                    excluded=["Delivery", "Assembly"],
+                    actions=[dict(action="Keep", what="Desk\nCheck cable length.")])
+        result = media.shopping(plan)
+        self.assertIn(plan["idea"], result)
+        self.assertIn(plan["assumptions"][0].strip() + "\nReuse chair.", result)
+        self.assertIn("Delivery\nAssembly", result)
+        self.assertIn("Desk\nCheck cable length.", result)
+        for bad in ([], [" "], ["ok", {}], "bad\x00", 1, None):
+            with self.assertRaisesRegex(ValueError, "assumptions"):
+                media.shopping(dict(plan, assumptions=bad))
+
     def test_shopping_limits_and_evidence(self):
         item = dict(action="Buy", what="Shade", quantity=2, price="9.95", fits=True,
                     currency="EUR", available=True, dimensions="15 cm", source="Store", checked="Today")

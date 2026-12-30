@@ -20,6 +20,19 @@ def words(obj, field, length=1200):
     return value.strip()
 
 
+def narrative(obj, field):
+    # The source already has an overall size bound. Accept the author's
+    # paragraphs or separate notes without changing structured price fields.
+    notes = obj.get(field)
+    if isinstance(notes, str):
+        notes = [notes]
+    require(isinstance(notes, list) and notes and all(
+        isinstance(note, str) and note.strip() and
+        all(c.isprintable() or c in "\r\n\t" for c in note) for note in notes
+    ), field + " must be nonempty text or a list of text notes")
+    return "\n".join(note.strip() for note in notes)
+
+
 def money(raw):
     try:
         value = Decimal(str(raw))
@@ -34,14 +47,14 @@ def shopping(plan):
     currency = words(plan, "currency", 3)
     require(re.fullmatch("[A-Z]{3}", currency), "give the currency")
     limit = money(plan["budget"]) if plan.get("budget") is not None else None
-    lines = [words(plan, "idea"), "", words(plan, "assumptions"), ""]
+    lines = [narrative(plan, "idea"), "", narrative(plan, "assumptions"), ""]
     rows = plan.get("actions")
     require(isinstance(rows, list) and 1 <= len(rows) <= 200, "need prioritized actions")
     total = Decimal(0)
     for index, row in enumerate(rows, 1):
         kind = words(row, "action")
         require(kind in ("Keep", "Move", "Change", "Buy", "Optional"), "invalid action")
-        line = f"{index}. {kind}  {words(row, 'what')}"
+        line = f"{index}. {kind}  {narrative(row, 'what')}"
         if kind == "Buy" or "price" in row:
             require(kind != "Optional", "keep uncertain options outside the total")
             quantity = row.get("quantity")
@@ -54,7 +67,7 @@ def shopping(plan):
                      f"\n   {words(row, 'source')} · available when checked {words(row, 'checked')}")
         lines.append(line)
     require(limit is None or total <= limit, "recommendation exceeds the furnishing budget")
-    lines += ["", f"Included total   {currency} {total}", "Excluded   " + words(plan, "excluded"),
+    lines += ["", f"Included total   {currency} {total}", "Excluded   " + narrative(plan, "excluded"),
               "", "Check measurements and prices before ordering. This is a design proposal."]
     return "\n".join(lines) + "\n"
 
