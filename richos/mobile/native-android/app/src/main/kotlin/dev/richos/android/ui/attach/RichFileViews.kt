@@ -362,6 +362,7 @@ fun RichFileViewer(file: RichFile, fetch: FileFetch, time: String, onEvent: (UiE
     val context = LocalContext.current
     val path = fetch.path ?: return
     val close = { onEvent(UiEvent.CloseRichFile(file.id)) }
+    androidx.activity.compose.BackHandler(onBack = close)
     if (file.ext.uppercase() !in PAGES) {
         // Handed to the phone's own app on the tap; the viewer shows only when no app here opens it.
         var noApp by remember(path) { mutableStateOf(false) }

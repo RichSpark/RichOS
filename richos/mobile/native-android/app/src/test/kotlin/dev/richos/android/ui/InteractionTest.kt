@@ -22,6 +22,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import dev.richos.android.core.Action
+import dev.richos.android.core.FileFetch
+import dev.richos.android.core.FileFetchState
 import dev.richos.android.core.MediaMoments
 import dev.richos.android.core.RichFile
 import dev.richos.android.core.Sheet
@@ -327,6 +329,20 @@ class InteractionTest {
         show(idle.copy(app = idle.app.copy(messages = idle.app.messages + file)))
         compose.onNodeWithTag("media.mm-ledger.13000").performScrollTo().performClick()
         assertEquals(Action.OpenRichFile("mm-ledger", 13000), actions.last())
+    }
+
+    @Test
+    fun systemBackClosesTheJobPicture() {
+        val idle = screen("comp-idle")
+        val file = RichFile("picture", "Aerial view.jpg", "JPG")
+        val row = Row(id = "report", threadId = "general", cursor = 202609220834, role = "rich", kind = "file",
+            createdAt = "2026-09-22T08:34:00.000Z", file = file)
+        val path = org.robolectric.RuntimeEnvironment.getApplication().cacheDir.resolve("aerial.jpg")
+        val fetch = FileFetch(file.id, FileFetchState.KEPT, path = path.path, open = true)
+        show(idle.copy(app = idle.app.copy(messages = idle.app.messages + row, fileFetches = mapOf(file.id to fetch))))
+        compose.onNodeWithTag("rich-file-viewer").assertIsDisplayed()
+        compose.runOnIdle { backDispatcher.onBackPressed() }
+        assertEquals(UiEvent.CloseRichFile(file.id), events.lastOrNull())
     }
 
     @Test
