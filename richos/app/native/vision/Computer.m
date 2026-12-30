@@ -393,7 +393,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 // Whether the message was seen to go: its window is gone or the fields it was written
-// in are gone or empty. Read twice, because a slow app can leave a question open. A
+// in are gone, empty or hold the next one. Read twice, because a slow app can leave a question open. A
 // window that comes right after it, beside those that were THERE, is the program's word
 // that something is wrong.
 - (BOOL)wentOut:(NSArray *)fields there:(NSSet *)there current:(BOOL (^)(void))current {
@@ -410,7 +410,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
         if (!gone(_window)) for (id field in fields) {
             if (gone(field)) continue;
             NSString *words=attr(field,kAXRoleAttribute) ? rvWords(field) : nil;
-            if (!words || !rvSame(words,@"")) left=YES;
+            if (!words || rvSame(words,[_wrote objectForKey:field])) left=YES;
         }
         seen=left ? 0 : seen+1;
         if (seen>1 && ![[self shown] isSubsetOfSet:there]) return NO;
@@ -1377,15 +1377,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                 int dy=55*[step[@"scroll_amount"] intValue]*([step[@"scroll_direction"] isEqual:@"down"] ? -1 : 1);
                 if (!current()) return nil;
                 if (![self sameWindow]) { _remaining=nil; return [self changed:current]; }
-                NSMutableDictionary *entry=nil;
-                if (![@[@"mouse_move",@"scroll"] containsObject:action]) {
-                    BOOL approved=[step[@"action"] isEqual:@"confirm_click"];
-                    entry=[self did:unasked ? @"pressed Send for a message the person asked for, not seen to go out" : approved ? @"clicked after the second approval" : action to:_hit];
-                    if (approved) entry[@"effect"]=[step[@"effects"] firstObject];
-                    // On which words of theirs, for the report.
-                    if (unasked) entry[@"asked"]=unasked;
-                    if (unasked) entry[@"uncertain"]=@YES;
-                }
+                NSMutableDictionary *entry=same || [@[@"mouse_move",@"scroll"] containsObject:action] ? nil : [self did:action to:_hit];
                 // What the person approved or asked for is sent once everything is still
                 // as it was, looked at after each wait: the press on the card is a hand
                 // on the mouse too.
@@ -1398,7 +1390,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                             (addressed && ![addressed isEqual:destination(_window,_region,whom,point,mail)]) ||
                             ![self point:step[@"coordinate"] image:[self capture] result:&point] ||
                             (unasked && ![[self askedFor:step fields:&fields][@"id"] isEqual:unasked[@"id"]])) {
-                            [_record removeObjectIdenticalTo:entry];
                             _image=nil;
                             _remaining=nil;
                             return [self refused:unasked ? @"The view changed. Nothing clicked. Check whom the message goes to in this fresh view, then go on." : @"The view changed during approval. Nothing clicked. Report the change." current:current];
@@ -1409,6 +1400,13 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                         return current() && self->_owner.active && (!unasked || (self.stillAsked && self.stillAsked(unasked[@"id"])));
                     }];
                 } while (same && !ok && !_control.pressed && _control.handed);
+                // On the record only once the press went out.
+                if (same && _control.pressed) {
+                    entry=[self did:unasked ? @"pressed Send for a message the person asked for, not seen to go out" : @"clicked after the second approval" to:_hit];
+                    entry[@"effect"]=[step[@"effects"] firstObject];
+                    // On which words of theirs, for the report.
+                    if (unasked) { entry[@"asked"]=unasked; entry[@"uncertain"]=@YES; }
+                }
                 if (unasked && _control.pressed) {
                     if (!_used) _used=[NSMutableSet set];
                     [_used addObject:unasked[@"id"]];
@@ -1420,7 +1418,6 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
                         return [self refused:@"Send was pressed. The message was not seen to go out. Read what the window says and report it. Never press Send for it again." current:current];
                     }
                 } else if (unasked) {
-                    [_record removeObjectIdenticalTo:entry];
                     _image=nil;
                     return [self refused:@"Nothing was clicked. The person wrote something or the window changed. Look at this fresh view." current:current];
                 }

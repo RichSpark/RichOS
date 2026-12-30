@@ -147,32 +147,37 @@ static NSArray<NSString *> *letters(NSString *text) {
     return all;
 }
 
-// The name beside an address, or the address's own first part.
+// The name a recipient shows. An address says who it is only as an address.
 static NSArray<NSString *> *called(NSString *text) {
-    NSString *shown=[pattern(@"<?[^\\s<>]+@[^\\s<>]+>?") stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0,text.length) withTemplate:@""];
-    NSArray *name=letters(shown);
-    return name.count ? name : letters([addressesIn(text).firstObject componentsSeparatedByString:@"@"].firstObject ?: @"");
+    return letters([pattern(@"<?[^\\s<>]+@[^\\s<>]+>?") stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0,text.length) withTemplate:@""]);
+}
+
+// Whether ONE on the message is WHO the person named. An address they gave has to stand
+// there. When they gave only a name, all of it has to.
+static BOOL means(NSString *one, NSString *who) {
+    NSString *known=addressesIn(who).firstObject;
+    if (known) return [known isEqual:addressesIn(one).firstObject];
+    NSArray *name=called(one), *words=letters(who);
+    return words.count && words.count<=name.count && [[name subarrayWithRange:NSMakeRange(0,words.count)] isEqual:words];
 }
 
 BOOL rvExactly(NSArray<NSString *> *recipients, NSString *target, NSArray<NSString *> *asked) {
-    if (!recipients.count || recipients.count!=asked.count || ![target isKindOfClass:NSString.class] || ![asked isKindOfClass:NSArray.class]) return NO;
-    NSMutableSet *found=[NSMutableSet set];
+    if (!recipients.count || ![target isKindOfClass:NSString.class] || ![asked isKindOfClass:NSArray.class] || recipients.count!=asked.count) return NO;
+    NSMutableSet *taken=[NSMutableSet set];
     for (NSString *one in recipients) {
-        NSString *address=addressesIn(one).firstObject;
-        if (![folded(target) containsString:folded(address ?: one)]) return NO;
-        NSArray *name=called(one);
-        for (NSString *who in asked) {
-            // An address they gave has to stand there. A name they gave is enough when
-            // all of it is there and it means one of them only.
-            NSString *known=addressesIn(who).firstObject;
-            NSArray *words=known ? nil : letters(who);
-            if (known ? ![known isEqual:address] : !words.count || words.count>name.count ||
-                ![[name subarrayWithRange:NSMakeRange(0,words.count)] isEqual:words]) continue;
-            if ([found containsObject:who]) return NO;
-            [found addObject:who];
+        if (![folded(target) containsString:folded(addressesIn(one).firstObject ?: one)]) return NO;
+        // Each is one they named and each they named is one of these. Where a name fits
+        // two, nobody can say which.
+        NSUInteger found=NSNotFound;
+        for (NSUInteger i=0;i<asked.count;i++) {
+            if (!means(one,asked[i])) continue;
+            if (found!=NSNotFound || [taken containsObject:@(i)]) return NO;
+            found=i;
         }
+        if (found==NSNotFound) return NO;
+        [taken addObject:@(found)];
     }
-    return found.count==asked.count;
+    return YES;
 }
 
 BOOL rvSame(NSString *a, NSString *b) {

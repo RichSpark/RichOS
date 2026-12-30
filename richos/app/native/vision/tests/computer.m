@@ -180,9 +180,11 @@ static OSStatus fFront(const ProcessSerialNumber *number, OptionBits how) {
 // that waits for the capture check never comes in time.
 static dispatch_semaphore_t cardUp;
 static BOOL held, late, asked, down;
+static int waited;
 // What the program does with Send: takes the message or keeps it open. What the person
 // asked for still stands, until they write something at the time of a hand.
-static BOOL refuses, ended, deaf, failing;
+static BOOL refuses, ended, deaf, failing, away;
+static NSString *after;
 static NSArray *written;
 static bool saves(const char *text) { return text!=NULL; }
 // A hand comes on the mouse just before this many more inputs. It changes what CHANGE does.
@@ -238,7 +240,7 @@ static Node *addressField(void) {
 }
 - (BOOL)prepareComputer { return YES; }
 - (BOOL)goAhead { begun++; return YES; }
-- (BOOL)ready:(BOOL (^)(void))cur { waits++; return cur(); }
+- (BOOL)ready:(BOOL (^)(void))cur { waits++; return cur() && !(away && waited++); }
 - (void)look { looked=hands; }
 - (BOOL)handed { return looked!=hands; }
 - (BOOL)pressed { return down; }
@@ -248,7 +250,7 @@ static Node *addressField(void) {
     down=!handNow() && cur();
     if (!down) return NO;
     clicks++;
-    if (!refuses) for (Node *field in written) field.a[@"AXValue"]=@"";
+    if (!refuses) for (Node *field in written) field.a[@"AXValue"]=after ?: @"";
     if (failing) openWindow(@"The message was not sent");
     return YES;
 }
@@ -754,6 +756,13 @@ int main(void) { @autoreleasepool {
         go([RVComputer new],@{@"action":@"begin",@"apps":@[@"TextEdit"]});
         check(cards==(way==1 ? 3 : 1),@"the next job asks again");
     }
+    // A job without a card keeps to a private window all the same.
+    [RVAllow pressed:3];
+    c=visit(safari[0],safari[1],@[]);
+    [c setValue:nil forKey:@"_apps"];
+    view=seen(go(c,@{@"action":@"begin",@"apps":@[@"Safari"],@"private_window_in":@[@"Safari"]}));
+    check([[c valueForKey:@"_privateIn"] count]==1,@"private also without a card");
+    [RVAllow askEachJob];
     // The card itself can give it for this job already.
     cards=0;
     c=visit(edit,@"TextEdit",@[@"TextEdit"]);
@@ -769,41 +778,46 @@ int main(void) { @autoreleasepool {
     NSString *dana=@"dana@testco.example", *kim=@"kim@testco.example";
     NSString *all3=@"dana@testco.example, kim@testco.example, omar@testco.example";
     for (NSArray *one in @[
-        @[@YES,@"mail",dana,@[@"Dana"],dana,@"",@0],
+        @[@YES,@"mail",dana,@[dana],dana,@"",@0],
         @[@YES,@"mail",dana,@[@"Dana Reed <dana@testco.example>"],dana,@"",@0],
         @[@YES,@"mail",@"Dana Reed, dana@testco.example",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed <dana@testco.example>",@"",@0],
+        @[@YES,@"mail",@"Dana Reed",@[@"dana"],@"Dana Reed",@"",@0],
+        @[@YES,@"send",@"Dana Reed",@[@"Dana Reed"],@"Dana Reed",@"",@0],
+        @[@YES,@"mail",dana,@[dana],@"Dana Reed <dana@testco.example>",@"",@0],
+        @[@YES,@"mail",all3,@[dana,kim,@"Omar Haddad <omar@testco.example>"],all3,@"",@0],
+        @[@YES,@"mail",all3,@[@"omar@testco.example",dana,kim],dana,@"Kim@testco.example; omar@testco.example",@0],
         // They gave an address. It has to be there to read.
         @[@YES,@"mail",@"Dana Reed",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed",@"",@1],
         @[@YES,@"mail",@"Dana Reed",@[dana],@"Dana Reed",@"",@1],
-        // They gave a name. All of it has to be there and mean one of them only.
-        @[@YES,@"mail",dana,@[@"Dana Reed"],dana,@"",@1],
+        // They gave a name. An address alone could be another Dana's.
+        @[@YES,@"mail",dana,@[@"Dana"],dana,@"",@1],
+        @[@YES,@"mail",@"Dana",@[@"Dana Reed"],@"Dana",@"",@1],
+        // Each belongs to one they named and none is left over.
+        @[@YES,@"mail",@"Alex Smith, Kim Lee",@[@"Alex",@"Alex Smith"],@"Alex Smith",@"Kim Lee",@1],
         @[@YES,@"mail",@"Dana Reed, Dana Smith",@[@"Dana",@"Dana Reed"],@"Dana Reed, Dana Smith",@"",@1],
-        @[@YES,@"send",@"dana.reed@testco.example",@[@"Dana Reed"],@"dana.reed@testco.example",@"",@0],
-        @[@YES,@"mail",@"Dana Reed",@[@"dana"],@"Dana Reed",@"",@0],
-        @[@YES,@"mail",dana,@[dana],@"Dana Reed <dana@testco.example>",@"",@0],
-        @[@YES,@"mail",all3,@[@"Dana",@"Kim",@"Omar"],all3,@"",@0],
-        @[@YES,@"mail",all3,@[@"Omar",dana,@"Kim"],dana,@"Kim@testco.example; omar@testco.example",@0],
+        @[@YES,@"mail",@"Dana Reed, Dana Smith",@[@"Dana",@"Kim"],@"Dana Reed, Dana Smith",@"",@1],
+        @[@YES,@"mail",@"Dana Reed, Kim Osei",@[@"Kim",@"Dana"],@"Dana Reed, Kim Osei",@"",@0],
         // Not asked for, or allowed once only.
         @[@YES,@"mail",dana,@[],dana,@"",@1],
-        @[@NO,@"mail",dana,@[@"Dana"],dana,@"",@1],
+        @[@NO,@"mail",dana,@[dana],dana,@"",@1],
         // The text of the draft names Dana. It goes to Kim.
-        @[@YES,@"mail",dana,@[@"Dana"],kim,@"",@1],
-        @[@YES,@"mail",kim,@[@"Dana"],kim,@"",@1],
+        @[@YES,@"mail",dana,@[dana],kim,@"",@1],
+        @[@YES,@"mail",kim,@[dana],kim,@"",@1],
         // Someone else in copy, one too many, another Dana, another address.
-        @[@YES,@"mail",dana,@[@"Dana"],dana,kim,@1],
-        @[@YES,@"mail",all3,@[@"Dana",@"Kim"],all3,@"",@1],
+        @[@YES,@"mail",dana,@[dana],dana,kim,@1],
+        @[@YES,@"mail",all3,@[dana,kim],all3,@"",@1],
         @[@YES,@"mail",@"Dana Smith",@[@"Dana Reed"],@"Dana Smith",@"",@1],
         @[@YES,@"mail",@"dana@other.example",@[dana],@"dana@other.example",@"",@1],
         @[@YES,@"mail",@"Dana Smith",@[@"Dana Reed <dana@testco.example>"],@"Dana Smith",@"",@1],
         // One of the two they asked for is missing.
-        @[@YES,@"mail",dana,@[@"Dana",@"Kim"],dana,@"",@1],
-        @[@YES,@"mail",@"dana@a.example, dana@b.example",@[@"Dana"],@"dana@a.example, dana@b.example",@"",@1],
+        @[@YES,@"mail",dana,@[dana,kim],dana,@"",@1],
+        @[@YES,@"mail",@"dana@a.example, dana@b.example",@[dana],@"dana@a.example, dana@b.example",@"",@1],
         // Nobody can say to whom.
-        @[@YES,@"mail",dana,@[@"Dana"],@"",@"",@1],
-        @[@YES,@"mail",dana,@[@"Dana"],@"\ufffc",@"",@1],
+        @[@YES,@"mail",dana,@[dana],@"",@"",@1],
+        @[@YES,@"mail",dana,@[dana],@"\ufffc",@"",@1],
         // For good or for money it always asks.
-        @[@YES,@"pay",dana,@[@"Dana"],dana,@"",@1],@[@YES,@"buy",dana,@[@"Dana"],dana,@"",@1],
-        @[@YES,@"delete",dana,@[@"Dana"],dana,@"",@1],@[@YES,@"other",dana,@[@"Dana"],dana,@"",@1]]) {
+        @[@YES,@"pay",dana,@[dana],dana,@"",@1],@[@YES,@"buy",dana,@[dana],dana,@"",@1],
+        @[@YES,@"delete",dana,@[dana],dana,@"",@1],@[@YES,@"other",dana,@[dana],dana,@"",@1]]) {
         c=draft(one[4],one[5]);
         [c setValue:one[0] forKey:@"_free"];
         cards=clicks=0;
@@ -831,7 +845,7 @@ int main(void) { @autoreleasepool {
         cards=clicks=0;
         answer=-1;
         go(c,@{@"action":@"screenshot"});
-        go(c,sending(@"mail",dana,@[@"Dana"]));
+        go(c,sending(@"mail",dana,@[dana]));
         check(cards==(blocks.count>1) && clicks==!cards,@"the addresses Mail shows as blocks");
     }
 
@@ -842,7 +856,7 @@ int main(void) { @autoreleasepool {
     busy=6000;
     go(c,@{@"action":@"screenshot"});
     check(![[c valueForKey:@"_allControls"] boolValue],@"the look was cut short");
-    go(c,sending(@"mail",dana,@[@"Dana"]));
+    go(c,sending(@"mail",dana,@[dana]));
     busy=0;
     check(!cards && clicks==1,@"a look cut short does not keep a message back");
 
@@ -853,7 +867,7 @@ int main(void) { @autoreleasepool {
     answer=-1;
     NSArray *three=@[@{@"target":dana,@"details":@"The plan"},@{@"target":kim,@"details":@"The plan"}];
     go(c,@{@"action":@"screenshot"});
-    NSMutableDictionary *list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+    NSMutableDictionary *list=[sending(@"mail",dana,@[dana]) mutableCopy];
     list[@"effects"]=three;
     go(c,list);
     check(!cards && clicks==1,@"the first of a list, named in their words");
@@ -870,7 +884,7 @@ int main(void) { @autoreleasepool {
         to(theApp.a[@"AXFocusedWindow"],dana,@"");
         wrote(c);
         go(c,@{@"action":@"screenshot"});
-        list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+        list=[sending(@"mail",dana,@[dana]) mutableCopy];
         list[@"frame"]=[c valueForKey:@"_frame"];
         go(c,list);
     }
@@ -884,7 +898,7 @@ int main(void) { @autoreleasepool {
         wrote(c);
         go(c,@{@"action":@"screenshot"});
         list=[sending(@"mail",whom,@[]) mutableCopy];
-        list[@"asked"]=@[@{@"id":@1,@"to":@[@"Dana"],@"what":@"a",@"words":@"b"},@{@"id":@2,@"to":@[@"Kim"],@"what":@"a",@"words":@"b"}];
+        list[@"asked"]=@[@{@"id":@1,@"to":@[dana],@"what":@"a",@"words":@"b"},@{@"id":@2,@"to":@[kim],@"what":@"a",@"words":@"b"}];
         list[@"frame"]=[c valueForKey:@"_frame"];
         go(c,list);
     }
@@ -910,7 +924,7 @@ int main(void) { @autoreleasepool {
         if ([one[1] isEqual:@"plan.pdf"]) form.a[@"AXChildren"]=[form.a[@"AXChildren"] arrayByAddingObject:node(@"AXStaticText",CGRectMake(20,400,100,19),@{@"AXValue":@"plan.pdf (12 KB)"},nil)];
         if ([one[1] isEqual:@"picture"]) box.a[@"AXChildren"]=@[node(@"AXImage",CGRectMake(20,200,100,100),nil,nil)];
         go(c,@{@"action":@"screenshot"});
-        list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+        list=[sending(@"mail",dana,@[dana]) mutableCopy];
         list[@"frame"]=[c valueForKey:@"_frame"];
         go(c,list);
         check(cards==[one[2] intValue] && clicks==!cards,[NSString stringWithFormat:@"what the job did not write: \"%@\" \"%@\" (%d cards)",one[0],one[1],cards]);
@@ -922,20 +936,38 @@ int main(void) { @autoreleasepool {
     cards=clicks=0;
     handIn=0;
     change=^{ ended=YES; };
-    NSArray *late1=go(c,sending(@"mail",dana,@[@"Dana"]));
+    NSArray *late1=go(c,sending(@"mail",dana,@[dana]));
     check(!cards && !clicks && [late1.firstObject[@"text"] length] && ![record(c)[@"steps"] count],@"a message of the person before the press keeps it back");
     change=nil;
-    list=[sending(@"mail",dana,@[@"Dana"]) mutableCopy];
+    list=[sending(@"mail",dana,@[dana]) mutableCopy];
     list[@"frame"]=[c valueForKey:@"_frame"];
     go(c,list);
     check(cards==1 && !clicks,@"after that the card comes");
+    // The person takes the Mac back before the press: nothing says that it was pressed.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    go(c,@{@"action":@"screenshot"});
+    clicks=0;
+    away=YES;
+    waited=0;
+    go(c,sending(@"mail",dana,@[dana]));
+    away=NO;
+    check(!clicks && ![record(c)[@"steps"] count],@"a press that never went out is not on the record");
+    // The page takes the message and stands ready with the next one.
+    c=draft(dana,@"");
+    [c setValue:@YES forKey:@"_free"];
+    go(c,@{@"action":@"screenshot"});
+    after=@"The next one";
+    go(c,sending(@"mail",dana,@[dana]));
+    after=nil;
+    check([[record(c)[@"steps"] lastObject][@"did"] hasPrefix:@"sent"],@"a message that made room for the next one was sent");
     // Sent is said only when it was seen.
     c=draft(dana,@"");
     [c setValue:@YES forKey:@"_free"];
     go(c,@{@"action":@"screenshot"});
     cards=clicks=0;
     refuses=YES;
-    late1=go(c,sending(@"mail",dana,@[@"Dana"]));
+    late1=go(c,sending(@"mail",dana,@[dana]));
     NSDictionary *unclear=[record(c)[@"steps"] lastObject];
     check(clicks==1 && [unclear[@"uncertain"] boolValue] && ![unclear[@"did"] hasPrefix:@"sent"] && [late1.firstObject[@"text"] containsString:@"not seen to go out"],
           @"a message that stays open is not called sent");
@@ -945,7 +977,7 @@ int main(void) { @autoreleasepool {
     [c setValue:@YES forKey:@"_free"];
     go(c,@{@"action":@"screenshot"});
     failing=YES;
-    go(c,sending(@"mail",dana,@[@"Dana"]));
+    go(c,sending(@"mail",dana,@[dana]));
     failing=NO;
     check([[record(c)[@"steps"] lastObject][@"uncertain"] boolValue],@"a window that says it did not go is heard");
     under=nil;
@@ -992,7 +1024,7 @@ int main(void) { @autoreleasepool {
         cards=clicks=0;
         handIn=0;
         change=!moved.boolValue ? nil : ^{ theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=node(@"AXWindow",W,@{@"AXTitle":@"Another"},@[]); };
-        held1=go(c,sending(@"mail",dana,@[@"Dana"]));
+        held1=go(c,sending(@"mail",dana,@[dana]));
         check(clicks==!moved.boolValue && !cards,moved.boolValue ? @"never into a window that came meanwhile" : @"an approved press is done after the hand, once");
     }
     change=nil;
