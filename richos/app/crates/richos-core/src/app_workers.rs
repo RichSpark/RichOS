@@ -41,6 +41,7 @@ struct Fold {
     open: BTreeMap<String, String>,
     launched: std::collections::BTreeSet<String>,
     started: BTreeMap<String, String>,
+    returning: bool,
 }
 
 /// What the last read of one journal left behind, so the next read starts where it stopped
@@ -122,7 +123,7 @@ fn fold_row(fold: &mut Fold, row: &serde_json::Value, session: &str) -> Result<(
         }
         Some("SubagentStop") => {
             let id = callback["agent_id"].as_str().filter(|s| !s.is_empty()).ok_or(())?;
-            fold.open.remove(id);
+            fold.returning |= fold.open.remove(id).is_some() && fold.launched.contains(id);
         }
         // The back end's own turn end, and the provider's list of what it still runs
         // (see the note on [`status`]).
@@ -136,7 +137,8 @@ fn fold_row(fold: &mut Fold, row: &serde_json::Value, session: &str) -> Result<(
                 }
             }
             // A background result belongs to the lead until the lead's next Stop.
-            fold.launched.retain(|id| fold.open.contains_key(id));
+            // Keep launch evidence: a message can restart that same agent without another launch.
+            fold.returning = false;
         }
         Some("PostToolUse") if callback["tool_name"] == "Agent" => {
             let response = &callback["tool_response"];
@@ -164,7 +166,7 @@ fn read_fold(state: &Path, session: &str, patience: std::time::Duration) -> Opti
 /// The helper has stopped but Claude Code has yet to finish returning its result.
 pub(crate) fn returning_result(state: &Path, session: &str) -> bool {
     read_fold(state, session, EVIDENCE_LOCK_PATIENCE)
-        .is_some_and(|fold| fold.launched.iter().any(|id| fold.started.contains_key(id) && !fold.open.contains_key(id)))
+        .is_some_and(|fold| fold.returning)
 }
 
 /// **The kind of each helper counted `active` by [`status`]** (the teammate's definition name
@@ -346,6 +348,9 @@ pub fn session_ended(state: &Path, session: &str) -> Option<bool> {
         journal+=&row("Stop","","");
         std::fs::write(&path,&journal).unwrap();
         assert!(!returning_result(&root, "session-one"));
+        journal+=&row("SubagentStart","w1","");
+        std::fs::write(&path,&journal).unwrap();
+        assert_eq!(status(&root,Some("session-one")).active,2, "messaging the same helper resumes it");
         journal+=&row("SessionStart","","resume");
         std::fs::write(&path,&journal).unwrap();
         assert_eq!(status(&root,Some("session-one")).active,0);
