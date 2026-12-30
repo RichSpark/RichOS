@@ -2730,36 +2730,7 @@ fn start_window_services(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
     Ok(ready.recv()??)
 }
 
-// Only the app that creates a Keychain item can reliably reopen it without
-// a dialog in an ad hoc signed VM build. Never import into an existing profile.
-#[cfg(all(target_os = "macos", debug_assertions))]
-fn testvm_new_credits() -> std::io::Result<()> {
-    use std::io::{Error, IsTerminal, Read};
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or_else(|| Error::other("home"))?);
-    let walk = home.parent().ok_or_else(|| Error::other("walk"))?;
-    let name = walk.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    if std::io::stdin().is_terminal() || home.canonicalize()? != home || !home.ends_with("home")
-        || !walk.parent().is_some_and(|p| p.ends_with("testvm"))
-        || !name.strip_prefix("walk-").is_some_and(|s| s.len() == 12 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        || !std::env::current_exe()?.starts_with(walk.join("RichOS.app/Contents/MacOS"))
-    {
-        return Err(Error::from(std::io::ErrorKind::PermissionDenied));
-    }
-    let data = home.join("Library/Application Support/com.richos.app");
-    if data.canonicalize()? != data || data.join("claude-api-credits.json").try_exists()? {
-        return Err(Error::from(std::io::ErrorKind::AlreadyExists));
-    }
-    let mut key = String::new();
-    std::io::stdin().take(513).read_to_string(&mut key)?;
-    richos_core::quota::Service::open(&data)?.set_api_credits("1", Some(true), Some(&key))?;
-    Ok(())
-}
-
 fn main() {
-    #[cfg(all(target_os = "macos", debug_assertions))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--testvm-new-credits")) {
-        std::process::exit(i32::from(testvm_new_credits().is_err()));
-    }
     #[cfg(target_os = "macos")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--render-richplace")) {
         unsafe extern "C" {
