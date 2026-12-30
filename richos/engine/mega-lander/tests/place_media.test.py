@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,12 @@ def active():
 
 
 class Media(unittest.TestCase):
+    def test_worker_yields_to_interactive_tasks(self):
+        parent = os.nice(0)
+        child = media.run([sys.executable, "-c", "import os; print(os.nice(0))"], active)
+        self.assertGreaterEqual(int(child), min(parent + 10, 19))
+        self.assertEqual(os.nice(0), parent)
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
     def test_image_references_are_only_pixels_and_preview_keeps_alpha(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -90,9 +90,14 @@ def stop(process):
         process.wait()
 
 
+def background(command, **pipes):
+    # nice execs the child in place so cancellation still targets the actual worker.
+    return subprocess.Popen(["/usr/bin/nice", "-n", "10", *command], **pipes)
+
+
 def run(command, active):
     active()
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = background(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         return finish(process, active)
     finally:
@@ -165,7 +170,7 @@ def encode(renderer, source, output, count, active):
     codec = (["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "image2"] if still else
              [*HD_COLOR, "-c:v", "h264_videotoolbox", "-allow_sw", "1",
               "-b:v", "18M", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4"])
-    encoder = subprocess.Popen([*FFMPEG, *source, "-i", "pipe:0", "-an", *codec, str(output)],
+    encoder = background([*FFMPEG, *source, "-i", "pipe:0", "-an", *codec, str(output)],
                                stdin=renderer.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     renderer.stdout.close()
     try:
@@ -225,7 +230,7 @@ def draw(scripts, assets, first, count, output, active, *, trace=None, textures=
         try:
             if settings or still:
                 with (scene if settings else output).open("wb") as target:
-                    renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=target,
+                    renderer = background([binary, "--render-richplace"], stdin=request, stdout=target,
                                                 stderr=errors)
                     finish(renderer, active)
             if settings:
@@ -236,12 +241,12 @@ def draw(scripts, assets, first, count, output, active, *, trace=None, textures=
                 config = Path(scratch)/"settings.json"
                 config.write_text(json.dumps(settings, allow_nan=False))
                 active()
-                renderer = subprocess.Popen([str(helper), str(scene), str(config)], stdin=subprocess.DEVNULL,
+                renderer = background([str(helper), str(scene), str(config)], stdin=subprocess.DEVNULL,
                                             stdout=subprocess.PIPE, stderr=errors)
                 size = f"{settings['width']}x{settings['height']}"
                 encode(renderer, ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", size, "-r", str(rate)], output, count, active)
             elif not still:
-                renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=subprocess.PIPE,
+                renderer = background([binary, "--render-richplace"], stdin=request, stdout=subprocess.PIPE,
                                             stderr=errors)
                 encode(renderer, ["-f", "image2pipe", "-framerate", str(rate), "-c:v", "png"], output, count, active)
             if still:
