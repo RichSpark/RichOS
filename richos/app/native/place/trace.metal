@@ -14,6 +14,7 @@ struct Hit {
 };
 struct Mat {
   float4 a, b, c;
+  float4 relief; // normal map index, strength, flip V, reserved
 }; // a: rgb rough | b: metal kind sheen pitch | c: texture scale lamp seed
 struct Light {
   float4 a, b, c, d;
@@ -330,7 +331,9 @@ inline void surface(Geo g, Hit h, float3 rd, float foot, constant Mat *unused, d
     s.tan = normalize(T);
     s.ng = n; // strands are lit as a combed volume: stored normals follow the head
   } else if (s.kind == K_TEX && ti >= 0) {
-    s.base *= tex[ti].sample(rep, q, level(max(0., log2(fp * 1024 / max(.01, m.c.y))))).rgb;
+    float2 coord = m.relief.z > .5 ? float2(q.x,1-q.y) : q;
+    float lod = max(0., log2(fp * tex[ti].get_width() / max(.01, m.c.y)));
+    s.base *= tex[ti].sample(rep, coord, level(lod)).rgb;
   } else if (s.kind == K_STONE) {
     float l = 0;
     for (int o = 0; o < 3; o++) {
@@ -361,6 +364,15 @@ inline void surface(Geo g, Hit h, float3 rd, float foot, constant Mat *unused, d
     grad.x = .05 * k * vnoise(float2((s.p.x + s.p.z) * f, s.p.y * 6));
     s.rough = .32;
     basis(n, T, B);
+  }
+  if (m.relief.x >= 0) {
+    int index = int(m.relief.x);
+    float2 coord = s.kind == K_TEX ? q : q / m.c.y;
+    if (m.relief.z > .5) coord.y = 1-coord.y;
+    float lod = max(0., log2(fp * tex[index].get_width() / max(.01, m.c.y)));
+    float3 detail = tex[index].sample(rep, coord, level(lod)).xyz*2-1;
+    float2 slope = detail.xy * (m.relief.y / max(.25, detail.z));
+    grad += float2(-slope.x, m.relief.z > .5 ? -slope.y : slope.y);
   }
   if (any(grad != 0)) {
     float3 t = normalize(T - n * dot(n, T)), bb = normalize(B - n * dot(n, B));

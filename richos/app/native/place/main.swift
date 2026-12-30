@@ -284,8 +284,9 @@ do { lib = try dev.makeLibrary(source: richPlaceShader, options: nil) } catch {
   fail("Metal shader compilation failed: " + error.localizedDescription)
 }
 let pixels = settings["textures"] as? [String: String] ?? [:]
-func loadTexture(_ name: String) -> Int {
-  if let i = texNames.firstIndex(of: name) { return i }
+func loadTexture(_ name: String, normal: Bool) -> Int {
+  let key = (normal ? "normal:" : "color:") + name
+  if let i = texNames.firstIndex(of: key) { return i }
   guard textures.count < 31 else {
     fail("the shader binds 31 textures. Combine textures into an atlas")
   }
@@ -303,7 +304,7 @@ func loadTexture(_ name: String) -> Int {
       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
   c.draw(im, in: CGRect(x: 0, y: 0, width: w, height: h))
   let d = MTLTextureDescriptor.texture2DDescriptor(
-    pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: true)
+    pixelFormat: normal ? .rgba8Unorm : .rgba8Unorm_srgb, width: w, height: h, mipmapped: true)
   let t = resource(dev.makeTexture(descriptor: d))
   t.replace(
     region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: c.data!, bytesPerRow: w * 4)
@@ -313,7 +314,7 @@ func loadTexture(_ name: String) -> Int {
   e.endEncoding()
   cb.commit()
   done(cb)
-  texNames.append(name)
+  texNames.append(key)
   textures.append(t)
   return textures.count - 1
 }
@@ -334,13 +335,16 @@ for (i, m0) in materials.enumerated() {
   }
   check(
     num(look["pitch"], 0.001) > 0 && num(look["scale"], 1) > 0, "scale and pitch must be positive")
-  let tx = (look["texture"] as? String).map(loadTexture) ?? -1
+  let tx = (look["texture"] as? String).map { loadTexture($0, normal: false) } ?? -1
+  let normal = (look["normal"] as? String).map { loadTexture($0, normal: true) } ?? -1
   matF.append(SIMD4(c[0], c[1], c[2], num(m["rough"])))
   matF.append(SIMD4(num(m["metal"]), Float(kind), num(look["sheen"]), num(look["pitch"], 0.001)))
   matF.append(
     SIMD4(
       Float(tx), num(look["scale"], 1), Float(lamp),
       kind == 13 ? num(look["pass"], 0.35) : Float(i) * 3.7))
+  matF.append(
+    SIMD4(Float(normal), num(look["relief"], 0.6), look["flip"] as? Bool == true ? 1 : 0, 0))
   matKind.append(kind)
 }
 let matB = buf(matF.count * 16)
