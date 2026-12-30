@@ -355,8 +355,16 @@ static RVComputer *make(NSString *bundle, NSString *name, id focus) {
     sent=[NSMutableArray array];
     return c;
 }
+// What a browser window shows of itself: its toolbar with SIGN on a button, or as what
+// the address field is, and the page by the name PAGE.
+static NSArray *showing(NSString *sign, BOOL field, NSString *page) {
+    Node *item=node(field ? @"AXTextField" : @"AXButton",CGRectMake(0,0,1,1),@{field ? @"AXDescription" : @"AXTitle":sign},nil);
+    NSMutableArray *parts=[NSMutableArray arrayWithObject:node(@"AXGroup",CGRectMake(0,0,1,1),nil,@[node(@"AXToolbar",CGRectMake(0,0,1,1),nil,@[item])])];
+    if (page.length) [parts addObject:node(@"AXGroup",CGRectMake(0,0,1,1),nil,@[node(@"AXWebArea",CGRectMake(0,0,1,1),@{field ? @"AXDescription" : @"AXTitle":page},nil)])];
+    return parts;
+}
 static void openWindow(NSString *title) {
-    Node *win=node(@"AXWindow",W,@{@"AXTitle":title},@[]);
+    Node *win=node(@"AXWindow",W,@{@"AXTitle":title},showing([title isEqual:@"Private"] ? @"smart search field in a private window" : @"smart search field",YES,nil));
     theApp.a[@"AXWindows"]=[@[win] arrayByAddingObjectsFromArray:theApp.a[@"AXWindows"] ?: @[]];
     theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=win;
 }
@@ -680,6 +688,56 @@ int main(void) { @autoreleasepool {
         go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"https://example.org/"});
         check(where.count && [[NSSet setWithArray:where] isEqual:[NSSet setWithObject:private.boolValue ? @"Private" : @"Untitled"]] &&
               ((Node *)theApp.a[@"AXFocusedWindow"]).number!=theirs,[NSString stringWithFormat:@"a browser that starts with \"%@\"%@",start,private.boolValue ? @", private job" : @""]);
+    }
+    running=nil;
+
+    // Which windows a private job hears of, by what browsers showed in the test guest on
+    // macOS 15.7. Browser, its two commands, title, sign in the toolbar, page, whether offered.
+    NSString *how=@"How to browse incognito", *odd=@"Private Browsing, InPrivate and Privates Surfen";
+    NSString *plainField=@"smart search field", *privateField=@"smart search field in a private window";
+    NSArray *firefox=@[@"org.mozilla.firefox",@"Firefox"], *edge=@[@"com.microsoft.edgemac",@"Microsoft Edge"], *brave=@[@"com.brave.Browser",@"Brave Browser"];
+    NSArray *en=@[@"New Window",@"New Private Window"], *inc=@[@"New Window",@"New Incognito Window"], *inp=@[@"New Window",@"New InPrivate Window"];
+    NSArray *de=@[@"Neues Fenster",@"Neues Inkognitofenster"], *sde=@[@"Neues Fenster",@"Neues privates Fenster"], *ja=@[@"新規ウインドウ",@"新規シークレット ウインドウ"];
+    for (NSArray *one in @[
+        @[chrome,inc,@"Recipes - Google Chrome (Incognito)",@"Incognito",@"Recipes",@1],
+        @[chrome,inc,@"New Incognito Tab - Google Chrome (Incognito)",@"Incognito",@"",@1],
+        @[chrome,inc,@"How to browse incognito - Google Chrome (Incognito)",@"Incognito",how,@1],
+        @[chrome,inc,@"How to browse incognito - Google Chrome",@"You",how,@0],
+        @[chrome,inc,@"How to browse incognito - Google Chrome",@"You",@"",@0],
+        @[chrome,inc,@"Tips - incognito - Google Chrome \u2013 Work (new)",@"Work (new)",@"",@0],
+        @[chrome,de,@"Recipes - Google Chrome (anonym)",@"Inkognito",@"Recipes",@1],
+        @[chrome,de,@"Neuer Inkognitotab - Google Chrome (anonym)",@"Inkognito",@"",@1],
+        @[chrome,de,@"Der Inkognitomodus - Google Chrome",@"Ich",@"",@0],
+        @[chrome,de,@"Der Inkognitomodus - Google Chrome (Gast)",@"Gast",@"",@0],
+        @[chrome,ja,@"Recipes - Google Chrome（シークレット モード）",@"シークレット",@"",@1],
+        @[edge,inp,@"Recipes - Microsoft Edge (InPrivate)",@"InPrivate browsing",@"",@1],
+        @[edge,inp,[odd stringByAppendingString:@" - Microsoft Edge"],@"Profile",@"",@0],
+        @[brave,en,@"Recipes - Brave (Private)",@"You're Private",@"",@1],
+        @[brave,en,[odd stringByAppendingString:@" - Brave"],@"Brave Wallet",@"",@0],
+        @[firefox,en,@"Recipes \u2014 Private Browsing",@"",@"Recipes",@1],
+        @[firefox,en,@"Mozilla Firefox \u2014 Private Browsing",@"",@"",@1],
+        @[firefox,en,odd,@"",odd,@0],
+        @[firefox,en,odd,@"",@"",@0],
+        @[firefox,en,@"Tips \u2014 Private Browsing",@"",@"Tips \u2014 Private Browsing",@0],
+        @[safari,en,@"Recipes, Private Browsing",privateField,@"Recipes",@1],
+        @[safari,en,@"Start Page, Private Browsing",privateField,@"",@1],
+        @[safari,en,odd,plainField,odd,@0],
+        @[safari,en,@"Recipes, Private Browsing",plainField,@"",@0],
+        @[safari,sde,@"Recipes, \u201ePrivates Surfen\u201c",@"intelligentes Suchfeld in einem privaten Fenster",@"Recipes",@1],
+        // A browser nobody looked at: its own words stand beside the page's name.
+        @[@[@"com.vivaldi.Vivaldi",@"Vivaldi"],en,@"Recipes | Private",@"",@"Recipes",@1],
+        @[@[@"com.vivaldi.Vivaldi",@"Vivaldi"],en,@"A private garden",@"",@"A private garden",@0]]) {
+        c=visit(one[0][0],one[0][1],@[]);
+        Node *menu=[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0];
+        BOOL letter=[one[0] isEqual:firefox];
+        menu.a[@"AXChildren"]=@[node(@"AXMenuItem",W,@{@"AXTitle":one[1][0],@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil),
+            node(@"AXMenuItem",W,@{@"AXTitle":one[1][1],@"AXMenuItemCmdChar":letter ? @"P" : @"N",@"AXMenuItemCmdModifiers":@1},nil)];
+        [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+        [c setValue:[NSMutableArray array] forKey:@"_private"];
+        Node *win=node(@"AXWindow",W,@{@"AXTitle":one[2]},showing(one[3],[one[0] isEqual:safari],one[4]));
+        SEL name=NSSelectorFromString(@"offers:of:");
+        BOOL offered=((BOOL (*)(id,SEL,id,id))[c methodForSelector:name])(c,name,win,running);
+        check(offered==[one[5] boolValue],[NSString stringWithFormat:@"%@ \"%@\" is %@",one[0][1],one[2],offered ? @"offered to a private job" : @"kept from a private job"]);
     }
     running=nil;
 

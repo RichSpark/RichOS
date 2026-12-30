@@ -60,6 +60,14 @@ static id newItem(id app, NSString *letter, int modifiers) {
     return nil;
 }
 
+// Everything below ROOT the time allows. VISIT says whether to look into an item too.
+static void walk(id root, BOOL (^visit)(id item, NSString *role)) {
+    NSMutableArray *line=[NSMutableArray arrayWithObject:root];
+    double until=NSProcessInfo.processInfo.systemUptime+.5;
+    for (NSUInteger i=0;i<line.count && i<800 && NSProcessInfo.processInfo.systemUptime<until;i++)
+        if (!i || visit(line[i],attr(line[i],kAXRoleAttribute) ?: @"")) [line addObjectsFromArray:attr(line[i],kAXChildrenAttribute) ?: @[]];
+}
+
 static BOOL allowedURL(NSURL *url) {
     return [url.scheme.lowercaseString isEqual:@"https"] && url.host.length &&
         !url.user && !url.password && (!url.port || url.port.integerValue==443);
@@ -579,13 +587,49 @@ static double settle=14;
         [app.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
 }
 
-// Whether WINDOW shows itself to be a private one. Its title then carries the word that
-// only the app's command for a private window has, in whatever language.
+// Whether WINDOW is a private one, by the browser's own sign. What a page calls itself never
+// counts. In whatever language the sign has a word that only the app's command for a
+// private window has. Read in the test guest on macOS 15.7:
+// Safari     "Recipes, Private Browsing", address field "smart search field in a private window"
+// Chrome     "Recipes - Google Chrome (Incognito)", in German "(anonym)" beside a button "Inkognito"
+// Edge       "Recipes - Microsoft Edge (InPrivate)"    Brave "Recipes - Brave (Private)"
+// Firefox    "Recipes — Private Browsing"
+// An ordinary Safari or Firefox window has nothing but the page's title.
 - (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app {
-    id title=attr(window,kAXTitleAttribute);
+    NSString *title=attr(window,kAXTitleAttribute);
     if (![title isKindOfClass:NSString.class]) return NO;
-    for (NSString *part in [self privateWords:app]) if ([title localizedCaseInsensitiveContainsString:part]) return YES;
-    return NO;
+    NSArray *words=[self privateWords:app];
+    BOOL (^says)(id)=^BOOL(id text) {
+        if ([text isKindOfClass:NSString.class]) for (NSString *part in words) if ([text localizedCaseInsensitiveContainsString:part]) return YES;
+        return NO;
+    };
+    BOOL (^bracket)(NSString *)=^BOOL(NSString *text) { return [text hasSuffix:@")"] || [text hasSuffix:@"\uff09"]; };
+    if (!says(title) && !bracket(title)) return NO;
+    BOOL safari=[app.bundleIdentifier isEqual:@"com.apple.Safari"];
+    __block BOOL bar=NO;
+    __block NSString *page=@"";
+    walk(window,^BOOL(id item, NSString *role) {
+        if ([role isEqual:@"AXWebArea"]) {
+            for (id name in @[attr(item,kAXTitleAttribute) ?: @"",attr(item,kAXDescriptionAttribute) ?: @""]) {
+                if (![name isKindOfClass:NSString.class] || [name length]<=page.length || ![title hasPrefix:name]) continue;
+                NSString *rest=[[title substringFromIndex:[name length]] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                if (!rest.length || ![NSCharacterSet.alphanumericCharacterSet characterIsMember:[rest characterAtIndex:0]]) page=name;
+            }
+            return NO;
+        }
+        if (![role isEqual:@"AXToolbar"]) return YES;
+        walk(item,^BOOL(id part, NSString *kind) {
+            BOOL field=[kind isEqual:@"AXTextField"];
+            if (field==safari && ![kind isEqual:@"AXRadioButton"] && says(safari ? attr(part,kAXDescriptionAttribute) : nameOf(part))) bar=YES;
+            return YES;
+        });
+        return NO;
+    });
+    if (safari) return bar;
+    // The browser's own part comes last. Where the page cannot be read, that is what follows the last dash.
+    NSRange dash=[title rangeOfString:[app.bundleIdentifier isEqual:@"org.mozilla.firefox"] ? @" \u2014 " : @" - " options:NSBackwardsSearch];
+    NSString *own=page.length ? [title substringFromIndex:page.length] : dash.length ? [title substringFromIndex:NSMaxRange(dash)] : @"";
+    return says(own) || (bracket(own) && bar);
 }
 - (NSArray<NSString *> *)privateWords:(NSRunningApplication *)app {
     if (!_privateWords) _privateWords=[NSMutableDictionary dictionary];
