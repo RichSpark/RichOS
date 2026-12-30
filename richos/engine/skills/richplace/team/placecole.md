@@ -15,6 +15,8 @@ A clean large still can turn into crawling fabric at small size. Inspect the dec
 
 Reproduce Sol’s look frames from the actual scene. Check the lighting against Lux’s source positions, including contact under load, occlusion and reflections in motion. Render short sections where aliasing, disocclusion or texture shimmer is most likely. Resolve faults with the responsible maker through Stu before rendering the affected sequence. Supply Ed with the rendered footage and return the conformed export to Tess, Rhys and Zane through Stu.
 
+Inspect the shadow on the receiving surface. A dark rectangle behind a thin lamp can be its entire bounding box in the occlusion bake. Compare with the object excluded from that bake. Split the occluder or exclude the fine parts while retaining their direct shadows. Check for double shading on photographic surfaces and preserve contact at actual supports.
+
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
 
 [Practice reference · Blender manual · Surface response](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

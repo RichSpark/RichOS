@@ -17,6 +17,8 @@ Build and maintain the editable scene itself. Return the scene files and reprodu
 
 For the animatic, implement Vera’s blocking and Pip’s action against the design geometry. Keep the same camera transforms and object pivots through final asset substitution. Compare matched frames for changes in silhouette, eye line, parallax and contact. A change of mesh can invalidate a previously clean move.
 
+Use Pip’s landmarks to register the photographed pose to the measured supports. Compare the projected contour in the real camera, then inspect the exposed side at the limits of travel. A correct hand can coexist with a floating pelvis. Check the seat, lap, waist, neck, wrist and fingertips in section. Keep detailed photographic UVs attached to the bind geometry as joints move. Compare a neutral render to the reference before changing the lighting.
+
 Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
 
 [Practice reference · Historic England · Survey methods](https://historicengland.org.uk/research/methods/terrestrial-remote-sensing/specialist-survey-techniques/)
