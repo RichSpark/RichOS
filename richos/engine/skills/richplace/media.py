@@ -75,6 +75,64 @@ def camera(view):
     require(number(view.get("fov", 48), 12, 100), "invalid lens")
 
 
+def extent(obj):
+    # Conservative world-axis half extents of an XYZ-rotated local box.
+    x, y, z = map(math.radians, obj.get("rotation", [0, 0, 0]))
+    a, b, c = math.cos(x), math.cos(y), math.cos(z)
+    d, e, f = math.sin(x), math.sin(y), math.sin(z)
+    basis = [[b*c, -b*f, e], [a*f + d*e*c, a*c - d*e*f, -d*b],
+             [d*f - a*e*c, d*c + a*e*f, a*b]]
+    return [sum(abs(k) * width / 2 for k, width in zip(row, obj["size"])) for row in basis]
+
+
+def crosses(a, b, center, radii):
+    # Segment against the obstacle expanded by the moving envelope. An open
+    # interval permits exact contact with a supporting surface.
+    start, end = 0, 1
+    for u, v, p, r in zip(a, b, center, radii):
+        if u == v:
+            if abs(u - p) >= r:
+                return False
+            continue
+        t0, t1 = (p - r - u) / (v - u), (p + r - u) / (v - u)
+        start = max(start, min(t0, t1))
+        end = min(end, max(t0, t1))
+        if start >= end:
+            return False
+    return True
+
+
+def clearances(scene):
+    objects = {o["id"]: o for o in scene["objects"]
+               if o.get("state") != "before" and o["shape"] != "light"}
+    trials = scene.get("tests", [])
+    require(isinstance(trials, list) and len(trials) <= 120, "invalid number of use tests")
+    bounds = {name: extent(o) for name, o in objects.items()}
+    results = []
+    for trial in trials:
+        task = words(trial, "task", 160)
+        require(all(row["task"] != task for row in results), "duplicate use test")
+        path = trial["path"]
+        require(1 <= len(path) <= 32, "give an occupied position or a short route")
+        for point in path:
+            vector(point)
+        vector(trial["size"], .0001)
+        moving = set(trial.get("moving", []))
+        require(moving <= objects.keys(), "unknown moving part")
+        margin = trial.get("uncertainty", 0)
+        require(number(margin, 0, 100), "invalid measurement range")
+        collisions = []
+        for name, obj in objects.items():
+            if name in moving:
+                continue
+            radii = [r + m / 2 + margin for r, m in zip(bounds[name], trial["size"])]
+            if any(crosses(a, b, obj["position"], radii)
+                   for a, b in zip(path, path[1:] or path)):
+                collisions.append(name)
+        results.append({"task": task, "conflicts": collisions, "uncertainty_m": margin})
+    return results
+
+
 def validate(inputs):
     scene = inputs["scene"]
     camera(scene["view"])
@@ -307,7 +365,16 @@ def review_material(build, rows, active):
 def render(build, inputs, active):
     count = validate(inputs)
     full = inputs["mode"] in ("design", "film")
+    checks = clearances(inputs["scene"])
+    if checks:
+        (build / "Use.json").write_text(json.dumps(checks, ensure_ascii=False), encoding="utf-8")
     if full:
+        for result in checks:
+            require(not result["conflicts"], "occupied space conflicts with " + ", ".join(result["conflicts"][:8]))
+        verified = {test["task"] for test in checks}
+        for action in inputs["plan"]["actions"]:
+            if action.get("action") == "Buy":
+                require(action.get("test") in verified, "purchase needs a corresponding measured fit check")
         (build / "Plan.txt").write_text(shopping(inputs["plan"]), encoding="utf-8")
     outputs = [frames(build, inputs, 0, active)]
     if count:

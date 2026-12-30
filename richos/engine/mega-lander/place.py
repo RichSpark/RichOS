@@ -416,7 +416,11 @@ def draw(app, scope, args):
                 pictures = sorted(build.glob("Review-*.jpg"))
             else:
                 pictures = [build / image]
+            checks = media.clearances(scene)
             active()
             app.save(path, scene)
-            return [{"type": "image", "mimeType": "image/jpeg" if count else "image/png",
-                     "data": base64.b64encode(p.read_bytes()).decode("ascii")} for p in pictures]
+            blocks = [{"type": "image", "mimeType": "image/jpeg" if count else "image/png",
+                       "data": base64.b64encode(p.read_bytes()).decode("ascii")} for p in pictures]
+            if checks:
+                blocks.append({"type": "text", "text": json.dumps(checks, ensure_ascii=False)})
+            return blocks

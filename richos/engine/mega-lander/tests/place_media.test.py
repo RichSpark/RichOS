@@ -23,6 +23,25 @@ class Design(unittest.TestCase):
             with self.assertRaises(ValueError):
                 media.shopping(dict(plan, actions=[dict(item, **change)]))
 
+    def test_swept_envelopes_include_intermediate_collisions_and_uncertainty(self):
+        obstacle = dict(id="fixed", size=[.2, 1, 2], position=[0, .5, 0], shape="box")
+        use = dict(task="Pull out", path=[[-1, .5, 0], [1, .5, 0]], size=[.2, .5, .2])
+        scene = dict(objects=[obstacle], tests=[use])
+        self.assertEqual(media.clearances(scene)[0]["conflicts"], ["fixed"])
+        use["path"] = [[.25, .5, 0]]
+        self.assertEqual(media.clearances(scene)[0]["conflicts"], [])
+        use["uncertainty"] = .1
+        self.assertEqual(media.clearances(scene)[0]["conflicts"], ["fixed"])
+        use["uncertainty"] = 0
+        obstacle["rotation"] = [0, 90, 0]
+        self.assertEqual(media.clearances(scene)[0]["conflicts"], ["fixed"])
+        obstacle["state"] = "before"
+        self.assertEqual(media.clearances(scene)[0]["conflicts"], [])
+
+        scene["tests"].append(use)
+        with self.assertRaisesRegex(ValueError, "duplicate use test"):
+            media.clearances(scene)
+
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}
         end = {"eye":[1, 1, 4], "at":[0, 1, 0]}
