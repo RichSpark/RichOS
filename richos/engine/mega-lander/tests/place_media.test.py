@@ -50,6 +50,18 @@ class Design(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assumptions"):
                 media.shopping(dict(plan, assumptions=bad))
 
+    def test_concept_needs_no_commerce_or_currency(self):
+        plan = dict(idea="Open a view to the garden.", assumptions="Keep the existing furniture.",
+                    excluded="Fixed work", actions=[dict(action="Move", what="Turn the bench.")])
+        for concept in (plan, dict(plan, currency="GBP", budget=None)):
+            result = media.shopping(concept)
+            self.assertTrue(result.startswith(plan["idea"]))
+            self.assertIn("Turn the bench.", result)
+            self.assertNotRegex(result, "Confirmed items|Budget|GBP|ordering|purchases")
+        for changed in (dict(budget=100), dict(actions=[dict(action="Optional", what="Art", estimate=5)])):
+            with self.assertRaisesRegex(ValueError, "currency"):
+                media.shopping(dict(plan, **changed))
+
     def test_shopping_separates_alternatives_estimates_and_unpriced_items(self):
         item = dict(action="Optional", what="Art")
         plan = dict(idea="Display art", assumptions="Rental", excluded="Labor",

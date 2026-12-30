@@ -44,13 +44,15 @@ def money(raw):
 
 
 def shopping(plan):
-    currency = words(plan, "currency", 3)
-    require(re.fullmatch("[A-Z]{3}", currency), "give the currency")
     limit = money(plan["budget"]) if plan.get("budget") is not None else None
     lines, details, options = [], [], {}
     unpriced = False
     rows = plan.get("actions")
     require(isinstance(rows, list) and 1 <= len(rows) <= 200, "need prioritized actions")
+    priced = any(row.get("action") == "Buy" or "price" in row or "estimate" in row for row in rows)
+    if priced or limit is not None:
+        currency = words(plan, "currency", 3)
+        require(re.fullmatch("[A-Z]{3}", currency), "give the currency")
     total = Decimal(0)
     for index, row in enumerate(rows, 1):
         kind = words(row, "action")
@@ -90,22 +92,23 @@ def shopping(plan):
         if limit is not None and high > limit:
             summary.append("Some options exceed the budget." if low <= limit else
                            "The estimated combination exceeds the budget.")
-    if total or not (options or unpriced):
+    if priced and (total or not (options or unpriced)):
         summary.append(f"Confirmed items   {currency} {total}")
-    else:
+    elif options or (unpriced and limit is not None):
         summary.append("No purchases confirmed.")
-    if unpriced:
+    if unpriced and (priced or limit is not None):
         summary.append("Unpriced options are extra. The full cost is unknown.")
     if limit is not None:
         summary.append(f"Budget   {currency} {limit}")
     if "first" in plan:
         summary.extend(["", "Check first", narrative(plan, "first")])
-    lines = summary + ["", narrative(plan, "idea"), ""] + lines
+    lines = summary + ([""] if summary else []) + [narrative(plan, "idea"), ""] + lines
     lines.extend(["", "Assumptions", narrative(plan, "assumptions"), "",
                   "Excluded", narrative(plan, "excluded")])
     if details:
         lines.extend(["", "Details by item", *details])
-    lines.extend(["", "Check measurements and prices before ordering. This is a design proposal."])
+    if priced:
+        lines.extend(["", "Check measurements and prices before ordering. This is a design proposal."])
     return "\n".join(lines) + "\n"
 
 
