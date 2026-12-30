@@ -12,6 +12,7 @@ pub fn qualified_names() -> Vec<String> { SKILLS.iter().map(|name| format!("{PLU
 pub fn ensure_rendered(config_dir: &Path, source: &Path) -> Result<PathBuf, DoctrineError> {
     let root = plugin_dir(config_dir);
     let mut paths = vec![".claude-plugin/plugin.json".to_string(), "agents/rich.md".into(), "agents/stu.md".into()];
+    if source.join("agents/stan.md").is_file() { paths.push("agents/stan.md".into()); }
     paths.extend(SKILLS.iter().map(|name|format!("skills/{name}/SKILL.md")));
     for rel in paths {
         let text = std::fs::read_to_string(source.join(&rel)).map_err(|error| DoctrineError::Unwritable { path: source.join(&rel).display().to_string(), why: error.to_string() })?;

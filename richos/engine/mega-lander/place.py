@@ -1,0 +1,306 @@
+"""Shared assignment files and offline drawing. No production state machine."""
+import base64
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
+import unicodedata
+
+import place_image
+
+
+def job(carried, args):
+    key = carried or args.get("obligation_id")
+    if not key:
+        raise ValueError("use this job's obligation_id to open its folder")
+    return key
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def local(root, name):
+    path = root / name
+    if not name or Path(name).is_absolute() or ".." in Path(name).parts or path.resolve() != path:
+        raise ValueError("use a local project file")
+    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError("expected a regular project file")
+    return path
+
+
+@contextmanager
+def writing(root, name, active):
+    """Serialize a destination across workers and sessions, including macOS aliases."""
+    path = local(root, name)
+    key = digest(unicodedata.normalize("NFD", str(path).casefold()))
+    # Keep a stable inode outside the editable project. Replacing the picture
+    # itself must not release the lock while another maker is waiting.
+    fd = os.open(root.parent / (".place-write-" + key), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                active()
+                time.sleep(.1)
+        active()
+        yield local(root, name)
+
+
+def attachment(state, thread, name):
+    segment = thread if re.fullmatch("[a-zA-Z0-9_-]{1,64}", thread) else "x." + digest(thread)[:32]
+    path = Path(name)
+    if (path.parent.parent != state.parent / "attachments" / segment or ".." in path.parts
+            or path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1
+            or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".pdf"}):
+        raise ValueError("use a photo or PDF plan attached to this conversation")
+    return path
+
+
+def import_photo(root, state, thread, name, source, media, active):
+    path = attachment(state, thread, source)
+    if path.suffix.lower() == ".pdf" and Path(name).suffix.lower() in (".jpg", ".jpeg"):
+        # Legacy callers requesting a preview must retain all pages too.
+        import_photo(root, state, thread, str(Path(name).with_suffix(".pdf")), source, media, active)
+    with writing(root, name, active) as dest:
+        if dest.suffix.lower() == path.suffix.lower():
+            # Preserve the original including every PDF page. Only decoded
+            # image pixels may be passed to a connected generation service.
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+                staged = Path(tmp) / "original"
+                shutil.copyfile(path, staged)
+                active()
+                os.replace(staged, dest)
+        elif dest.suffix.lower() in (".jpg", ".jpeg"):
+            write(dest, media.photo_pixels(path, active), active)
+        else:
+            raise ValueError("keep the source extension or use JPEG for a converted image")
+
+
+def write(path, data, active):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        try:
+            stream.write(data)
+            stream.close()
+            active()
+            os.replace(stream.name, path)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+
+
+def specialist(request):
+    name = request.get("teammate", "")
+    return (request["role"] == "consult" and re.fullmatch("place[a-z]+", name)
+            and (Path(__file__).resolve().parents[1] / "skills/richplace/team" / (name + ".md")).is_file())
+
+
+def project(folder, obligation):
+    root = folder / ("place-" + digest(obligation))
+    if root.is_symlink():
+        raise ValueError("redirected project")
+    root.mkdir(mode=0o700, exist_ok=True)
+    return root
+
+
+def continue_project(folder, previous, current, active):
+    """Start from an editable copy. Leave the delivered files at their original paths."""
+    source = folder / ("place-" + digest(previous))
+    target = folder / ("place-" + digest(current))
+    if (previous == current or source.is_symlink() or not source.is_dir()
+            or target.is_symlink() or (target.exists() and (not target.is_dir() or any(target.iterdir())))):
+        raise ValueError("continue an existing project into a new assignment")
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        for path in source.rglob("*"):
+            active()
+            relative = path.relative_to(source)
+            dest = Path(temp) / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_symlink():
+                # Rebase even absolute links. Never walk a linked directory,
+                # which can point back to a parent in the same scene.
+                try:
+                    ref = path.resolve(strict=True)
+                    ref.relative_to(source)
+                except (OSError, RuntimeError, ValueError):
+                    raise ValueError(f"redirected or broken project input: {relative}") from None
+                dest.symlink_to(os.path.relpath(ref, path.parent))
+            elif path.is_dir():
+                dest.mkdir(exist_ok=True)
+            else:
+                shutil.copyfile(local(source, str(relative)), dest)
+        active()
+        os.rename(temp, target)
+
+
+def generate(root, args, media, active):
+    prompt = args["generate"]
+    transparent = args.get("transparent", False)
+    names = args.get("references", [])
+    if (not isinstance(prompt, str) or not prompt.strip() or not isinstance(transparent, bool)
+            or not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+            or set(args) - {"obligation_id", "generate", "references", "transparent", "output"}):
+        raise ValueError("give the image brief, optional project references and a new PNG output")
+    out = local(root, args.get("output", ""))
+    if out.suffix.lower() != ".png" or out.exists():
+        raise ValueError("use a new PNG name for this image")
+    refs = []
+    for name in names:
+        source = local(root, name)
+        if source.suffix.lower() not in (".jpg", ".jpeg", ".png") or not source.is_file():
+            raise ValueError("use PNG or JPEG references from this project")
+        refs.append((".png", media.project_pixels(source, active)))
+    data = place_image.generate(prompt, refs, transparent, active)
+    active()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Codex returned no PNG")
+    out = local(root, args["output"])
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=out.parent, suffix=".png") as temp:
+        temp.write(data)
+        temp.flush()
+        preview = media.project_pixels(Path(temp.name), active, preview=True)
+        active()
+        # A concurrent maker may have chosen this name while Codex was working.
+        os.link(temp.name, local(root, args["output"]))
+    return [{"type":"text", "text":str(out)}, image(preview)]
+
+
+def work(root, state, thread, args, media, active):
+    active()
+    if root.is_symlink():
+        raise ValueError("redirected project")
+    root.mkdir(mode=0o700, exist_ok=True)
+    blocks = [{"type":"text", "text":str(root)}]
+    if "trace" in args and ("generate" in args or args.get("join") or not args.get("scripts")
+                            or not isinstance(args["trace"], dict)):
+        raise ValueError("trace needs scene scripts and a settings object")
+    if "generate" in args:
+        with writing(root, args.get("output", ""), active):
+            return blocks + generate(root, args, media, active)
+    if args.get("starter"):
+        source = Path(media.__file__).parent / "starter"
+        for file in source.glob("*.js"):
+            with writing(root, file.name, active) as dest:
+                if not dest.exists():
+                    write(dest, file.read_bytes(), active)
+    for name, source in args.get("photos", {}).items():
+        import_photo(root, state, thread, name, source, media, active)
+    if args.get("stock"):
+        for name, files in media.library(args["stock"], active).items():
+            for filename, data in files.items():
+                with writing(root, f"{name}/{filename}", active) as dest:
+                    write(dest, data, active)
+    if args.get("scripts") or args.get("join"):
+        with writing(root, args["output"], active) as out:
+            out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=root) as temp:
+                result = Path(temp) / ("result" + out.suffix.lower())
+                if args.get("join"):
+                    media.join([local(root, n) for n in args["join"]], result, active)
+                else:
+                    source = [local(root, n).read_text() for n in args["scripts"]]
+                    names = media.asset_names(args.get("assets", []))
+                    files = {n:base64.b64encode(local(root, n).read_bytes()).decode() for n in dict.fromkeys(names)}
+                    options = {"fps": args["fps"]} if "fps" in args else {}
+                    if "trace" in args:
+                        trace = args["trace"].copy()
+                        names = trace.pop("textures", [])
+                        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                            raise ValueError("trace.textures takes project file names")
+                        options["trace"] = trace
+                        if names:
+                            textures = {}
+                            for name in dict.fromkeys(names):
+                                active()
+                                path = local(root, name)
+                                if path.suffix.lower() not in (".png", ".jpg", ".jpeg") or not path.is_file():
+                                    raise ValueError("use PNG or JPEG textures from this project")
+                                textures[name] = base64.b64encode(path.read_bytes()).decode()
+                            options["textures"] = textures
+                    media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active, **options)
+                preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
+                active()
+                os.replace(result, local(root, args["output"]))
+        blocks.append({"type":"text", "text":str(out)})
+        if preview is not None:
+            blocks.append(image(preview))
+    if args.get("look"):
+        path = local(root, args["look"])
+        if path.suffix.lower() == ".pdf":
+            pixels = media.pdf_page(path, args.get("page", 1), args.get("dpi", 144), active)
+            if "output" in args:
+                with writing(root, args["output"], active) as dest:
+                    if dest.suffix.lower() != ".png":
+                        raise ValueError("use PNG for a plan sheet")
+                    write(dest, pixels, active)
+                    pixels = media.project_pixels(dest, active, preview=True)
+            blocks.append(image(pixels))
+        elif path.suffix.lower() == ".mp4":
+            pixels, detail = media.look(path, args.get("frame", 0), args.get("frames", 1), active)
+            blocks.extend(({"type":"text", "text":detail}, image(pixels)))
+        else:
+            blocks.append(image(media.photo_pixels(path, active), "jpeg"))
+    if len(blocks) == 1:
+        names = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+        blocks.append({"type":"text", "text":"\n".join(names) or "Empty project"})
+    active()
+    return blocks
+
+
+def image(data, kind="png"):
+    return {"type":"image", "mimeType":"image/" + kind, "data":base64.b64encode(data).decode()}
+
+
+def draw(folder, state, thread, obligation, args, media, active, save):
+    start = time.monotonic()
+    stage = "produce" if args.get("join") or args.get("scripts") else "draw"
+    if "generate" in args:
+        stage = "image"
+    outcome = "failed"
+    try:
+        result = work(folder / ("place-" + digest(obligation)), state, thread, args, media, active)
+        outcome = "ok"
+        return result
+    except place_image.ImageError as error:
+        outcome = error.outcome
+        raise
+    except ValueError as error:
+        if "stopped" in str(error):
+            outcome = "stopped"
+        raise
+    finally:
+        try:
+            save(state / ("place-" + stage + ".json"),
+                 dict(stage=stage, outcome=outcome, at_ms=int(time.time()*1000),
+                      elapsed_ms=int((time.monotonic()-start)*1000)))
+        except (OSError, ValueError):
+            pass
+
+
+FILES = {"type":"object", "additionalProperties":{"type":"string"}}
+NAMES = {"type":"array", "items":{"type":"string"}}
+DRAW = {"name":"place_draw",
+        "description":"Shared RichPlace folder. Generate or edit a PNG with Codex using authorized references. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
+        "inputSchema":{"type":"object", "properties":{
+            "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
+            "continue_from":{"type":"string", "description":"For Stan. On a user request to revise or resume, copy a finished, failed or stopped project from this conversation into the empty new assignment before dispatch."},
+            "generate":{"type":"string", "description":"Visual brief sent to OpenAI through Codex. Give a fresh PNG output."},
+            "references":NAMES, "transparent":{"type":"boolean"},
+            "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
+            "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
+            "fps":{"description":"Frames per second as a positive number or fraction such as 30000/1001.",
+                   "anyOf":[{"type":"number"},{"type":"string"}]},
+            "page":{"type":"integer","description":"Page of the imported PDF, starting at 1."},
+            "dpi":{"type":"integer","description":"Resolution for rendering the selected PDF page."},
+            "trace":{"type":"object", "description":"Metal path tracing with trace.js. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
+            "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
+        }}}

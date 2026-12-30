@@ -1021,6 +1021,8 @@ pub fn display_name_from_id(id: &str) -> String {
 /// command captured at revision N is refused once the active context has moved on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ThreadBinding {
+    #[serde(skip)]
+    pub(crate) production: Option<crate::session_tools::Production>,
     person_id: PersonId,
     entity_id: EntityId,
     thread_id: String,
@@ -1028,10 +1030,22 @@ pub struct ThreadBinding {
 }
 
 impl ThreadBinding {
+    pub fn is_production(&self) -> bool {
+        self.production.is_some()
+    }
+
+    pub(crate) fn work_role(&self) -> &str {
+        self.production.as_ref().map_or("stu", |job| &job.role)
+    }
+
+    pub(crate) fn backend_key(&self) -> &str {
+        self.production.as_ref().map_or(&self.thread_id, |job| &job.seat)
+    }
+
     /// Crate-private on purpose — see the type doc. `Ledger` is the only authority
     /// allowed to say which entity a thread belongs to.
     pub(crate) fn new(person_id: PersonId, entity_id: EntityId, thread_id: &str, binding_revision: u64) -> Self {
-        ThreadBinding { person_id, entity_id, thread_id: thread_id.to_string(), binding_revision }
+        ThreadBinding { production: None, person_id, entity_id, thread_id: thread_id.to_string(), binding_revision }
     }
 
     pub fn person_id(&self) -> &PersonId {

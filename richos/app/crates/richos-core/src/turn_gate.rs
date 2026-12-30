@@ -106,8 +106,10 @@ impl TurnGate {
                 .filter(|path| path.is_dir()).collect();
         }
         for folder in folders {
-            for role in ["rich", "stu"] {
-                let inbox = folder.join(format!("{role}.jsonl"));
+            let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+            for entry in entries.flatten() {
+                let inbox = entry.path();
+                if inbox.extension().is_none_or(|ext| ext != "jsonl") { continue; }
                 if let Ok(length) = std::fs::metadata(&inbox).map(|file| file.len()) {
                     inboxes.insert(inbox, length);
                 }
@@ -407,7 +409,11 @@ mod tests {
         let inbox = root.join("engine-state/messages/company-a/thr_x/stu.jsonl");
         std::fs::create_dir_all(inbox.parent().unwrap()).unwrap();
         std::fs::write(&inbox, [b'\n'; 40]).unwrap();
+        let production = inbox.with_file_name(format!("stan-{}.jsonl",uuid::Uuid::new_v4()));
+        std::fs::write(&production, [b'\n'; 20]).unwrap();
         let gate = TurnGate::at_launch(&root.join("engine-state"));
+        assert!(!gate.arrived_while_open(&production, 20));
+        assert!(gate.arrived_while_open(&production, 21));
         assert!(!gate.arrived_while_open(&inbox, 40));
         assert!(gate.arrived_while_open(&inbox, 41));
         assert!(gate.arrived_while_open(&inbox.with_file_name("rich.jsonl"), 1));

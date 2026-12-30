@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """App-owned continuity tools. Scope and state paths come only from the host."""
 import json
+from contextlib import ExitStack
+from threading import Lock
 from pathlib import Path
 import sys
 
@@ -61,6 +63,32 @@ def call(scope_path, name, args):
 def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="richos_continuity"):
     tools = TOOLS if tools is None else tools
     handler = call if handler is None else handler
+    write_lock = Lock()
+
+    def send(reply):
+        line = json.dumps(reply) + "\n"
+        with write_lock:
+            writer.write(line)
+            writer.flush()
+
+    def draw(identity, arguments):
+        try:
+            result = {"content": handler(scope_path, "place_draw", arguments), "isError": False}
+        except Exception as error:
+            result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
+        send({"jsonrpc": "2.0", "id": identity, "result": result})
+
+    # Only the commissioned production advertises drawing. Other sessions
+    # must neither start a pool nor execute a direct call to a hidden tool.
+    with ExitStack() as resources:
+        rendering = None
+        if server_name == "richos_work" and any(tool["name"] == "place_draw" for tool in tools):
+            from concurrent.futures import ThreadPoolExecutor
+            rendering = resources.enter_context(ThreadPoolExecutor())
+        _requests(scope_path, reader, tools, handler, server_name, send, rendering, draw)
+
+
+def _requests(scope_path, reader, tools, handler, server_name, send, rendering, draw):
     initialized = False
     while True:
         line = reader.readline(128 * 1024 + 1)
@@ -69,8 +97,7 @@ def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="
         if len(line) > 128 * 1024:
             while line and not line.endswith(b"\n"):
                 line = reader.readline(128 * 1024 + 1)
-            writer.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Message too large"}}) + "\n")
-            writer.flush()
+            send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Message too large"}})
             continue
         identity = None
         try:
@@ -96,6 +123,11 @@ def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="
                 result = {"tools": tools}
             elif method == "tools/call":
                 params = request.get("params", {})
+                if server_name == "richos_work" and params.get("name") == "place_draw":
+                    if rendering is None:
+                        raise ValueError("Drawing requires a RichPlace production")
+                    rendering.submit(draw, identity, params.get("arguments", {}))
+                    continue
                 try:
                     value = handler(scope_path, params.get("name"), params.get("arguments", {}))
                     result = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
@@ -106,8 +138,7 @@ def serve(scope_path, reader, writer, *, tools=None, handler=None, server_name="
             reply = {"jsonrpc": "2.0", "id": identity, "result": result}
         except (ValueError, TypeError, AttributeError) as error:
             reply = {"jsonrpc": "2.0", "id": identity, "error": {"code": -32600, "message": str(error)}}
-        writer.write(json.dumps(reply) + "\n")
-        writer.flush()
+        send(reply)
 
 
 if __name__ == "__main__":

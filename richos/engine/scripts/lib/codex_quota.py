@@ -17,13 +17,13 @@ class Unavailable(ValueError):
 
 
 @contextlib.contextmanager
-def client(binary, *, cwd=None, env=None):
-    with subprocess.Popen([binary, "app-server", "--listen", "stdio://"], stdin=subprocess.PIPE,
+def client(binary, *, cwd=None, env=None, options=(), active=None):
+    with subprocess.Popen([binary, "app-server", "--listen", "stdio://", *options], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, cwd=cwd, env=env) as child:
         try:
             with selectors.DefaultSelector() as ready:
                 ready.register(child.stdout, selectors.EVENT_READ)
-                rpc = AppServer(child, ready)
+                rpc = AppServer(child, ready, active)
                 rpc.request("initialize", {"clientInfo": {"name": "richos", "version": "1.0.0"}})
                 rpc.send({"method": "initialized"})
                 yield rpc
@@ -33,41 +33,51 @@ def client(binary, *, cwd=None, env=None):
 
 
 class AppServer:
-    def __init__(self, child, ready):
+    def __init__(self, child, ready, active=None):
+        self.active = active
         self.child = child
         self.ready = ready
         self.buffer = bytearray()
         self.request_id = 0
 
     def send(self, frame):
-        # Requests are small fixed messages, below the atomic pipe write size.
-        self.child.stdin.write(json.dumps(frame).encode() + b"\n")
+        data = memoryview(json.dumps(frame).encode() + b"\n")
+        while data:
+            data = data[self.child.stdin.write(data):]
 
-    def request(self, method, params=None):
+    def request(self, method, params=None, *, timeout=REPLY_SECONDS):
         self.request_id += 1
         request = {"id": self.request_id, "method": method}
         if params is not None:
             request["params"] = params
         self.send(request)
-        deadline = time.monotonic() + REPLY_SECONDS
+        deadline = time.monotonic() + timeout
+        while True:
+            frame = self.receive(deadline)
+            if type(frame.get("id")) is int and frame["id"] == self.request_id:
+                result = frame.get("result")
+                if "error" in frame or not isinstance(result, dict):
+                    raise Unavailable(f"{method} unavailable")
+                return result
+
+    def receive(self, deadline, limit=FRAME_LIMIT):
         while time.monotonic() < deadline:
+            if self.active:
+                self.active()
             end = self.buffer.find(b"\n")
             if end >= 0:
                 frame = obj(json.loads(self.buffer[:end]))
                 del self.buffer[:end + 1]
-                if type(frame.get("id")) is int and frame["id"] == self.request_id:
-                    result = frame.get("result")
-                    if "error" in frame or not isinstance(result, dict):
-                        raise Unavailable(f"{method} unavailable")
-                    return result
-            elif len(self.buffer) >= FRAME_LIMIT:
+                return frame
+            if len(self.buffer) >= limit:
                 raise Unavailable("Codex App Server frame exceeded the limit")
-            elif self.ready.select(max(0, deadline - time.monotonic())):
-                chunk = os.read(self.child.stdout.fileno(), min(65536, FRAME_LIMIT - len(self.buffer)))
+            wait = max(0, deadline - time.monotonic())
+            if self.ready.select(min(wait, .5) if self.active else wait):
+                chunk = os.read(self.child.stdout.fileno(), min(65536, limit - len(self.buffer)))
                 if not chunk:
                     raise Unavailable("Codex App Server stopped")
                 self.buffer.extend(chunk)
-        raise Unavailable(f"{method} timed out")
+        raise Unavailable("Codex App Server timed out")
 
 
 def obj(value):

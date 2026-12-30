@@ -2178,6 +2178,9 @@ fn mcp_config(executable: &Path, onboarding_scope: &Path, assignments_scope: &Pa
         let args = vec![profile.engine.join("mega-lander/app.py").to_string_lossy().to_string(), scope.to_string_lossy().to_string()];
         config["mcpServers"]["richos_work"] = json!({"type":"stdio", "command":bridge.python,
             "args":args, "env":{"PYTHONDONTWRITEBYTECODE":"1"}});
+        if profile.search_binding.as_ref().is_some_and(|b|b.is_production()) {
+            config["mcpServers"]["richos_work"]["env"]["RICHOS_PLACE_PRODUCTION"]=json!("1");
+        }
     }
     config
 }
@@ -2208,7 +2211,12 @@ fn native_resume(profile: Option<&crate::engine_profile::EngineProfile>,
 ) -> Result<Option<(String, std::path::PathBuf)>, NativeError> {
     let Some((profile, (bridge, _))) = profile.zip(continuity) else { return Ok(None) };
     let Some((entity, thread)) = profile.work_scope.as_ref() else { return Ok(None) };
+    let production = profile.search_binding.as_ref().and_then(|binding| binding.production.as_ref());
     let (seat, audience, role_name) = match role {
+        LeaseRole::Work if production.is_some() => {
+            let job = production.unwrap();
+            (Some(job.seat.clone()), "worker", job.role.as_str())
+        }
         LeaseRole::Conversation => (crate::ecs::ceo_seat(thread), "ceo", "rich"),
         LeaseRole::Work => (Some(format!("stu-thread:{thread}")), "rich", "stu"),
     };
@@ -2455,7 +2463,11 @@ fn session_args(
     bin: &Path, session_id: &str, resume: Option<&Path>, standing: Option<(&Path, &Path)>,
     profile: Option<&crate::engine_profile::EngineProfile>, role: LeaseRole,
 ) -> Vec<String> {
-    let role_name = match role { LeaseRole::Conversation => "rich", LeaseRole::Work => "stu" };
+    let role_name = match role {
+        LeaseRole::Conversation => "rich",
+        LeaseRole::Work if profile.and_then(|p| p.search_binding.as_ref()).is_some_and(|b| b.is_production()) => "stan",
+        LeaseRole::Work => "stu",
+    };
     let mut args = match standing {
         Some((definition, skills)) if profile.is_some() || definition == skills.join(format!("agents/{role_name}.md")) => {
             let mut args = child_args(session_id);
@@ -5075,13 +5087,19 @@ impl NativeCognition {
         let (turn,message,session)=(turn.to_string(),message.clone(),self.session_id.clone());
         let status=self.engine_profile.as_ref().map(|p|p.state.clone()).zip(self.status_scope.clone());
         let assignments=self.assignments_scope.clone();
-        let question=self.question_scope_for(&entity,&thread,&turn,"stu","typed");
+        let production = binding.production.clone();
+        let question = if production.is_some() { None } else {
+            self.question_scope_for(&entity,&thread,&turn,"stu","typed")
+        };
         let operation=self.client.operation_cancel.clone();
         move || {
             let Some((bridge,path))=continuity else {return Err(CognitionError::Protocol("Missing operator scope".into()))};
-            let seat=format!("stu-thread:{thread}");
-            let bound=bridge.bind(&entity,&thread,&session,&turn,Some(&seat),"rich")
-                .map_err(|e|CognitionError::Io(e.to_string()))?;
+            let seat = production.as_ref().map_or_else(|| format!("stu-thread:{thread}"), |job| job.seat.clone());
+            let bound = if let Some(job) = &production {
+                bridge.bind_work_seat(&entity, &thread, &session, &job.obligation, &seat)
+            } else {
+                bridge.bind(&entity,&thread,&session,&turn,Some(&seat),"rich")
+            }.map_err(|e|CognitionError::Io(e.to_string()))?;
             {
                 // **The message's scope, without closing the turn already running on this
                 // session** (`ecs::write_next_scope`; 2026-10-28 17:54Z and 18:27Z, 2026-10-29
@@ -5097,6 +5115,10 @@ impl NativeCognition {
                 let scope=crate::status_tools::StatusToolScope {version:1,state_root:state.clone(),
                     entity_id:entity.clone(),thread_id:thread.clone()};
                 crate::status_tools::write_scope(status,&scope).map_err(CognitionError::Io)?;
+                if let Some(job) = &production {
+                    return crate::session_tools::bind(status, &scope, &session, &job.role, None)
+                        .map_err(CognitionError::Io);
+                }
                 crate::session_tools::bind(status,&scope,&session,"stu",None).map_err(CognitionError::Io)?;
                 // Older inbox records predate registration at handoff save. Reconcile
                 // them before opening live input, through the existing register only.
@@ -6966,6 +6988,60 @@ while True:
         assert_eq!(transcripts.len(), 2);
         assert!(transcripts.iter().any(|text| text.contains("June")));
         assert!(transcripts.iter().any(|text| text.contains("July")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn richplace_resumes_only_the_commissioned_work_seat() {
+        use crate::entity::{EntityId,PersonId,ThreadBinding};
+        let root = fixture_root().join(format!("production-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let python = std::process::Command::new("python3").args(["-c","import sys;print(sys.executable)"]).output().unwrap();
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("engine");
+        let bridge = crate::ecs::EcsBridge::new(Path::new(String::from_utf8_lossy(&python.stdout).trim()), &engine, &root.join("ecs")).unwrap();
+        let mut profile = fixture_profile(&root);
+        profile.engine = engine.clone();
+        let folder = root.join("central");
+        profile.user = crate::user_settings::UserSetup::prepare(Some(folder), &engine.join("app"), &root.join("standing")).unwrap();
+        assert!(!root.join("standing/agents/stan.md").exists());
+        let scope = crate::status_tools::StatusToolScope {
+            version:1, state_root:profile.state.clone(), entity_id:"company".into(), thread_id:"conversation".into()
+        };
+        let chat = ThreadBinding::new(PersonId::default_ceo(),EntityId::parse("company").unwrap(),"conversation",1);
+        let mut saved = Vec::new();
+        for obligation in ["first", "second"] {
+            let session = uuid::Uuid::new_v4().to_string();
+            let seat = format!("work-seat:{obligation}");
+            let role = format!("stan-{}",uuid::Uuid::new_v4());
+            let mut binding = chat.clone();
+            binding.production = Some(crate::session_tools::Production {
+                role:role.clone(), seat:seat.clone(), obligation:obligation.into(),
+            });
+            profile.scope_to(&binding).unwrap();
+            assert!(root.join("standing/agents/stan.md").is_file());
+            let active = profile.refresh_team().unwrap();
+            assert_eq!(active.iter().filter(|n|n.starts_with("richos-app-engine:place")).count(),31);
+            assert!(!profile.coordination.join(".claude/agents/placeada.md").exists());
+            assert!(profile.plugin.join("agents/placeada.md").is_file());
+            let args = session_args(Path::new("claude"), &session, None,
+                Some((Path::new("agents/stan.md"),Path::new("."))),Some(&profile),LeaseRole::Work);
+            assert!(args.contains(&"rich-skills:stan".into()));
+            assert!(native_resume(Some(&profile),Some((&bridge,&root)),LeaseRole::Work).unwrap().is_none());
+            bridge.bind_work_seat("company","conversation",&session,obligation,&seat).unwrap();
+            crate::session_tools::bind(&root.join("operator.json"),&scope,&session,&role,None).unwrap();
+            let transcript = root.join(format!("{session}.jsonl"));
+            std::fs::write(&transcript,"saved project").unwrap();
+            std::fs::write(profile.state.join("evidence").join(&session).join("callbacks.jsonl"),
+                format!("{}\n", json!({"callback":{"transcript_path":transcript}}))).unwrap();
+            saved.push((binding,session,transcript));
+        }
+        profile.search_binding = Some(chat);
+        assert!(native_resume(Some(&profile),Some((&bridge,&root)),LeaseRole::Work).unwrap().is_none());
+        for (binding, session, transcript) in saved {
+            profile.search_binding = Some(binding);
+            assert_eq!(native_resume(Some(&profile),Some((&bridge,&root)),LeaseRole::Work).unwrap(),
+                Some((session,transcript)));
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

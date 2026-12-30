@@ -1,4 +1,5 @@
-//! One independent Stu session per conversation, driven only by its durable inbox.
+//! One Stu session per conversation and one Stan session per commissioned
+//! RichPlace assignment, each driven by its own durable inbox.
 //! Job reports belong to Stu and the existing engine work tools. This host manages
 //! provider connections and transports facts; process lifecycle never changes job state.
 use crate::assignment::{self, Assignment, AssignmentState, PendingNotice};
@@ -213,6 +214,9 @@ pub struct WorkHost {
     state: PathBuf,
     factory: Arc<dyn LeaseFactory>,
     backends: Mutex<std::collections::HashMap<String, Arc<Backend>>>,
+    // Publish one snapshot per conversation without taking a sibling's
+    // operator lock while updating our own activity.
+    activity: Mutex<std::collections::HashMap<(String, String), Vec<AssignmentTurn>>>,
     closing: Mutex<bool>,
     notifier: Arc<dyn WorkNotifier>,
     screen: Mutex<Arc<dyn crate::screen::ScreenSource>>,
@@ -246,6 +250,7 @@ impl WorkHost {
             state: state.into(),
             factory: Arc::from(factory),
             backends: Mutex::new(Default::default()),
+            activity: Mutex::new(Default::default()),
             closing: Mutex::new(false),
             notifier,
             screen: Mutex::new(Arc::new(crate::screen::UnknownScreen)),
@@ -294,9 +299,9 @@ impl WorkHost {
     }
 
     fn begin_attempt(
-        &self, scope: &crate::status_tools::StatusToolScope, input: &str, session: &str,
+        &self, binding: &ThreadBinding, scope: &crate::status_tools::StatusToolScope, input: &str, session: &str,
     ) -> Result<(), String> {
-        crate::session_tools::begin_attempt_in_run(scope, "stu", input, session, self.app_run_id())
+        crate::session_tools::begin_attempt_in_run(scope, binding.work_role(), input, session, self.app_run_id())
     }
 
     /// What [`Self::may_send`] knows about the input: [`crate::turn_gate::Origin`].
@@ -307,7 +312,7 @@ impl WorkHost {
         // finished. The turn given it ended (`acknowledge`) marks it delivered, and an entry kept
         // for a handoff whose job is still open (paused, waiting) then waits like the rest. An
         // older build's entry that names no session is not one either.
-        let begun = crate::session_tools::previous_run_attempt(&scope, "stu", input, self.app_run_id())
+        let begun = crate::session_tools::previous_run_attempt(&scope, binding.work_role(), input, self.app_run_id())
             .ok().flatten()
             .is_some_and(|attempt| attempt["session_id"].is_string() && attempt["delivered"] != true
                 // He chose "Quit and stop the work": what was under way then was stopped.
@@ -317,7 +322,7 @@ impl WorkHost {
                 && attempt["received"] != true);
         if begun {
             Origin::CarriesOn
-        } else if through.is_some_and(|through| crate::session_tools::inbox(&scope, "stu")
+        } else if through.is_some_and(|through| crate::session_tools::inbox(&scope, binding.work_role())
             .is_ok_and(|inbox| crate::turn_gate::arrived(&self.turn_gate, &inbox, through))) {
             Origin::Now
         } else {
@@ -467,9 +472,9 @@ impl WorkHost {
         let scope = self.message_scope(binding);
         for (_, input) in cut {
             let done = match &input {
-                InputReceipt::Peer(through) => crate::session_tools::acknowledge(&scope, "stu", *through),
+                InputReceipt::Peer(through) => crate::session_tools::acknowledge(&scope, binding.work_role(), *through),
                 InputReceipt::Answer(id) => crate::question_work::taken(&self.state, std::slice::from_ref(id), session)
-                    .and_then(|_| crate::session_tools::complete_attempt(&scope, "stu", &input.input_id())),
+                    .and_then(|_| crate::session_tools::complete_attempt(&scope, binding.work_role(), &input.input_id())),
             };
             if let Err(error) = done {
                 eprintln!("[richos] input a cut turn was given stays open: {error}");
@@ -700,11 +705,11 @@ impl WorkHost {
                         // replaces the cut attempt with this one.
                         let mut payload: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
                         payload["previous_delivery_attempt"] = serde_json::to_value(
-                            crate::session_tools::previous_attempt(&scope, "stu", &input_id)?).map_err(|e| e.to_string())?;
+                            crate::session_tools::previous_attempt(&scope, binding.work_role(), &input_id)?).map_err(|e| e.to_string())?;
                         text = payload.to_string();
                         backend.inner.lock().unwrap().note_given(&session, *through);
                     }
-                    host.begin_attempt(&scope, &input_id, &session)?;
+                    host.begin_attempt(&binding, &scope, &input_id, &session)?;
                     let completed = host.live_completion_with(&backend, &binding, message.clone(),
                         (input.clone(), Some(session.clone())), text.clone(), false);
                     live.send_input(&uuid::Uuid::new_v4().to_string(), &text, completed)
@@ -766,7 +771,7 @@ impl WorkHost {
                 .and_then(|lease| lease.account().map(str::to_string)).is_some_and(|account| account != hold.account);
             if !moved {
                 let fact = serde_json::json!({"event":"turn_usage_limit","error":error});
-                if let Err(error) = crate::session_tools::observe_overload_retry(&host.message_scope(&binding), &fact) {
+                if let Err(error) = crate::session_tools::observe_overload_retry(binding.work_role(), &host.message_scope(&binding), &fact) {
                     eprintln!("[richos] a usage limit could not be passed to Stu: {error}");
                     return;
                 }
@@ -857,10 +862,10 @@ impl WorkHost {
                 host.note_automatic_turn(&backend, session, false);
             }
             let receipt = match &input {
-                InputReceipt::Peer(through) if succeeded=>crate::session_tools::acknowledge(&scope,"stu",*through),
-                InputReceipt::Peer(through)=>crate::session_tools::accept_live_handoff(&scope,"stu",*through),
+                InputReceipt::Peer(through) if succeeded=>crate::session_tools::acknowledge(&scope,binding.work_role(),*through),
+                InputReceipt::Peer(through)=>crate::session_tools::accept_live_handoff(&scope,binding.work_role(),*through),
                 InputReceipt::Answer(id) if succeeded=>crate::question_work::taken(&host.state,std::slice::from_ref(id),session.as_deref().unwrap_or(""))
-                    .and_then(|_|crate::session_tools::complete_attempt(&scope,"stu",&input_id)),
+                    .and_then(|_|crate::session_tools::complete_attempt(&scope,binding.work_role(),&input_id)),
                 InputReceipt::Answer(_)=>Ok(()),
             };
             if let Err(error) = receipt { eprintln!("[richos] native input receipt remains pending: {error}"); }
@@ -981,7 +986,7 @@ impl WorkHost {
                     }) == crate::claude_accounts::AfterLimit::Continue {
                         let fact=serde_json::json!({"event":"worker_usage_limit",
                             "worker":{"tool_use_id":call,"agent_id":frame.get("agent_id"),"task":task}});
-                        if let Err(error)=crate::session_tools::observe_overload_retry(&self.message_scope(binding),&fact) {
+                        if let Err(error)=crate::session_tools::observe_overload_retry(binding.work_role(), &self.message_scope(binding),&fact) {
                             eprintln!("[richos] worker continuation could not be saved: {error}");
                         } else {
                             let mut inner=backend.inner.lock().unwrap();
@@ -1061,9 +1066,9 @@ impl WorkHost {
             for fact in &facts {
                 let scope = host.message_scope(&binding);
                 let saved = if fact["event"] == "worker_fable_limit" {
-                    crate::session_tools::observe_fable_switch(&scope, fact)
+                    crate::session_tools::observe_fable_switch(binding.work_role(), &scope, fact)
                 } else {
-                    crate::session_tools::observe_overload_retry(&scope, fact)
+                    crate::session_tools::observe_overload_retry(binding.work_role(), &scope, fact)
                 };
                 if let Err(error) = saved {
                     eprintln!("[richos] a recovery fact could not be passed to Stu: {error}");
@@ -1259,11 +1264,11 @@ impl WorkHost {
         let scope = self.message_scope(binding);
         let mut deferred = None;
         let mut check_saved = |through| {
-            let message = crate::session_tools::saved_input(&scope, "stu", through)?;
+            let message = crate::session_tools::saved_input(&scope, binding.work_role(), through)?;
             match crate::session_tools::inactive_codex_input(&scope, &message) {
                 Ok(false) => Ok::<_, String>(Some((message, false))),
                 Ok(true) => {
-                    crate::session_tools::acknowledge(&scope, "stu", through)?;
+                    crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
                     Ok(Some((message, true)))
                 }
                 Err(error) => {
@@ -1284,8 +1289,8 @@ impl WorkHost {
         let cut_off: Vec<u64> = match self.turn_gate.get() {
             None => Vec::new(),
             Some(gate) => backend.cut_off.lock().unwrap()
-                .get_or_insert_with(|| crate::session_tools::open_inputs(&scope, "stu", gate.run_id()).unwrap_or_default().into_iter()
-                    .filter(|(through, delivered)| !delivered || self.handoff_job_was_running(&scope, *through))
+                .get_or_insert_with(|| crate::session_tools::open_inputs(&scope, binding.work_role(), gate.run_id()).unwrap_or_default().into_iter()
+                    .filter(|(through, delivered)| !delivered || !binding.is_production() && self.handoff_job_was_running(&scope, *through))
                     .map(|(through, _)| through).collect())
                 .iter().copied().collect(),
         };
@@ -1327,7 +1332,7 @@ impl WorkHost {
             }
         }
         loop {
-            let Some((message, through)) = crate::session_tools::pending_after_with_held(&scope, "stu", after, |held| {
+            let Some((message, through)) = crate::session_tools::pending_after_with_held(&scope, binding.work_role(), after, |held| {
                 if !given.contains(&held) {
                     backend.held_inputs.lock().unwrap().insert(held);
                 }
@@ -1366,7 +1371,7 @@ impl WorkHost {
     }
 
     pub fn remember_binding(self: &Arc<Self>, binding: &ThreadBinding) {
-        if let Some(backend) = self.backend_for(binding.thread_id()) {
+        if let Some(backend) = self.backend_for(binding.backend_key()) {
             self.restore_receipts(&backend, binding);
             backend.inner.lock().unwrap().binding = Some(binding.clone());
         }
@@ -1377,7 +1382,7 @@ impl WorkHost {
     /// it has one, so no selection in this process runs without it. Read once per back end; a
     /// failure is logged and leaves the open handoffs to be given once, as before.
     fn restore_receipts(&self, backend: &Arc<Backend>, binding: &ThreadBinding) {
-        if backend.inner.lock().unwrap().received.is_some() {
+        if binding.is_production() || backend.inner.lock().unwrap().received.is_some() {
             return;
         }
         let found = crate::session_tools::received_handoffs(&self.message_scope(binding)).unwrap_or_else(|error| {
@@ -1398,9 +1403,54 @@ impl WorkHost {
         self.quota.lock().unwrap().as_ref().is_some_and(|q| q.balance_paused())
     }
 
+    /// Driven by the same inbox watcher as Stu. Only an open assignment
+    /// in this chat can own a production.
+    pub fn wake_productions(self: &Arc<Self>, binding: &ThreadBinding) -> Result<(), String> {
+        let scope = self.message_scope(binding);
+        let inbox = crate::session_tools::inbox(&scope, "stu")?;
+        let entries = match std::fs::read_dir(inbox.parent().unwrap()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut errors = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let Some(role) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_suffix(".jsonl")) else { continue };
+            let Some(id) = crate::session_tools::production_id(role) else { continue };
+            let result = (|| {
+                let Some(job) = crate::session_tools::Production::open(&scope, id)? else {
+                    let row = assignment::read(&self.state, &scope.entity_id, &scope.thread_id, id)
+                        .map_err(|error| error.to_string())?;
+                    self.end_production(&row);
+                    return Ok::<_, String>(());
+                };
+                if crate::session_tools::pending(&scope, role)?.is_some() {
+                    let mut project = binding.clone();
+                    project.production = Some(job);
+                    self.wake_messages(&project);
+                }
+                Ok(())
+            })();
+            if let Err(error) = result { errors.push(error); }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+    }
+
+    fn end_production(&self, row: &Assignment) {
+        let Some(backend) = self.backends.lock().unwrap().remove(&row.seat) else { return };
+        let stopper = {
+            let mut inner = backend.inner.lock().unwrap();
+            inner.closing = true;
+            inner.cancel.clone().or_else(|| inner.peer_stopper.as_ref().map(|(_, handle)| handle.clone()))
+        };
+        backend.wake.notify_all();
+        if let Some(handle) = stopper { handle.shutdown(); }
+    }
+
     pub fn wake_messages(self: &Arc<Self>, binding: &ThreadBinding) {
         if crate::session_tools::terminal_handover_active(&self.message_scope(binding)) { return; }
-        let Some(backend) = self.backend_for(binding.thread_id()) else {
+        let Some(backend) = self.backend_for(binding.backend_key()) else {
             return;
         };
         let _delivery = backend.live_delivery.lock().unwrap();
@@ -1422,12 +1472,12 @@ impl WorkHost {
         if self.balance_paused() { return; }
         let scope = self.message_scope(binding);
         let result = (|| {
-            if let Some(session)=session.as_deref() {
+            if let Some(session)=session.as_deref().filter(|_| !binding.is_production()) {
                 for answer in crate::question_work::pending(&self.state)?.into_iter().filter(|answer|
                     answer.entity_id==binding.entity_id().as_str() && answer.thread_id==binding.thread_id()
                     && self.may_send(binding, &format!("answer:{}", answer.id), None)) {
                     let input_id=format!("answer:{}",answer.id);
-                    if crate::session_tools::previous_attempt(&scope,"stu",&input_id)?.as_ref()
+                    if crate::session_tools::previous_attempt(&scope,binding.work_role(),&input_id)?.as_ref()
                         .and_then(|attempt|attempt["session_id"].as_str())==Some(session) {continue}
                     let (instruction, assignment) = self.question_answer_input(&answer)?;
                     let message=crate::session_tools::Message {bridge:None,handoff:false,from:"user".into(),text:answer.text.clone(),instruction,work:None};
@@ -1435,12 +1485,12 @@ impl WorkHost {
                     use sha2::Digest;
                     let digest=sha2::Sha256::digest(format!("{}\0{}\0{input_id}",scope.entity_id,scope.thread_id));
                     let id=uuid::Uuid::from_slice(&digest[..16]).unwrap().to_string();
-                    self.begin_attempt(&scope, &input_id, session)?;
+                    self.begin_attempt(binding, &scope, &input_id, session)?;
                     let completed=self.live_completion(&backend,binding,message.clone(),
                         (InputReceipt::Answer(answer.id.clone()),Some(session.to_string())),text.clone());
                     match self.send_live_input(binding, input.as_ref(), &id, &text, assignment.map(|id| (session, Cause::Input(id))), completed) {
                         Ok(true)=>{},
-                        Ok(false)=>{crate::session_tools::complete_attempt(&scope,"stu",&input_id)?;return Ok(())},
+                        Ok(false)=>{crate::session_tools::complete_attempt(&scope,binding.work_role(),&input_id)?;return Ok(())},
                         Err(error)=>{
                             self.observe_turn_result(binding,Some(&message),Some(&input_id),session,&Err(error.clone()))?;
                             return Err(error);
@@ -1468,7 +1518,7 @@ impl WorkHost {
                     backend.inner.lock().unwrap().screen_released.retain(|offset| *offset != through);
                     break (message, through, taken.contains(&through).then_some(through));
                 }
-                crate::session_tools::acknowledge(&scope, "stu", through)?;
+                crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
                 after = after.max(through);
             };
             // A worker continuation belongs on the next safe lease. The
@@ -1488,12 +1538,12 @@ impl WorkHost {
             let id = uuid::Uuid::from_slice(&digest[..16]).unwrap().to_string();
             let mut payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
             payload["previous_delivery_attempt"] = serde_json::to_value(
-                crate::session_tools::previous_attempt(&scope, "stu", &input_id)?,
+                crate::session_tools::previous_attempt(&scope, binding.work_role(), &input_id)?,
             )
             .map_err(|e| e.to_string())?;
             let text = payload.to_string();
             if let Some(session) = &session {
-                self.begin_attempt(&scope, &input_id, session)?;
+                self.begin_attempt(binding, &scope, &input_id, session)?;
             }
             let completed = self.live_completion_with(&backend, binding, message.clone(),
                 (InputReceipt::Peer(through), session.clone()), text.clone(), !Self::usage_limit_retry_spent(&message));
@@ -1565,7 +1615,7 @@ impl WorkHost {
         work: Option<(&str, Cause)>, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>)
         -> Result<bool, String>
     {
-        let Some(((session, assignment), backend)) = work.zip(self.backend(binding.thread_id())) else {
+        let Some(((session, assignment), backend)) = work.zip(self.backend(binding.backend_key())) else {
             return input.send_input(id, text, completed);
         };
         let session = session.to_owned();
@@ -1637,7 +1687,7 @@ impl WorkHost {
         if matches!(refreshed, Ok(true)) {
             owners.extend(inner.assignment_turn.iter().cloned());
             owners.extend(inner.live_assignment_inputs.values().cloned());
-            match crate::session_tools::observe_team_reloaded(&self.message_scope(binding)) {
+            match crate::session_tools::observe_team_reloaded(binding.work_role(), &self.message_scope(binding)) {
                 Ok(through) => { inner.reloads.insert(through, owners); }
                 Err(error) => eprintln!("[richos] the team reload could not be passed to Stu: {error}"),
             }
@@ -1660,6 +1710,18 @@ impl WorkHost {
         binding: &ThreadBinding,
         message: &crate::session_tools::Message,
     ) -> Result<bool, String> {
+        if let Some(job) = &binding.production {
+            let id = crate::session_tools::production_id(&job.role).ok_or("Invalid production inbox")?;
+            if message.work.as_ref().is_some_and(|work| work.assignment_id != id || work.obligation_id != job.obligation) {
+                return Err("Message belongs to a different production".into());
+            }
+            return Ok(crate::session_tools::Production::open(&self.message_scope(binding), id)?.as_ref() != Some(job));
+        }
+        if matches!(message.from.as_str(), "stan" | "stan-result") {
+            let work = message.work.as_ref().ok_or("Production return has no assignment")?;
+            return Ok(crate::session_tools::Production::open(&self.message_scope(binding), &work.assignment_id)?
+                .is_none_or(|job| job.obligation != work.obligation_id));
+        }
         let Some(instruction) = message.instruction.as_ref().filter(|_| message.handoff) else {
             return Ok(false);
         };
@@ -1712,6 +1774,9 @@ impl WorkHost {
             let names: Vec<_> = crate::session_tools::monitored_workers(message).map(str::to_owned).collect();
             return (!names.is_empty()).then_some(Cause::Monitor(names));
         }
+        if !message.handoff {
+            if let Some(work) = &message.work { return Some(Cause::Input(work.assignment_id.clone())); }
+        }
         self.first_handoff(scope, message, turn).map(Cause::Input)
     }
 
@@ -1740,6 +1805,7 @@ impl WorkHost {
         let deliver=|| {
         // This is queue cancellation, not per-tool authority on Stu's session.
         let stopped = || self.handoff_stopped(binding, message);
+        if stopped()? { return Ok(String::new()); }
         self.move_to_account_in_use(backend, binding, true);
         let _ = self.renew_for_engine_or_settings(backend, binding);
         // **Every delivery of saved input names its earlier attempt, on this path as on the
@@ -1749,7 +1815,7 @@ impl WorkHost {
         let mut payload = serde_json::to_value(message).map_err(|e| e.to_string())?;
         if turn.starts_with("peer:") {
             payload["previous_delivery_attempt"] = serde_json::to_value(
-                crate::session_tools::previous_attempt(&self.message_scope(binding), "stu", turn)?,
+                crate::session_tools::previous_attempt(&self.message_scope(binding), binding.work_role(), turn)?,
             )
             .map_err(|e| e.to_string())?;
         }
@@ -1782,7 +1848,7 @@ impl WorkHost {
                     inner.peer_active_through=Some(inner.peer_active_through.unwrap_or(0).max(through));
                 }
             }
-            self.begin_attempt(&self.message_scope(binding), turn, &session)?;
+            self.begin_attempt(binding, &self.message_scope(binding), turn, &session)?;
             // Stop may have arrived during connection/scope preparation, before a
             // native stop handle existed. Never deliver that saved handoff afterward.
             if stopped()? {
@@ -2110,7 +2176,7 @@ impl WorkHost {
     /// (`claude_accounts::Accounts::back_end_on`).
     fn note_back_end(&self, binding: &ThreadBinding, account: Option<&str>) {
         if account.is_none() {
-            if let Some(backend) = self.backend(binding.thread_id()) {
+            if let Some(backend) = self.backend(binding.backend_key()) {
                 let mut inner = backend.inner.lock().unwrap();
                 inner.live_assignment_inputs.clear();
                 inner.reloads.clear();
@@ -2212,7 +2278,7 @@ impl WorkHost {
             }
             Renewal::NotDue | Renewal::Failed => return,
         };
-        if let Err(error) = crate::session_tools::observe_account_switch(&self.message_scope(binding), &fact) {
+        if let Err(error) = crate::session_tools::observe_account_switch(binding.work_role(), &self.message_scope(binding), &fact) {
             eprintln!("[richos] the account switch could not be passed to Stu: {error}");
         }
     }
@@ -2367,7 +2433,7 @@ impl WorkHost {
                 let held = |through: u64| self.origin_of(binding, &format!("peer:{through}"), Some(through))
                     != crate::turn_gate::Origin::Now && crate::turn_gate::waiting(&self.turn_gate, binding.thread_id());
                 crate::session_tools::pending(&scope, "rich").map(|m| m.is_some()).unwrap_or(true)
-                    || crate::session_tools::undelivered_where(&scope, "stu", &|through| !held(through)).unwrap_or(true)
+                    || crate::session_tools::undelivered_where(&scope, binding.work_role(), &|through| !held(through)).unwrap_or(true)
             })
         })
     }
@@ -2482,11 +2548,11 @@ impl WorkHost {
                             .unwrap_or_default()
                             .into_iter()
                             .find(|d| {
-                                d.entity_id == binding.entity_id().as_str()
+                                !binding.is_production() && d.entity_id == binding.entity_id().as_str()
                                     && d.thread_id == binding.thread_id()
                                     && self.may_send(&binding, &format!("answer:{}", d.id), None)
                                     && live_session.as_deref().is_none_or(|session| {
-                                        match crate::session_tools::previous_attempt(&self.message_scope(&binding), "stu", &format!("answer:{}", d.id)) {
+                                        match crate::session_tools::previous_attempt(&self.message_scope(&binding), binding.work_role(), &format!("answer:{}", d.id)) {
                                             Ok(attempt) => attempt.as_ref().and_then(|a| a["session_id"].as_str()) != Some(session),
                                             Err(error) => { eprintln!("[richos] answer receipt remains unreadable: {error}"); false }
                                         }
@@ -2520,7 +2586,7 @@ impl WorkHost {
                         }
                         // "Keep chat alive": nothing is waiting for him and no turn of his own
                         // is running, so a keep-alive that is due goes now (`chat_cache.rs`).
-                        if !inner.automatic_turn && self.keep_alive_claimed(binding.thread_id()) {
+                        if !binding.is_production() && !inner.automatic_turn && self.keep_alive_claimed(binding.thread_id()) {
                             inner.processing = true;
                             break Next::KeepAlive(binding);
                         }
@@ -2554,7 +2620,7 @@ impl WorkHost {
                     }
                     let account = backend.inner.lock().unwrap().lease_account.clone();
                     if let Some(fact) = account.as_deref().and_then(|id| self.fable_switch_fact(&backend, id)) {
-                        if let Err(error) = crate::session_tools::observe_fable_switch(&self.message_scope(&binding), &fact) {
+                        if let Err(error) = crate::session_tools::observe_fable_switch(binding.work_role(), &self.message_scope(&binding), &fact) {
                             backend.inner.lock().unwrap().fable_switch_told = None;
                             eprintln!("[richos] the Fable switch could not be passed to Stu: {error}");
                         }
@@ -2586,7 +2652,7 @@ impl WorkHost {
                     ran.and_then(|_| {
                         crate::session_tools::acknowledge(
                             &self.message_scope(&binding),
-                            "stu",
+                            binding.work_role(),
                             through,
                         )
                     })
@@ -2617,7 +2683,7 @@ impl WorkHost {
                         )?;
                         crate::session_tools::complete_attempt(
                             &self.message_scope(&binding),
-                            "stu",
+                            binding.work_role(),
                             &format!("answer:{}", delivery.id),
                         )
                     }),
@@ -2661,7 +2727,7 @@ impl WorkHost {
             return Ok(format!("work-input:{}", delivery.id));
         }
         let backend = self
-            .backend_for(binding.thread_id())
+            .backend_for(binding.backend_key())
             .ok_or("RichOS is closing")?;
         backend.inner.lock().unwrap().binding = Some(binding.clone());
         self.wake_messages(binding);
@@ -2674,8 +2740,10 @@ impl WorkHost {
         let scope = crate::status_tools::StatusToolScope {
             version: 1, state_root: self.state.clone(), entity_id: entity.into(), thread_id: thread.into(),
         };
-        if let Some(backend) = self.backend(thread) {
+        let operators: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
+        for backend in operators {
             let inner = backend.inner.lock().unwrap();
+            if inner.binding.as_ref().is_none_or(|b| b.thread_id() != thread) { continue; }
             if inner.automatic_turn || inner.processing || inner.move_check == Some(true)
                 || !inner.reloads.is_empty() || !inner.live_assignment_inputs.is_empty() {
                 return true;
@@ -2711,6 +2779,11 @@ impl WorkHost {
             let inner = backend.inner.lock().unwrap();
             (inner.assignment_turns(), inner.peer_stopper.clone())
         });
+        for row in rows {
+            if let Some(manager) = self.backend(&row.seat) {
+                turns.extend(manager.inner.lock().unwrap().assignment_turns());
+            }
+        }
         let hosted = self.lease_sessions();
         turns.retain(|turn| hosted.contains(&turn.session));
         let commands = stopper.filter(|(session, _)| hosted.contains(session))
@@ -2731,9 +2804,16 @@ impl WorkHost {
     }
 
     fn publish_assignment_activity(&self, binding: &ThreadBinding, inner: &Inner) {
-        if let Err(error) = assignment_activity::publish(&self.message_scope(binding), &inner.assignment_turns()) {
+        let mut activity = self.activity.lock().unwrap();
+        let key = (binding.thread_id().to_owned(), binding.work_role().to_owned());
+        let current = inner.assignment_turns();
+        if current.is_empty() { activity.remove(&key); } else { activity.insert(key, current); }
+        let turns: Vec<_> = activity.iter().filter(|((thread, _), _)| thread == binding.thread_id())
+            .flat_map(|(_, records)| records.iter().cloned()).collect();
+        if let Err(error) = assignment_activity::publish(&self.message_scope(binding), &turns) {
             eprintln!("[richos] assignment activity could not be published: {error}");
         }
+        drop(activity);
         self.notifier.assignment_activity_changed();
     }
 
@@ -2813,6 +2893,10 @@ impl WorkHost {
                 // its handoff waits for the user, so it is read like any other record.
                 if record.reported_state().is_some_and(AssignmentState::waits_for_the_world) && !self.held_from_before(record) {
                     return true;
+                }
+                if let Some(manager) = self.backend(&record.seat) {
+                    let inner = manager.inner.lock().unwrap();
+                    if inner.processing || inner.automatic_turn { return true; }
                 }
                 let Ok(receipts) = launches.as_ref() else { return true };
                 let launched = receipts.by_obligation.get(&record.obligation_id).cloned().unwrap_or_default();
@@ -2954,10 +3038,17 @@ impl WorkHost {
             let commands = desk.handle.own_commands();
             outcomes.extend(stop_own(desk.handle.as_ref(), &commands, &desk_commands(&records, id, &commands)));
         }
-        outcomes.extend(targets.iter().map(|(session, tool)| match &stopper {
-            Some((owner, handle)) if owner == session => handle.stop_worker(tool),
-            _ => CommandStop::NotDelivered,
+        let manager = self.backend(&record.seat).and_then(|b| b.inner.lock().unwrap().peer_stopper.clone());
+        if let Some((_, handle)) = &manager {
+            let commands = handle.own_commands();
+            let keys: Vec<_> = commands.iter().map(|command| command.key().to_string()).collect();
+            outcomes.extend(stop_own(handle.as_ref(), &commands, &keys));
+        }
+        outcomes.extend(targets.iter().map(|(session, tool)| {
+            stopper.iter().chain(manager.iter()).find(|(owner, _)| owner == session)
+                .map_or(CommandStop::NotDelivered, |(_, handle)| handle.stop_worker(tool))
         }));
+        self.end_production(&record);
         assignment::record_stop_observation(
             &self.state,
             entity,
@@ -3020,7 +3111,7 @@ impl WorkHost {
         let backends: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
         for backend in backends {
             let Some(binding) = backend.inner.lock().unwrap().binding.clone() else { continue };
-            if let Err(error) = crate::session_tools::stop_open_attempts(&self.message_scope(&binding), "stu") {
+            if let Err(error) = crate::session_tools::stop_open_attempts(&self.message_scope(&binding), binding.work_role()) {
                 errors.push(error);
             }
         }
@@ -3633,6 +3724,69 @@ pub(crate) mod tests {
 
     fn job(h: &Harness, id: &str) -> Assignment {
         assignment::read(&h.state, "depot", "thread-one", id).unwrap()
+    }
+
+    #[test]
+    fn richplace_two_productions_share_only_the_chat_and_stu() {
+        use crate::session_tools::{bind, pending, send};
+        use serde_json::json;
+        let h = harness(0);
+        let (first, scope) = screen_job(&h, "a", "Plan a place", false);
+        let (second, _) = screen_job(&h, "b", "Redecorate elsewhere", false);
+        let stu = h.state.join("operator.json");
+        bind(&stu, &scope, "operator", "stu", None).unwrap();
+        h.host.wake_messages(&h.binding);
+        until("Stu received both handoffs", || handed_over(&h,"Handoff:") == 2);
+        let assign = |row: &Assignment, text: &str| {
+            send(&stu, &scope, json!({"place_assignment":row.id,"text":text})).unwrap()
+        };
+        assert_eq!(assign(&first,"first production")["already_saved"], false);
+        assert_eq!(assign(&first,"retry first")["already_saved"], true);
+        assert_eq!(assign(&second,"second production")["already_saved"], false);
+        let role = format!("stan-{}", first.id);
+        let stan = h.state.join("manager.json");
+        bind(&stan, &scope, "manager", &role, None).unwrap();
+        assert!(send(&stan, &scope, json!({"place_assignment":second.id,"text":"wrong recipient"})).is_err());
+        assert!(send(&stu, &scope, json!({"place_assignment":"../bad","text":"invalid"})).is_err());
+        h.host.wake_productions(&h.binding).unwrap();
+        until("both Stan sessions consumed their own commissions", ||
+            [&first, &second].iter().all(|row| h.host.backend(&row.seat).is_some_and(|b| {
+                let inner = b.inner.lock().unwrap();
+                inner.completed == 1 && inner.binding.as_ref().unwrap().production.as_ref().unwrap().obligation == row.obligation_id
+            })));
+        assert_eq!(h.spawns.load(Ordering::SeqCst), 3);
+        assert_eq!(handed_over(&h, "retry first"), 0);
+        assert_eq!(send(&stan, &scope, json!({"text":"Which items stay?"})).unwrap()["to"], "stu");
+        h.host.wake_messages(&h.binding);
+        until("Stu receives the intake question", || handed_over(&h, "Which items stay?") == 1);
+        send(&stu,&scope,json!({"place_assignment":first.id,"follow_up":true,"text":"Keep everything"})).unwrap();
+        h.host.wake_productions(&h.binding).unwrap();
+        until("same production receives the answer", || pending(&scope, &role).unwrap().is_none());
+        assert_eq!(handed_over(&h, "Keep everything"), 1);
+        assert_eq!(h.spawns.load(Ordering::SeqCst), 3);
+        h.host.stop_assignment("depot","thread-one",&second.id).unwrap();
+        assert!(h.host.backend(&second.seat).is_none());
+        assert!(!job(&h,&second.id).accepts_input());
+        assert!(h.host.backend(&first.seat).is_some());
+        let result = || send(&stan,&scope,json!({"text":"verified output","result":true})).unwrap();
+        assert_eq!(result()["already_saved"], false);
+        assert_eq!(result()["already_saved"], true);
+        h.host.wake_messages(&h.binding);
+        until("Stu receives one result", || handed_over(&h, "verified output") == 1);
+        send(&stu,&scope,json!({"place_assignment":first.id,"follow_up":true,"text":"Resolve the remaining finding"})).unwrap();
+        h.host.wake_productions(&h.binding).unwrap();
+        until("Stan gets the review", || pending(&scope, &role).unwrap().is_none());
+        let revised = || send(&stan,&scope,json!({"text":"Rechecked the correction","result":true})).unwrap();
+        assert_eq!(revised()["already_saved"], false);
+        assert_eq!(revised()["already_saved"], true);
+        assert_eq!(result()["already_saved"], true);
+        h.host.wake_messages(&h.binding);
+        until("Stu receives the correction", || handed_over(&h, "Rechecked the correction") == 1);
+        assert_eq!(handed_over(&h, "verified output"), 1);
+        assert!(job(&h,&first.id).accepts_input(), "only Stu closes the assignment");
+        assert_eq!(assignment::read_all(&h.state,"depot","thread-one").unwrap().len(),2);
+        h.host.shutdown();
+        std::fs::remove_dir_all(h.root).unwrap();
     }
 
     fn handed_over(h: &Harness, text: &str) -> usize {
@@ -5436,6 +5590,28 @@ pub(crate) mod tests {
         assert_eq!(failures.len(),1,"{failures:?}");
         assert!(failures[0].to_string().contains(crate::claude_accounts::USAGE_LIMIT),"{failures:?}");
         stu.end();
+    }
+
+    #[test]
+    fn richplace_quota_return_keeps_the_same_commission() {
+        let h = harness(0);
+        let (job, scope) = screen_job(&h, "intake", "Work on the place", false);
+        let path = h.root.join("stu.json");
+        crate::session_tools::bind(&path, &scope, "operator", "stu", None).unwrap();
+        crate::session_tools::send(&path, &scope, serde_json::json!({
+            "place_assignment":job.id,"text":"Continue the same project"
+        })).unwrap();
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let trial = stu_with_a_usage_limit(h, quota, 1);
+        trial.host.wake_productions(&trial.h.binding).unwrap();
+        let role = format!("stan-{}", job.id);
+        until("Stan acknowledges the original message after a simulated quota reset", ||
+            crate::session_tools::pending(&scope, &role).unwrap().is_none());
+        assert_eq!(trial.clock.0.lock().unwrap().len(), 1);
+        assert_eq!(trial.deliveries("Continue the same project"), ["1","1"]);
+        assert!(trial.failures().is_empty());
+        assert_eq!(crate::session_tools::pending(&scope,"stu").unwrap().unwrap().0.work.unwrap().assignment_id, job.id);
+        trial.end();
     }
 
     #[test]
