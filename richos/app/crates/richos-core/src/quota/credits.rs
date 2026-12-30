@@ -267,6 +267,20 @@ fn review_args(args: &[String], app: &Path, state: &Path) -> bool {
 }
 
 #[cfg(unix)]
+fn review_environment(command: &mut Command, get: impl Fn(&str) -> Option<std::ffi::OsString>) {
+    command.env_clear();
+    for name in [
+        "HOME", "PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL",
+        "CLAUDE_CONFIG_DIR", "RICHOS_PROCESS_SCOPE",
+        "CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "MAKEFLAGS",
+    ] {
+        if let Some(value) = get(name) {
+            command.env(name, value);
+        }
+    }
+}
+
+#[cfg(unix)]
 pub fn run_credit_review() -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     let invalid = || io::Error::other("Claude API review unavailable");
@@ -288,15 +302,8 @@ pub fn run_credit_review() -> io::Result<()> {
         return Err(invalid());
     }
     let mut command = Command::new(verified.checked);
-    command.args(args).env_clear();
-    for name in [
-        "HOME", "PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL",
-        "CLAUDE_CONFIG_DIR", "CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "MAKEFLAGS",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
+    command.args(args);
+    review_environment(&mut command, |name| std::env::var_os(name));
     command.env(super::gate::ACCOUNT_ENV, &route);
     let key = vault::get(dir, &route)
         .ok()
@@ -743,6 +750,21 @@ mod tests {
     use crate::quota::{gate, tests::Scratch, Window};
     use crate::util::now_millis;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_keeps_cleanup_scope_without_credentials() {
+        let mut command = Command::new("claude");
+        command.env("ANTHROPIC_API_KEY", "stale");
+        review_environment(&mut command, |name| match name {
+            "RICHOS_PROCESS_SCOPE" => Some("review-scope".into()),
+            "ANTHROPIC_API_KEY" => Some("inherited".into()),
+            _ => None,
+        });
+        let mut env = command.get_envs();
+        assert_eq!(env.next(), Some(("RICHOS_PROCESS_SCOPE".as_ref(), Some("review-scope".as_ref()))));
+        assert_eq!(env.next(), None);
+    }
 
     #[cfg(unix)]
     #[test]
