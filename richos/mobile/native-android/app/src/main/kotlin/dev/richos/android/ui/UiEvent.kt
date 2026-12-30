@@ -13,6 +13,7 @@ import dev.richos.android.core.Sheet
  * [NOT_YET_IN_CORE]; the screens still emit them, so wiring one is a one-line change here.
  */
 sealed interface UiEvent {
+    data class Chat(val action: Action) : UiEvent
     data class AnswerQuestion(val id: String, val options: List<String>, val text: String, val revision: Long?) : UiEvent
     // --- the composer -------------------------------------------------------------------------
     data class Draft(val text: String) : UiEvent
@@ -112,6 +113,7 @@ sealed interface UiEvent {
 
 /** The core action for [this], or null when core has none yet. */
 fun UiEvent.toAction(): Action? = when (this) {
+    is UiEvent.Chat -> action
     is UiEvent.Draft -> Action.Compose(text)
     is UiEvent.Reading -> Action.RememberReading(anchor)
     is UiEvent.AnswerQuestion -> Action.AnswerQuestion(id, options, text, revision)

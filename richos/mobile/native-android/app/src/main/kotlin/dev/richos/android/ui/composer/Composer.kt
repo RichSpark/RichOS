@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -96,12 +97,15 @@ fun Composer(
     modifier: Modifier = Modifier,
     pending: List<Attachment> = emptyList(),
     menuOpen: Boolean = false,
+    focusOnOpen: Boolean = false,
 ) {
     val c = Rich.colors
     val t = Rich.type
     val shape = RoundedCornerShape(26.dp)
     var pressed by remember { mutableStateOf(false) }
     val editor = rememberDraftEditor(draft, onEvent)
+    val requester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { if (focusOnOpen && disabledReason == null) requester.requestFocus() }
     val keyboardVisible = WindowInsets.isImeVisible
     var keyboardWasVisible by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -176,7 +180,7 @@ fun Composer(
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         enabled = !recording,
                         // The whole capsule left of the circle is the field's target, not just its line.
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics {
+                        modifier = Modifier.focusRequester(requester).fillMaxWidth().heightIn(min = 52.dp).semantics {
                             contentDescription = if (attaching) "Add a message" else "Message Rich"
                             testTag = "message-field"
                         },
@@ -201,6 +205,8 @@ fun Composer(
             if (frame != null && recording) RecordingChrome(frame, widthDp, onEvent)
         }
         // The circle sits outside the capsule's clip so it can swell, breathe and carry the pill.
+        // The orb gesture can outlive a change of company without changing its mode.
+        val latestEvent by rememberUpdatedState(onEvent)
         Orb(
             mode = mode,
             frame = frame,
@@ -211,7 +217,7 @@ fun Composer(
             onInterrupted = { pressed = false; onEvent(UiEvent.VoiceTouchCanceled(now())) },
             onTap = {
                 when (mode) {
-                    OrbMode.SEND_TEXT -> { onEvent(if (attaching) UiEvent.SendAttachments else UiEvent.SendText); onSent() }
+                    OrbMode.SEND_TEXT -> { latestEvent(if (attaching) UiEvent.SendAttachments else UiEvent.SendText); onSent() }
                     OrbMode.SEND_RECORDING -> { onEvent(UiEvent.VoiceSendTapped(now())); onSent() }
                     OrbMode.RECORD -> onEvent(UiEvent.VoiceStartHandsFree(newRecordingId(), widthDp, now()))
                     OrbMode.DISABLED -> Unit

@@ -310,7 +310,7 @@ private fun HistoryTop(edge: HistoryEdge) {
         ) {
             Mark(34.dp, Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = 0.9f })
             BasicText(
-                "This is the beginning of your conversation with Rich.",
+                "This is the beginning of this chat.",
                 style = t.read.copy(color = c.inkSoft, textAlign = TextAlign.Center),
             )
         }

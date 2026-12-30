@@ -303,7 +303,7 @@ data class ScreenModel(
     val waitingToSend: Int?
         get() {
             val report = app.lastSend ?: return null
-            val waiting = app.outbox.count { it.state == OutboxState.WAITING }
+            val waiting = app.outbox.count { it.threadId == app.selectedThreadId && it.state == OutboxState.WAITING && it.kind in listOf("text", "attachments", "voice") }
             return if (report.reason != null && report.reason in RETRYABLE && waiting > 0) waiting else null
         }
 

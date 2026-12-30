@@ -1,5 +1,19 @@
 package dev.richos.android.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import dev.richos.android.core.Action
+import dev.richos.android.core.currentChat
+import dev.richos.android.core.missingHistory
+import dev.richos.android.core.newChat
+import dev.richos.android.ui.conversation.ChatList
+import dev.richos.android.ui.conversation.ChatHeader
+import dev.richos.android.ui.conversation.CompanyPicker
+import dev.richos.android.ui.conversation.EmptyHint
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
@@ -135,6 +149,7 @@ fun RichApp(model: ScreenModel, onEvent: (UiEvent) -> Unit, camera: (@Composable
         // Navigation that decides nothing: the + menu and the viewer.
         var menuOpen by remember(model.attach.menuOpen) { mutableStateOf(model.attach.menuOpen) }
         var viewer by remember(model.viewer) { mutableStateOf(model.viewer) }
+        var company by remember { mutableStateOf<String?>(null) }
         val focusManager = LocalFocusManager.current
         val handle: (UiEvent) -> Unit = { e ->
             when (e) {
@@ -191,7 +206,32 @@ fun RichApp(model: ScreenModel, onEvent: (UiEvent) -> Unit, camera: (@Composable
                 model.picker != null -> SystemPickerDrawing(model.picker)
                 else -> {
                     inConversation = true
-                    Conversation(shown, menuOpen, handle)
+                    if (!shown.app.chats.enabled) {
+                        Conversation(shown, menuOpen, handle)
+                    } else AnimatedContent(
+                        targetState = shown,
+                        contentKey = { it.app.chats.list },
+                        label = "Chats",
+                        transitionSpec = {
+                            val back = targetState.app.chats.list
+                            slideInHorizontally(tween(320, easing = RichMotion.OutQuint)) { if (back) -it * 24 / 100 else it } togetherWith
+                                slideOutHorizontally(tween(320, easing = RichMotion.OutQuint)) { if (back) it else -it * 24 / 100 }
+                        },
+                    ) { page ->
+                        val active = page.app.chats.list == shown.app.chats.list
+                        val emit: (UiEvent) -> Unit = { if (active) handle(it) }
+                        Box(Modifier.fillMaxSize().background(c.ground).speckle().lamp()) {
+                            if (page.app.chats.list) {
+                                ChatList(page, company, { company = it }, emit)
+                                UpdateOutsideConversation(page.update, emit)
+                            } else key(page.app.selectedThreadId) {
+                                BackHandler(enabled = active && page.sheet == null && viewer == null && page.fileViewer == null) {
+                                    emit(if (menuOpen) UiEvent.AttachMenu else UiEvent.Chat(Action.ShowChats))
+                                }
+                                Conversation(page, menuOpen, emit)
+                            }
+                        }
+                    }
                     Overlays(model, handle)
                     viewer?.let { v -> model.thread.firstOrNull { it.id == v.messageId }?.let { PhotoViewer(it, v.index, handle) } }
                     // A file Rich attached, once it is on this phone and was tapped (round 36 "Phone: opened").
@@ -368,7 +408,19 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
         // and zonePx below.
         // The conversation keeps CardsRoom.ConversationMinimum above the cards whatever their number.
         val maxAbove = CardsRoom.maxHeight(maxHeight, headerDp, composerRowDp, keyboardDp)
-        if (thread.isEmpty() && model.historyEdge != HistoryEdge.LOADING_OLDER) {
+        val app = model.app
+        val freshArea = Modifier.padding(top = headerDp + 18.dp, bottom = zoneDp + 14.dp)
+        LaunchedEffect(app.selectedThreadId, app.online, app.missingHistory) {
+            if (app.online && app.missingHistory) onEvent(UiEvent.NearOldest)
+        }
+        if (app.newChat && app.chats.companies.size > 1) {
+            CompanyPicker(app, onEvent, freshArea)
+        } else if (app.missingHistory && thread.isEmpty()) {
+            Box(freshArea.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (app.online) EmptyHint("Loading this chat…", "")
+                else EmptyHint("Not on this phone yet", "This chat opens when your Mac is back. You can write now. Your message waits here until then.")
+            }
+        } else if (thread.isEmpty() && model.historyEdge != HistoryEdge.LOADING_OLDER) {
             // Bottom-padded by the composer zone's own measured height (as Thread's scroll is,
             // line below): at the smallest phone and the largest text the added voice-message
             // paragraph is tall enough to reach the composer, and must scroll clear of it rather
@@ -411,10 +463,10 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
             }
         }
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).onSizeChanged { headerPx = it.height }) {
-            Header(model.notice, onEvent)
+            if (app.chats.enabled) ChatHeader(model, onEvent) else Header(model.notice, onEvent)
             // Part of the header's measured block, so the thread starts below it and fades under it,
             // never over it (I02).
-            if (model.cachedWhileOffline && thread.isNotEmpty()) OutOfReachLine()
+            if (!app.chats.enabled && model.cachedWhileOffline && thread.isNotEmpty()) OutOfReachLine()
             val banner = model.update as? UpdateNotice.Banner
             if (banner != null) UpdateBanner(banner.version, banner.line, onEvent, Modifier.padding(top = 8.dp))
         }
@@ -462,7 +514,7 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                 }
                 val waiting = model.waitingToSend
                 val a = model.attach
-                val hasAbove = model.inlineNotice != null || waiting != null || model.cards.isNotEmpty() || model.keptRecording != null || model.notificationOffer ||
+                val hasAbove = model.inlineNotice != null || waiting != null || model.cards.isNotEmpty() || model.keptRecording != null || (!app.chats.enabled && model.notificationOffer) ||
                     a.rejection != null || a.denied != null || a.macOffCard
                 if (hasAbove) {
                     // The notes showing when the region opens start at its top. A note raised while it
@@ -479,7 +531,7 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                         model.inlineNotice?.let { n -> Note("inline:${n::class.simpleName}", up) { InlineNoticeView(n) } }
                         if (waiting != null) Note("waiting", up) { WaitingToSendCard(waiting, onEvent) }
                         model.cards.forEach { card -> Note("card:${card::class.simpleName}", up) { ComposerCardView(card, onEvent) } }
-                        if (model.notificationOffer) Note("notifications", up) { NotificationOfferCard(onEvent) }
+                        if (!app.chats.enabled && model.notificationOffer) Note("notifications", up) { NotificationOfferCard(onEvent) }
                         model.keptRecording?.let { k -> Note("kept", up) { RecoveryCard(k, forward) } }
                         a.rejection?.let { r -> Note("rejection", up) { RejectionCard(r, model.attachLimitMb, onEvent) } }
                         a.denied?.let { d -> Note("denied", up) { DeniedCard(d, onEvent) } }
@@ -489,12 +541,20 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                 model.mediaViewer?.let { card ->
                     key(card.file.id) { RichMediaDock(card, onEvent) }
                 }
+                var prompt by remember(app.currentChat?.companyId) { mutableStateOf(false) }
+                if (prompt) BasicText("Choose a company first.", style = Rich.type.readStrong.copy(color = Rich.colors.ink),
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
                 Composer(
+                    focusOnOpen = app.newChat,
                     draft = model.app.draft,
                     voice = model.voice,
                     disabledReason = model.composerDisabledReason,
                     voiceAvailable = model.voiceAvailable,
-                    onEvent = onEvent,
+                    onEvent = { event ->
+                        if (app.newChat && app.currentChat?.companyId == null && (event == UiEvent.SendText || event == UiEvent.SendAttachments)) {
+                            prompt = true
+                        } else onEvent(event)
+                    },
                     onSent = sent,
                     modifier = Modifier.onSizeChanged { composerRowPx = it.height },
                     pending = model.attach.pending,

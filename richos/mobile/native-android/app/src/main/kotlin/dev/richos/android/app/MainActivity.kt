@@ -157,13 +157,18 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             } else {
-                // Until the saved state is read (a few milliseconds): the ground, nothing else. Part
-                // of the splash, so never speckled (the CEO's rule, 2026-09-29; design/Speckle.kt).
-                AppRoot(null, theme, problem = refusal)
+                // Keep the launch mark until local state is ready. No network or login gate.
+                if (refusal != null) AppRoot(null, theme, problem = refusal)
+                else dev.richos.android.design.RichTheme(theme) {
+                    Box(Modifier.fillMaxSize().background(dev.richos.android.design.Rich.colors.ground),
+                        contentAlignment = Alignment.Center) { dev.richos.android.design.Mark(48.dp, fixed = true) }
+                }
             }
         }
         // A reply read here leaves the shade, however the app was opened (D04, platform/ReadReplies.kt).
-        ReadReplies.follow(this, store.states)
+        ReadReplies.follow(this, store.states) { read ->
+            store.dispatch(dev.richos.android.core.Action.SeenReply(read.threadId, read.replyIds.last()))
+        }
         // A tapped reply notification opens that reply (platform/NotificationTaps.kt).
         if (savedInstanceState == null) NotificationTaps.handle(intent, store, (application as RichApplication).appScope)
     }
