@@ -143,7 +143,9 @@ class DesktopWork(unittest.TestCase):
         with patch.object(bridge, "find_codex", return_value="fixture"), patch.object(bridge.server, "client") as client:
             rpc = client.return_value.__enter__.return_value
             def run(account, *events):
-                rpc.request.side_effect = [{"account":account}, {"thread":{"id":"thread"}}, {"turn":{"id":"turn"}}]
+                servers = {"test.tool": {"command": "never"}, "other": {"url": "unused"}}
+                rpc.request.side_effect = [{"account":account}, {"config":{"mcp_servers":servers}},
+                                           {"thread":{"id":"thread"}}, {"turn":{"id":"turn"}}]
                 rpc.receive.side_effect = events
                 return bridge.generate("brief", [], False, lambda: None)
             with self.assertRaisesRegex(ValueError, "Sign in"):
@@ -156,7 +158,11 @@ class DesktopWork(unittest.TestCase):
             value = run(account, item("other"), item(turn="old"), item(type="agentMessage", text="done"),
                         item(type="imageGeneration", status="completed", result="YWJj"))
             self.assertEqual(value, b"abc")
-            self.assertTrue(rpc.request.call_args_list[-2].args[1]["ephemeral"])
+            self.assertEqual(rpc.request.call_args_list[-3].args[0], "config/read")
+            config = rpc.request.call_args_list[-2].args[1]
+            self.assertTrue(config["ephemeral"])
+            self.assertEqual(config["config"], {"mcp_servers": {
+                "test.tool": {"enabled": False}, "other": {"enabled": False}}})
             with self.assertRaisesRegex(ValueError, "without creating"):
                 run(account, {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}})
             with self.assertRaisesRegex(ValueError, "usage limit"):
