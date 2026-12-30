@@ -143,13 +143,17 @@ def validate(inputs):
         name = words(obj, "id", 96)
         require(name not in seen, "duplicate object identity")
         seen.add(name)
-        require(obj.get("shape") in ("box", "ball", "cylinder", "panel", "light", "cone"),
+        require(obj.get("shape") in ("box", "ball", "cylinder", "panel", "light", "cone",
+                                   "sofa", "armchair", "bed", "table", "desk", "chair", "shelf", "rug", "curtain", "reading-lamp", "plant", "print"),
                 "unknown shape")
         vector(obj["size"], .0001)
         vector(obj["position"])
         vector(obj.get("rotation", [0, 0, 0]), -360, 360)
         require(obj.get("state", "both") in ("before", "after", "both"), "unknown object state")
         require(re.fullmatch("#[0-9a-fA-F]{6}", words(obj, "color")), "invalid color")
+        for key in ("trim", "accent"):
+            if key in obj:
+                require(re.fullmatch("#[0-9a-fA-F]{6}", words(obj, key)), "invalid trim or accent")
         require(obj.get("finish", "paint") in ("paint", "wood", "cloth", "metal", "glass", "stone"),
                 "invalid material")
         if obj["shape"] == "light":

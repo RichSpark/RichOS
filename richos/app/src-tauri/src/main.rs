@@ -2732,6 +2732,8 @@ fn main() {
         const PROGRAM: &str = concat!(
             include_str!("../../third-party/three/three.min.js"),
             "\n;",
+            include_str!("../../native/place/furniture.js"),
+            "\n;",
             include_str!("../../native/place/scene.js"),
         );
         // SAFETY: the embedded program lives for the entire process. The native

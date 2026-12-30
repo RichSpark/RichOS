@@ -1,4 +1,4 @@
-/* global THREE */
+/* global THREE, placeFurniture */
 // Every frame is a pure function of the editable project and its frame number.
 // There is no animation clock, remote asset loader or executable project input.
 (() => {
@@ -68,7 +68,7 @@
     world.background = new THREE.Color(0xe6edf2);
     world.add(new THREE.HemisphereLight(0xfffaf0, 0xd4c9c4, 1.9));
     const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.015, 25000);
-    const textures = new Map();
+    const textures = new Map(["wood", "cloth", "stone"].map(name => [name, texture(name)]));
     const geometry = {
       box: new THREE.BoxGeometry(), panel: new THREE.BoxGeometry(),
       ball: new THREE.SphereGeometry(0.5, 32, 20),
@@ -83,22 +83,23 @@
         node = new THREE.PointLight(o.color, o.power, 24, 2);
         node.castShadow = lights <= 2;
       } else {
-        if (!Object.hasOwn(geometry, o.shape)) throw Error("invalid primitive");
-        const glass = o.finish === "glass", metal = o.finish === "metal";
-        if (["wood", "cloth", "stone"].includes(o.finish) && !textures.has(o.finish)) {
-          textures.set(o.finish, texture(o.finish));
+        if (!Object.hasOwn(geometry, o.shape)) {
+          node = placeFurniture(o, textures, THREE);
+          if (!node) throw Error("invalid primitive");
+        } else {
+          const glass = o.finish === "glass", metal = o.finish === "metal";
+          const map = textures.get(o.finish) || null;
+          const surface = new THREE.MeshStandardMaterial({
+            color: o.color, roughness: metal ? 0.31 : 0.76, metalness: metal ? 0.65 : 0,
+            transparent: glass, opacity: glass ? 0.23 : 1, depthWrite: !glass,
+            map, bumpMap: map, bumpScale: 0.002
+          });
+          node = new THREE.Mesh(geometry[o.shape], surface);
+          node.scale.set(...o.size);
+          node.castShadow = !glass;
+          node.receiveShadow = true;
         }
-        const map = textures.get(o.finish) || null;
-        const surface = new THREE.MeshStandardMaterial({
-          color: o.color, roughness: metal ? 0.31 : 0.76, metalness: metal ? 0.65 : 0,
-          transparent: glass, opacity: glass ? 0.23 : 1, depthWrite: !glass,
-          map, bumpMap: map, bumpScale: 0.002
-        });
-        node = new THREE.Mesh(geometry[o.shape], surface);
-        node.scale.set(...o.size);
         node.rotation.set(...(o.rotation || [0, 0, 0]).map(v => v * Math.PI / 180));
-        node.castShadow = !glass;
-        node.receiveShadow = true;
       }
       world.add(node);
       return {node, o};

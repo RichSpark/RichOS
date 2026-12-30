@@ -29,3 +29,13 @@ for (const index of [0, 11, 23, 24, 71]) {
   assert.ok(Math.hypot(center.x, center.y) < 1e-6);
   assert.ok(Math.abs(center.z) < 1);
 }
+
+const furniture = require("./furniture.js");
+for (const shape of ["sofa","armchair","bed","table","desk","chair","shelf","rug","curtain","reading-lamp","plant","print"]) {
+  const target = [1.18, .83, .71];
+  const model = furniture({shape, size:target, color:"#855a36"}, new Map(), THREE);
+  const bounds = new THREE.Box3().setFromObject(model, true);
+  const size = bounds.getSize(new THREE.Vector3());
+  assert.ok(bounds.getCenter(new THREE.Vector3()).length() < 1e-5, shape);
+  assert.ok(size.distanceTo(new THREE.Vector3(...target)) < 1e-5, shape);
+}
