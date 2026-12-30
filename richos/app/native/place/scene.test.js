@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {frameAt,photoCrop,frameSize} = require("./scene.js");
+const {frameAt,photoCrop,frameSize,viewAt} = require("./scene.js");
 assert.deepEqual(frameSize({frames:0, mode:"preview"}), [1280,720]);
 assert.deepEqual(frameSize({frames:48, mode:"animatic"}), [640,360]);
 assert.deepEqual(frameSize({frames:48, mode:"film"}), [1920,1080]);
@@ -13,6 +13,10 @@ const shots = [
   {from, to, seconds:1, moves:[{id:"screen", delta:[1, 0, 0]}]},
   {from:to, to:from, seconds:2, state:"before"}
 ];
+const proof = {cut:{shots}, selection:[11,23,24,59]};
+for (const [index, frame] of proof.selection.entries()) {
+  assert.deepEqual(viewAt(proof,index), frameAt(shots,frame));
+}
 assert.deepEqual(frameAt(shots, 0).eye, from.eye);
 assert.deepEqual(frameAt(shots, 23).eye, to.eye);
 assert.deepEqual(frameAt(shots, 23).offsets.get("screen"), [1, 0, 0]);

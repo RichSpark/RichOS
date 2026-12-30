@@ -9,6 +9,9 @@
     return input.mode === "animatic" ? [640, 360] : [1920, 1080];
   }
   const interpolate = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  function viewAt(input, index) {
+    return frameAt(input.cut.shots, input.selection ? input.selection[index] : index);
+  }
   function frameAt(shots, frame) {
     for (const shot of shots) {
       const count = Math.round(shot.seconds * 24);
@@ -37,7 +40,7 @@
     return [(w-width)/2, (h-height)/2, width, height];
   }
   if (typeof module === "object") {
-    module.exports = {frameAt,photoCrop,frameSize};
+    module.exports = {frameAt,photoCrop,frameSize,viewAt};
     return;
   }
 
@@ -204,7 +207,7 @@
     }
     window.placeFrame = index => {
       if (input.frames) {
-        draw(frameAt(input.cut.shots, index), 0);
+        draw(viewAt(input, index), 0);
         if (draft) {
           context.fillStyle = "rgba(14,20,28,0.8)";
           context.fillRect(32, 30, 210, 58);

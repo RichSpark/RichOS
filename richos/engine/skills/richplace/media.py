@@ -220,7 +220,7 @@ def validate(inputs):
     for state in ("before", "after"):
         require(any(o.get("state", "both") in ("both", state) and o["shape"] != "light"
                     for o in scene["objects"]), "missing comparison geometry")
-    if inputs["mode"] not in ("animatic", "film"):
+    if inputs["mode"] not in ("animatic", "style", "motion", "film"):
         return 0
     shots = inputs["cut"]["shots"]
     require(1 <= len(shots) <= 60, "invalid shot count")
@@ -329,6 +329,8 @@ def frames(build, inputs, count, active):
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
     data = {k: v for k, v in inputs.items() if k in ("scene", "mode", "cut")}
     data["frames"] = count
+    if inputs.get("selection") is not None:
+        data["selection"] = inputs["selection"]
     data["assets"] = library(inputs["scene"], active)
     data["scene"] = {k: v for k, v in data["scene"].items() if k in ("objects", "view")}
     # Photo bytes are private comparison material only. Never use them in
@@ -342,6 +344,11 @@ def frames(build, inputs, count, active):
     process = encoder = None
     draft = inputs.get("mode") == "animatic"
     film = "Animatic.mp4" if draft else "Film.mp4"
+    still = inputs.get("mode") == "style"
+    if still:
+        film = f"Style-{inputs['selection'][0]:04d}.png"
+    elif inputs.get("mode") == "motion":
+        film = "MotionTest.mp4"
     output = build / (film if count else "Comparison.png")
     try:
         process = subprocess.Popen([binary, "--render-richplace"], stdin=subprocess.PIPE,
@@ -351,7 +358,7 @@ def frames(build, inputs, count, active):
         command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
                    "-threads", "2", "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
                    "-i", "pipe:0", "-map_metadata", "-1", "-an"]
-        if count:
+        if count and not still:
             command.extend(["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "2M" if draft else "18M",
                             "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         else:
@@ -372,11 +379,12 @@ def frames(build, inputs, count, active):
     streams = json.loads(probe.stdout)["streams"]
     require(not probe.stderr and len(streams) == 1, "unexpected streams or decode errors")
     stream = streams[0]
+    moving = count and not still
     dimensions = (640, 360) if draft else (1920, 1080)
     require(int(stream["nb_read_frames"]) == (count or 1) and
-            stream["codec_name"] == ("h264" if count else "png") and
+            stream["codec_name"] == ("h264" if moving else "png") and
             (stream["width"], stream["height"]) == (dimensions if count else (2560, 720))
-            and (not count or stream["avg_frame_rate"] == "24/1"), "incomplete or wrong export")
+            and (not moving or stream["avg_frame_rate"] == "24/1"), "incomplete or wrong export")
     return output.name
 
 
@@ -512,6 +520,21 @@ def finish_film(build, inputs, active):
 
 def render(build, inputs, active):
     count = validate(inputs)
+    if inputs["mode"] == "style":
+        picks = inputs["selection"]
+        require(isinstance(picks, list) and picks and len(picks) <= len(inputs["cut"]["shots"]) * 3
+                and all(type(i) is int and 0 <= i < count for i in picks)
+                and len(picks) == len(set(picks)), "choose distinct stills in the timed cut")
+        return [frames(build, dict(inputs, selection=[i]), 1, active) for i in picks]
+    if inputs["mode"] == "motion":
+        span = inputs["selection"]
+        require(isinstance(span, list) and len(span) == 2 and all(type(i) is int for i in span)
+                and 0 <= span[0] < span[1] < count, "choose a motion interval within the timed cut")
+        sequence = list(range(span[0], span[1] + 1))
+        movie = frames(build, dict(inputs, selection=sequence), len(sequence), active)
+        review_material(build, [dict(first_frame=0, frames=len(sequence),
+                                     inspect_frames=[0, len(sequence)-1])], active, movie)
+        return [movie]
     if inputs["mode"] == "animatic":
         movie = frames(build, inputs, count, active)
         review_material(build, analyse(inputs["scene"], inputs["cut"]["shots"]), active, movie)
