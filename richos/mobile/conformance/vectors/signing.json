@@ -66,12 +66,12 @@
       }
     },
     {
-      "name": "text with no thread_id (the Mac uses its active thread)",
+      "name": "text with no thread_id (signed like any other; a Mac from design round 174 on refuses it with 422, see chats-and-jobs.json)",
       "request": {
         "method": "POST",
         "target": "/api/messages",
         "headers": {
-          "Authorization": "RichOS-Device dev_8d4c57b7ff82.AowYnjDkqsnV7nB1X5FQ-9-929EGNufL.72hISJ9uZcymCDWeq7UG7OXvZGeyXx5uAvs0ox_wvJBIspEQfZ54KwbT5nGHFrnr28nZes0KlWWw5Y32L2GkfA",
+          "Authorization": "RichOS-Device dev_8d4c57b7ff82.a0nxLM03EN6zzRThVMxKF8Ewi8ijxa_j.ToLrrPm0qKrlYv9aLXmhyDKjsmB8IBb-FfeAy603F2ZvMg80uUrFzxmXGR-bCwv9whXYm0ITpVUb1xE2geOY5w",
           "Content-Type": "application/json"
         },
         "body": {
@@ -81,15 +81,15 @@
         },
         "signed": {
           "credential": "header",
-          "challenge": "AowYnjDkqsnV7nB1X5FQ-9-929EGNufL",
+          "challenge": "a0nxLM03EN6zzRThVMxKF8Ewi8ijxa_j",
           "path_with_query": "/api/messages",
           "body_sha256_hex": "1d6411a25c313741f3ff2a84abf79f7a7e43ae95a2a376208269b350b90685d9",
-          "signing_string": "AowYnjDkqsnV7nB1X5FQ-9-929EGNufL\nPOST\n/api/messages\n1d6411a25c313741f3ff2a84abf79f7a7e43ae95a2a376208269b350b90685d9",
-          "signature_b64url": "72hISJ9uZcymCDWeq7UG7OXvZGeyXx5uAvs0ox_wvJBIspEQfZ54KwbT5nGHFrnr28nZes0KlWWw5Y32L2GkfA",
-          "authorization": "RichOS-Device dev_8d4c57b7ff82.AowYnjDkqsnV7nB1X5FQ-9-929EGNufL.72hISJ9uZcymCDWeq7UG7OXvZGeyXx5uAvs0ox_wvJBIspEQfZ54KwbT5nGHFrnr28nZes0KlWWw5Y32L2GkfA"
+          "signing_string": "a0nxLM03EN6zzRThVMxKF8Ewi8ijxa_j\nPOST\n/api/messages\n1d6411a25c313741f3ff2a84abf79f7a7e43ae95a2a376208269b350b90685d9",
+          "signature_b64url": "ToLrrPm0qKrlYv9aLXmhyDKjsmB8IBb-FfeAy603F2ZvMg80uUrFzxmXGR-bCwv9whXYm0ITpVUb1xE2geOY5w",
+          "authorization": "RichOS-Device dev_8d4c57b7ff82.a0nxLM03EN6zzRThVMxKF8Ewi8ijxa_j.ToLrrPm0qKrlYv9aLXmhyDKjsmB8IBb-FfeAy603F2ZvMg80uUrFzxmXGR-bCwv9whXYm0ITpVUb1xE2geOY5w"
         },
         "mac": {
-          "signing_string": "AowYnjDkqsnV7nB1X5FQ-9-929EGNufL\nPOST\n/api/messages\n1d6411a25c313741f3ff2a84abf79f7a7e43ae95a2a376208269b350b90685d9",
+          "signing_string": "a0nxLM03EN6zzRThVMxKF8Ewi8ijxa_j\nPOST\n/api/messages\n1d6411a25c313741f3ff2a84abf79f7a7e43ae95a2a376208269b350b90685d9",
           "verdict": "accepted"
         }
       }

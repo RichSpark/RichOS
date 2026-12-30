@@ -62,12 +62,15 @@
 //! `engine/agents/`). Claude Code gives a teammate the MCP tools of the session it runs in, so
 //! the server is on Stu's work lease (`native.rs` `mcp_config`); the app's hook refuses Stu's
 //! own call (`engine/scripts/app-engine-hook.py` `refuse_the_leads_own_read`). Rich's
-//! conversation lease keeps it for a read the user asks Rich for directly (§123). It changes
-//! nothing in RichOS, so it takes no turn scope. When and how anyone uses it is their
-//! instruction files' business, never code here (§124).
+//! conversation lease keeps it for a read the user asks Rich for directly (§123). The work
+//! reader uses the existing status scope to check the user's messages in this chat before asking macOS
+//! for permission. A link discovered during research never opens a permission window.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::time::Duration;
+
+pub(crate) const WORK_SCOPE: &str = "RICHOS_LINKEDIN_WORK_SCOPE";
 
 pub const SERVER_NAME: &str = "richos_linkedin";
 pub const TOOL_NAME: &str = "read_profile";
@@ -778,14 +781,25 @@ pub fn read_profile(host: &dyn BrowserHost, url: &str) -> Result<Value, String> 
 /// Accessibility request, so a second read (a retry, or another teammate of the same session)
 /// waits for the same request rather than raising it again.
 ///
-/// **Without the permission** the read asks macOS once (macOS decides whether to show its
+/// **Without the permission** a user-requested read asks macOS once (macOS decides whether to show its
 /// request), then waits up to
 /// [`PERMISSION_POLLS`] seconds for the user to allow RichOS: allowed, the read goes on and
 /// says so in its `note`; not allowed, it opens nothing and says the pages were NOT read, why,
 /// and the one thing that makes the same read work. Never a result that looks like a read.
 pub fn read_profile_once_asked(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>) -> Result<Value, String> {
+    let work = std::env::var_os(WORK_SCOPE);
+    read_scoped(host, url, asked, work.as_deref().map(Path::new))
+}
+
+fn read_scoped(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>, work: Option<&Path>) -> Result<Value, String> {
     let url = check_profile_url(url)?;
-    let allowed_now = wait_for_permission(host, asked, "The LinkedIn pages were")?;
+    let allowed_now = if host.trusted() {
+        false
+    } else if work.is_some_and(|path| !user_supplied(path, &url)) {
+        return Err("The LinkedIn pages were NOT read. RichOS cannot read this profile without macOS Accessibility permission. Nothing was opened.".into());
+    } else {
+        wait_for_permission(host, asked)?
+    };
     let Some(app) = host.default_browser() else {
         return Err("RichOS could not find the default web browser on this Mac. Nothing was opened.".into());
     };
@@ -804,14 +818,38 @@ pub fn read_profile_once_asked(host: &dyn BrowserHost, url: &str, asked: &std::c
     result
 }
 
-/// The permission both browser readers need (this one and `browser_tools.rs`): `Ok(false)` when
-/// RichOS already has it, `Ok(true)` when the user allowed it while this call waited, and
-/// otherwise the sentence that says nothing was read and why. `not_read` starts that sentence
-/// ("The LinkedIn pages were").
-pub(crate) fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>, not_read: &str) -> Result<bool, String> {
-    if host.trusted() {
-        return Ok(false);
+// Onboarding often starts before the user sends their profile. Only their own
+// messages in this conversation count, never a teammate's research or a reply.
+fn user_supplied(path: &Path, url: &str) -> bool {
+    let Ok(scope) = crate::status_tools::read_scope(path) else { return false };
+    let Some(root) = scope.state_root.parent() else { return false };
+    let Ok(file) = std::fs::File::open(root.join("conversation-ledger.jsonl")) else { return false };
+    let mut reader = io::BufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        // The app may still be appending the last row.
+        if reader.read_line(&mut line).is_err() || !line.ends_with('\n') { return false; }
+        if !line.contains("PromptReceived") { continue; }
+        let Ok(row) = serde_json::from_str::<Value>(&line) else { continue };
+        if row["event"] == "PromptReceived" && row["thread_id"] == scope.thread_id
+            && row["entity_id"] == scope.entity_id && matches!(row["source"].as_str(), Some("text" | "jam"))
+            && row["text"].as_str().is_some_and(|text| mentions_profile(text, url))
+        {
+            return true;
+        }
     }
+}
+
+fn mentions_profile(text: &str, url: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || "<>()[]".contains(c)).any(|part| {
+        let link = part.trim_matches(['.', ',', ';', ':', '!', '"', '`', '*']);
+        if !link.contains('/') { return false; }
+        if link.contains("://") { same_page(url, link) } else { same_page(url, &format!("https://{link}")) }
+    })
+}
+
+fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>) -> Result<bool, String> {
     let first = !asked.get();
     if first {
         host.ask_for_permission();
@@ -829,7 +867,7 @@ pub(crate) fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cel
     // the user saw.
     let request = if first { "RichOS asked macOS for it just now" }
         else { "RichOS already asked macOS for it during an earlier read" };
-    Err(format!("{not_read} NOT read: RichOS does not have the macOS Accessibility \
+    Err(format!("The LinkedIn pages were NOT read: RichOS does not have the macOS Accessibility \
         permission it reads the browser with. {request} and it was not allowed within {PERMISSION_POLLS} \
         seconds. Once the user allows RichOS under System Settings, Privacy & Security, Accessibility, the \
         same read works. Nothing was opened."))
@@ -1397,6 +1435,51 @@ mod tests {
         assert_eq!(fake.opened.borrow().len(), 1);
         assert!(fake.pressed.borrow().is_empty(), "something was pressed on the wall");
         assert_eq!(fake.slept.get(), MAX_POLLS);
+    }
+
+    #[test]
+    fn only_the_profile_in_the_users_request_can_prompt_during_work() {
+        use crate::{assignment, entity::EntityId, ledger::{Ledger, Source}, status_tools};
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("linkedin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("engine-state");
+        let mut ledger = Ledger::open(dir.join("conversation-ledger.jsonl")).unwrap();
+        let id = ledger.create_thread("Research", &EntityId::parse("shop").unwrap()).unwrap();
+        let scope = dir.join("status.json");
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        let asked = std::cell::Cell::new(false);
+        let read = |url| read_scoped(&fake, url, &asked, Some(&scope)).unwrap_err();
+        assert!(read(PROFILE).contains("Accessibility"));
+        assert_eq!((fake.asked.get(), fake.slept.get()), (0, 0), "no scope");
+        status_tools::write_scope(&scope, &status_tools::StatusToolScope {
+            version: 1, state_root: state.clone(), entity_id: "shop".into(), thread_id: id.clone(),
+        }).unwrap();
+        let text = "Read [my page](https://uk.linkedin.com/in/ada-walker?trk=abc).";
+        let turn = ledger.record_prompt_received(&ledger.thread_binding(&id).unwrap(), text, Source::Text).unwrap();
+        assignment::register(&state, &assignment::Registration {
+            entity_id: "shop".into(), thread_id: id.clone(), obligation_id: "research".into(),
+            instruction_ledger_ref: format!("ledger:{id}:{turn}"), instruction_sha256: format!("{:x}", Sha256::digest(text)),
+            title: "Research".into(), repositories: vec![], needs_screen: false,
+        }).unwrap();
+        let other = ledger.create_thread("Other", &EntityId::parse("shop").unwrap()).unwrap();
+        let unrelated = "https://www.linkedin.com/in/ada-walker-2/";
+        ledger.record_prompt_received(&ledger.thread_binding(&other).unwrap(), unrelated, Source::Text).unwrap();
+        let binding = ledger.thread_binding(&id).unwrap();
+        ledger.record_prompt_received(&binding, unrelated, Source::Agent).unwrap();
+        assert!(read(unrelated).contains("Accessibility"));
+        assert_eq!((fake.asked.get(), fake.slept.get()), (0, 0));
+        assert!(fake.opened.borrow().is_empty());
+        let later = "https://www.linkedin.com/in/second/";
+        let spoken = "https://www.linkedin.com/in/third/";
+        ledger.record_prompt_received(&binding, later, Source::Text).unwrap();
+        ledger.record_prompt_received(&binding, "Also LinkedIn.com/in/third", Source::Jam).unwrap();
+        assert_eq!([PROFILE, later, spoken].map(|url| user_supplied(&scope, url)), [true; 3]);
+        read(later);
+        assert_eq!(fake.asked.get(), 1);
+        assert!(read_scoped(&ada(safari()), PROFILE, &asked, Some(&scope)).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

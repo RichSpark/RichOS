@@ -117,27 +117,90 @@ NSPanel *rvPanel(void) {
 }
 
 static atomic_bool standing;
+void (*rvCardTold)(const char *);
+static void tellCard(NSDictionary *what) {
+    NSData *bytes = rvCardTold ? [NSJSONSerialization dataWithJSONObject:what options:0 error:nil] : nil;
+    if (bytes) rvCardTold([[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding].UTF8String);
+}
 
 @implementation RVPanel {
     NSPanel *_card, *_spot;
     NSTimer *_animation;
     NSMutableArray<NSPanel *> *_overlays;
     atomic_long _choice;
+    // The shared card that is open, and whether the phone answered it. Main thread.
+    NSString *_cardId;
+    BOOL _byPhone;
     NSRect _screenArea;
     RVHand *_hand;
 }
 static __weak RVPanel *shown;
+static __weak RVPanel *asked;
 
 - (void)choose:(NSButton *)button {
-    BOOL cancel=[button.title isEqual:@"Cancel"];
-    // The press itself gives it, nothing else does.
-    if (_content.ways && !cancel) [RVAllow pressed:button.tag];
-    if ([button.title isEqual:@"Stop"] || (cancel && !self.authorizing)) [self.control stopAll];
-    else if (([button.title isEqual:@"Allow once"] || _content.ways || self.authorizing) &&
-             ![self.control allowOnce] && !self.control.paused) [self.control stopAll];
     button.enabled = NO;
+    [self chose:button.tag title:button.title];
+}
+
+// A press on the card, here or on the paired phone. The same thing either way.
+- (void)chose:(NSInteger)tag title:(NSString *)title {
+    BOOL cancel=[title isEqual:@"Cancel"];
+    // The press itself gives it, nothing else does.
+    if (_content.ways && !cancel) [RVAllow pressed:tag];
+    if ([title isEqual:@"Stop"] || (cancel && !self.authorizing)) [self.control stopAll];
+    else if (([title isEqual:@"Allow once"] || _content.ways || self.authorizing) &&
+             ![self.control allowOnce] && !self.control.paused) [self.control stopAll];
     [_card orderOut:nil];
-    atomic_store(&_choice,_content.ways && cancel ? -1 : button.tag);
+    atomic_store(&_choice,_content.ways && cancel ? -1 : tag);
+}
+
+// The first answer counts. A card that is closed, answered or another one than the
+// phone was shown takes none: what would be sent may have changed since.
++ (BOOL)answer:(NSString *)card with:(NSString *)answer length:(NSInteger)length hours:(BOOL)hours {
+    __block BOOL taken=NO;
+    void (^press)(void)=^{
+        RVPanel *panel=asked;
+        if (!panel || !panel->_card || !panel->_cardId || ![panel->_cardId isEqual:card] || atomic_load(&panel->_choice)) return;
+        BOOL ways=panel->_content.ways!=nil;
+        NSInteger tag=0;
+        if ([answer isEqual:@"cancel"]) tag=ways ? 1 : 2;
+        else if (ways) tag=[@[@"once",@"time",@"always"] indexOfObject:answer]+1;
+        else if ([answer isEqual:@"yes"] || [answer isEqual:@"once"]) tag=1;
+        if (tag<1 || tag>3) return;
+        // The time chosen on the phone is the one given and the one offered next time.
+        if (ways && tag==2 && length>0) [RVAllow setLength:length hours:hours];
+        panel->_byPhone=YES;
+        [panel chose:tag title:[answer isEqual:@"cancel"] ? @"Cancel" : @"Allow once"];
+        taken=YES;
+    };
+    if (NSThread.isMainThread) press(); else dispatch_sync(dispatch_get_main_queue(),press);
+    return taken;
+}
+
+// What a shared card says, for the phone: the Mac's own words.
+- (NSArray *)choices:(NSArray<NSString *> *)buttons ways:(BOOL)ways kind:(NSString *)kind {
+    NSMutableArray *choices=[NSMutableArray array];
+    if (ways) {
+        [choices addObject:@{@"id":@"once",@"label":@"Allow once",@"covers":@"This job only"}];
+        [choices addObject:@{@"id":@"time",@"label":[@"Allow all for the next " stringByAppendingString:RVAllow.lengthWords],
+            @"covers":[@"Every job until " stringByAppendingString:RVAllow.lengthEnds],
+            @"length":@(RVAllow.length),@"unit":RVAllow.hours ? @"hours" : @"minutes",
+            @"minutes":@{@"min":@1,@"max":@99},@"hours":@{@"min":@1,@"max":@24}}];
+        [choices addObject:@{@"id":@"always",@"label":@"Always allow",@"covers":@"Every job, until you end it in Settings"}];
+        [choices addObject:@{@"id":@"cancel",@"label":@"Cancel"}];
+    } else {
+        [choices addObject:@{@"id":[kind isEqual:@"second"] ? @"yes" : @"once",@"label":buttons.firstObject ?: @""}];
+        [choices addObject:@{@"id":@"cancel",@"label":@"Cancel"}];
+    }
+    return choices;
+}
+
+- (NSDictionary *)told:(NSString *)title preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons ways:(BOOL)ways {
+    NSArray *choices=[self choices:buttons ways:ways kind:self.shared];
+    NSMutableDictionary *card=[@{@"open":@YES,@"id":NSUUID.UUID.UUIDString.lowercaseString,@"kind":self.shared,
+        @"title":title,@"rows":_content.rows ?: @[],@"foot":_content.foot ?: @"",@"choices":choices} mutableCopy];
+    if (image) card[@"preview"]=[image base64EncodedStringWithOptions:0];
+    return card;
 }
 
 - (void)clear {
@@ -210,10 +273,46 @@ static __weak RVPanel *shown;
 
 - (NSInteger)ask:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons
           while:(BOOL (^)(void))current {
-    dispatch_sync(dispatch_get_main_queue(), ^{ [self show:title text:text preview:image buttons:buttons]; });
+    __block NSDictionary *card = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        // Read before the card is drawn: drawing it clears its rows.
+        if (self.shared) card = [self told:title preview:image buttons:buttons ways:self.content.ways!=nil];
+        [self show:title text:text preview:image buttons:buttons];
+        if (card && self->_card) { self->_cardId = card[@"id"]; self->_byPhone = NO; asked = self; } else card = nil;
+        if (card) {
+            // The time was changed on this card: the phone's card says the old one. It is closed
+            // unanswered and told again as a new card, so a press on the old one gives nothing.
+            __weak RVPanel *weak = self;
+            NSString *kind = self.shared;
+            self.content.ways.retimed = ^{
+                RVPanel *panel = weak;
+                if (!panel || !panel->_cardId || atomic_load(&panel->_choice)) return;
+                NSMutableDictionary *again = [card mutableCopy];
+                again[@"id"] = NSUUID.UUID.UUIDString.lowercaseString;
+                again[@"choices"] = [panel choices:buttons ways:YES kind:kind];
+                again[@"again"] = @YES;
+                tellCard(@{@"open":@NO,@"id":panel->_cardId,@"choice":@0,@"by":@"mac"});
+                panel->_cardId = again[@"id"];
+                tellCard(again);
+            };
+        }
+    });
+    if (card) tellCard(card);
     atomic_store(&standing,true);
     NSInteger reply = [self wait:current];
     atomic_store(&standing,false);
+    if (card) {
+        __block BOOL phone = NO;
+        __block long pressed = 0;
+        __block NSString *told = card[@"id"];
+        // Closed here whatever ended it, so the phone's card closes too and takes no answer.
+        // What was pressed, never the reply: a job that stopped under the card pressed nothing.
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            phone = self->_byPhone; pressed = atomic_load(&self->_choice);
+            told = self->_cardId ?: told; self->_cardId = nil;
+        });
+        tellCard(@{@"open":@NO,@"id":told,@"choice":@(pressed),@"by":phone ? @"phone" : @"mac"});
+    }
     return reply;
 }
 

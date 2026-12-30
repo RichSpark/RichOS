@@ -15,6 +15,17 @@
 //   phone-client.mjs state   --state FILE [--timeout SECONDS]
 //   phone-client.mjs forget  --state FILE
 //   phone-client.mjs foreign --state FILE --origin https://other-host:8443
+//   phone-client.mjs post    --state FILE --body JSON
+//   phone-client.mjs fetch   --state FILE --query QUERY [--out FILE]
+//   phone-client.mjs watch   --state FILE [--query QUERY] [--timeout SECONDS] [--until EVENT[:KEY=VALUE]]
+//
+// `post`, `fetch` and `watch` are the paired phone's own signed requests for what the
+// preserved client does not draw yet (chats, companies and the job on the Mac:
+// docs/architecture/phone-chats-and-jobs.md). `post` sends one JSON body to /api/messages and
+// prints the status and the answer. `fetch` is GET /api/messages?QUERY (a file or its small
+// picture). `watch` opens the stream with QUERY and prints every frame as one JSON line, a
+// `hello` without its messages, until the timeout or until a frame named EVENT whose data
+// holds KEY=VALUE (a dotted key such as `job.state=stopped`) arrives: exit 1 when it never did.
 //
 // `pair` prints the six words the Mac must also show, then WAITS (up to --timeout) for the
 // walker to compare them with the Mac's screen and write `match` or `mismatch` into the
@@ -38,7 +49,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const HELP = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
-  .slice(1, 33).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
+  .slice(1, 44).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOBILE = join(HERE, '..', '..', '..', 'mobile');
 
@@ -192,6 +203,77 @@ async function main() {
     const accepted = results.some(r => r.accepted);
     console.log(JSON.stringify({ ok: !accepted, origin, results }));
     process.exit(accepted ? 1 : 0);
+  }
+
+  if (['post', 'fetch', 'watch'].includes(cmd)) {
+    const s = loadState(o.state, false);
+    const deviceId = s.disk?.api?.deviceId, origin = s.disk?.api?.apiBase;
+    if (!deviceId || !origin) die(2, 'this phone state has no paired Mac; pair and confirm it first');
+    const privateKey = createPrivateKey({ key: s.key, format: 'jwk' });
+    let challenge;
+    try { challenge = (await fetch(origin + '/api/challenge', { signal: AbortSignal.timeout(15000) })).headers.get('x-richos-challenge'); }
+    catch (e) { die(2, `cannot reach ${origin}: ${e.message}`); }
+    if (!challenge) die(2, `${origin} issued no challenge`);
+    const authorization = (method, path, bytes) => {
+      const input = `${challenge}\n${method}\n${path}\n${bytes && bytes.length ? createHash('sha256').update(bytes).digest('hex') : ''}`;
+      return `RichOS-Device ${deviceId}.${challenge}.${sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+    };
+    if (cmd === 'post') {
+      if (!o.body) die(2, 'post needs --body with the JSON to send');
+      try { JSON.parse(o.body); } catch (e) { die(2, `--body is not JSON: ${e.message}`); }
+      const bytes = Buffer.from(o.body);
+      const r = await fetch(origin + '/api/messages', { method: 'POST', body: bytes, signal: AbortSignal.timeout(timeout * 1000),
+        headers: { 'Content-Type': 'application/json', Authorization: authorization('POST', '/api/messages', bytes) } });
+      const text = await r.text();
+      let body = text; try { body = JSON.parse(text); } catch { /* not JSON: printed as it came */ }
+      console.log(JSON.stringify({ ok: r.status === 200, status: r.status, body }));
+      process.exit(r.status === 200 ? 0 : 1);
+    }
+    if (cmd === 'fetch') {
+      if (!o.query) die(2, 'fetch needs --query, such as kind=file&file_id=ID&thread_id=CHAT&preview=1');
+      const path = '/api/messages?' + o.query;
+      const r = await fetch(origin + path, { signal: AbortSignal.timeout(timeout * 1000), headers: { Authorization: authorization('GET', path, null) } });
+      const bytes = Buffer.from(await r.arrayBuffer());
+      if (o.out && r.status === 200) writeFileSync(o.out, bytes);
+      console.log(JSON.stringify({ ok: r.status === 200, status: r.status, type: r.headers.get('content-type'), bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'), out: r.status === 200 ? o.out || null : null }));
+      process.exit(r.status === 200 ? 0 : 1);
+    }
+    const [wanted, condition] = (o.until || '').split(':');
+    const met = (event, data) => {
+      if (!wanted || event !== wanted) return false;
+      if (!condition) return true;
+      const [key, value] = condition.split('=');
+      const found = key.split('.').reduce((at, part) => (at == null ? at : at[part]), data);
+      return String(found) === value;
+    };
+    const path = '/api/events' + (o.query ? '?' + o.query : '');
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), timeout * 1000);
+    let seen = false, frames = 0;
+    try {
+      const r = await fetch(`${origin}${path}${o.query ? '&' : '?'}auth=${encodeURIComponent(authorization('GET', path, null))}`, { signal: abort.signal });
+      if (r.status !== 200) { clearTimeout(timer); console.log(JSON.stringify({ ok: false, status: r.status })); process.exit(1); }
+      let pending = '';
+      for await (const chunk of r.body) {
+        pending += Buffer.from(chunk).toString('utf8');
+        let end;
+        while ((end = pending.indexOf('\n\n')) >= 0) {
+          const block = pending.slice(0, end); pending = pending.slice(end + 2);
+          const event = block.split('\n').find(l => l.startsWith('event: '))?.slice(7);
+          const line = block.split('\n').find(l => l.startsWith('data: '))?.slice(6);
+          if (!event || !line) continue;
+          const data = JSON.parse(line);
+          frames++;
+          const shown = event === 'hello' ? { ...data, challenge: undefined, messages: (data.messages || []).length } : data;
+          console.log(JSON.stringify({ event, data: shown }));
+          if (met(event, data)) { seen = true; abort.abort(); }
+        }
+      }
+    } catch (e) { if (!abort.signal.aborted) { clearTimeout(timer); die(2, `the stream ended: ${e.message}`); } }
+    clearTimeout(timer);
+    console.log(JSON.stringify({ ok: wanted ? seen : frames > 0, frames, until: o.until || null }));
+    process.exit((wanted ? seen : frames > 0) ? 0 : 1);
   }
 
   const s = loadState(o.state, false);

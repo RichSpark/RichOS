@@ -699,7 +699,31 @@ def _ms(value):
     return int(value)
 
 
-def gate_admission(state, now, account=None):
+def credit_account(account, data=None):
+    """A running lease names its route. New work follows the app's selection, never just an enabled key."""
+    if not account and isinstance(data, dict):
+        status = data.get("apiCredits")
+        if isinstance(status, dict) and isinstance(status.get("connections"), dict):
+            selected = status.get("selected")
+            connection = status["connections"].get(selected) if isinstance(selected, str) else None
+            if isinstance(connection, dict) and connection.get("enabled") is True:
+                account = connection.get("route")
+    if isinstance(account, str) and account.startswith("api-"):
+        return {"id": account, "label": "Claude API credits"}
+    return None
+
+
+def review_command(argv, account):
+    """The signed desktop app supplies a one-shot descriptor directly to Claude."""
+    if not credit_account(account):
+        return argv
+    app = os.environ.get("RICHOS_RESOURCE_READER", "")
+    if not os.path.isabs(app):
+        raise ValueError("Claude API review launcher unavailable")
+    return [app, "--claude-credit-review", *argv]
+
+
+def gate_admission(state, now, account=None, *, new_review=False):
     """THE APP'S OWN HOLD, AS ITS GATE DECIDES IT (richos-hq follow-ups.md, "app-launched reviews
     never apply the usage hold"). Never raises. {"held", "until" (epoch s or None), "account",
     "line"}.
@@ -747,6 +771,10 @@ def gate_admission(state, now, account=None):
         return admitted("its usage reading at %s cannot be read (%s; the gate's Unknown)" % (path, e.__class__.__name__))
     if not isinstance(data, dict):
         return admitted("%s is not the app's usage reading (the gate's Unknown)" % path)
+    credit = credit_account(None if new_review else account, data)
+    if credit:
+        out["account"] = credit
+        return admitted("Claude API credits have no plan windows")
     row = next((x for x in data.get("accounts") or [] if isinstance(x, dict) and account is not None
                 and x.get("id") == str(account)), None)
     src = row if row is not None else data
@@ -923,6 +951,14 @@ def read_app(state, now):
     path = os.path.join(state, "claude-quota.json")
     r = {"path": path, "state": "", "why": "", "used": None, "resets_at": None,
          "age": None, "ended": False, "source": "the app"}
+    want = (os.environ.get("RICHOS_CLAUDE_ACCOUNT") or "").strip()
+
+    def on_credits(credit):
+        r.update(account=credit, windows=[], age=0, source="the app (Claude API credits)")
+        return no_five_hour(r, now)
+
+    if credit := credit_account(want):
+        return on_credits(credit)
     try:
         with open(path, "rb") as fh:
             data = json.loads(fh.read(262145).decode("utf-8"))
@@ -944,12 +980,8 @@ def read_app(state, now):
     # session runs on the account in use (Work at 10%); read from the top level, a watcher of the
     # Work session told the lead to freeze work on Work. Its own row of `accounts`, as the gate
     # judges its calls (gate::decide); the top level only when there is no row for it.
-    want = (os.environ.get("RICHOS_CLAUDE_ACCOUNT") or "").strip()
-    if want.startswith("api-"):
-        # Key-backed sessions share history with a plan, never its windows.
-        r.update(account={"id": want, "label": "Claude API credits"}, windows=[],
-                 age=0, source="the app (Claude API credits)")
-        return no_five_hour(r, now)
+    if credit := credit_account(want, data):
+        return on_credits(credit)
     row = next((x for x in data.get("accounts") or [] if isinstance(x, dict) and want
                 and str(x.get("id")) == want), None) if want else None
     src = row if row is not None else data

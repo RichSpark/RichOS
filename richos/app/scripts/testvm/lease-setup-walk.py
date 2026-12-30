@@ -32,10 +32,9 @@ WHAT IT DOES, in the guest, never on the host's screen (CEO ruling §65):
   model       per-job model (build plan item 7). The fixture's teammate walkhaiku, whose definition
               names haiku, asked for on sonnet for one job: PASS needs its receipt named
               walkhaiku-sonnet-*, and the worker's own start record (subagents/agent-<id>.meta.json)
-              saying sonnet. Then on fable, with no reason given: PASS needs the receipt that asked
-              for fable to carry the app's refusal ("more expensive model") and no worker to have
-              started for it. No orchestration.config of the user's yet, so the ceiling is the
-              engine's (opus).
+              saying sonnet. Check the generated Fable ceiling, then set the fixture user's own
+              limit to Opus and ask for Fable without an exception. The receipt must carry the
+              app's refusal ("more expensive model") and no worker may start for it.
   config      ~/myrichos/orchestration.config written to allow only sonnet and haiku (as an
               `export` line); the generated config carries it once and plain; a job for the
               fixture's own teammate, whose definition names opus, is refused by the app with the
@@ -291,6 +290,10 @@ class LeaseSetupWalk(command_walk.CommandWalk):
             if model:
                 break
         first_reply = self.ours(sent)
+        generated = guest(self.vm, 'cat ' + shlex.quote(self.data + '/coordination/orchestration.config'))
+        if 'MODEL_CEILING="fable"' not in generated.splitlines():
+            raise StepFailed('the generated config does not allow Fable by default')
+        guest(self.vm, 'printf ' + shlex.quote('MODEL_CEILING="opus"\n') + ' > ' + shlex.quote(self.central() + '/orchestration.config'))
         sent_above = self.send(ABOVE_CEILING_JOB)
         asked = lambda rows: [r for r in rows['receipts'] if (r.get('request') or {}).get('model') == 'fable']
         rows = self.wait_for_job(sent_above, lambda rows: any(r.get('problem') for r in asked(rows)))
@@ -312,8 +315,8 @@ class LeaseSetupWalk(command_walk.CommandWalk):
         return {'started': started, 'refused': {k: refused[0].get(k) for k in ('name', 'status', 'problem')}}
 
     def config(self):
-        # Written now, not seeded: until here every lease runs on the defaults, and the change
-        # renews Stu at his next message (user_settings::digest), so the next lease reads it.
+        # Replace the fixture ceiling with the user's list. The change renews Stu at his
+        # next message (user_settings::digest), so the next lease reads it.
         guest(self.vm, 'printf ' + shlex.quote(USER_CONFIG) + ' > ' + shlex.quote(self.central() + '/orchestration.config'))
         sent = self.send(CONFIG_JOB)
         end = time.monotonic() + self.a.within

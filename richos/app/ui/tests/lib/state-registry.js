@@ -5164,11 +5164,11 @@ module.exports = [
     "c": "NOT-RENDERED",
     "why": "An internal `PhoneError` string. It is the Display form, which goes to the Mac's own log (`eprintln!`) and never to the webview: every refusal on the network is a flat 404 with an empty body, and the two commands that can surface a failure at all — `phone_begin_pairing` and `phone_forget` — map it through `PhoneError::ceo_sentence` first. This scrape sees it because it sits beside `Err(` in the command layer's crate, which is the one shape RUST_CEO_CONTEXT cannot tell apart from CEO copy. (richos/app/src-tauri/src/phone/listen.rs:149)"
   },
-  {
-    "s": "this Mac has no conversation to add to yet",
-    "c": "NOT-RENDERED",
-    "why": "An internal `PhoneError` string. It is the Display form, which goes to the Mac's own log (`eprintln!`) and never to the webview: every refusal on the network is a flat 404 with an empty body, and the two commands that can surface a failure at all — `phone_begin_pairing` and `phone_forget` — map it through `PhoneError::ceo_sentence` first. This scrape sees it because it sits beside `Err(` in the command layer's crate, which is the one shape RUST_CEO_CONTEXT cannot tell apart from CEO copy. (richos/app/src-tauri/src/phone/bridge.rs:96)"
-  },
+  {"s": "Choose a chat first. Your message is still on your phone.", "c": "NOT-RENDERED", "why": "`Origin::Phone`: answered to the paired phone on its own request and drawn by the phone, never in this window (docs/architecture/phone-chats-and-jobs.md)."},
+  {"s": "This company is not on your Mac. Your message is still on your phone.", "c": "NOT-RENDERED", "why": "`Origin::Phone`: answered to the paired phone on its own request and drawn by the phone, never in this window (docs/architecture/phone-chats-and-jobs.md)."},
+  {"s": "This was already answered.", "c": "NOT-RENDERED", "why": "`Origin::Phone`: answered to the paired phone on its own request and drawn by the phone, never in this window (docs/architecture/phone-chats-and-jobs.md)."},
+  {"s": "No job from this chat is running on the Mac.", "c": "NOT-RENDERED", "why": "`Origin::Phone`: answered to the paired phone on its own request and drawn by the phone, never in this window (docs/architecture/phone-chats-and-jobs.md)."},
+  {"s": "New chats are unavailable.", "c": "NOT-RENDERED", "why": "The `Bridge` trait's default for a shell with no sidebar, which the routes never reach: `new_chat` is refused before it where `chats` is not offered."},
   {
     "s": "this Mac has no conversation yet",
     "c": "NOT-RENDERED",

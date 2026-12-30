@@ -70,7 +70,7 @@
 # ===========================================================================
 # THE CEILING IS DATA, READ FROM ONE LINE
 # ===========================================================================
-#     orchestration.config:  MODEL_CEILING="opus"
+#     orchestration.config:  MODEL_CEILING="fable"
 #
 # Parsed ONLY through scripts/lib/model-tiers.sh, the same contract MODEL_TIERS
 # has. This guard REFUSES A TIER, never an alias by name: it computes the rank
@@ -338,7 +338,7 @@ fi
 # --- The ceiling, as data --------------------------------------------------
 CEILING="${MODEL_CEILING:-}"
 if [ -z "$(printf '%s' "$CEILING" | tr -d '[:space:]')" ]; then
-    announce_off "MODEL COST CEILING IS NOT DECLARED in ${CONFIG}: no MODEL_CEILING key, so NOTHING is checking whether a spawn is on a more expensive tier than this repository intends to spend. Declare it beside MODEL_TIERS, e.g. MODEL_CEILING=\"opus\" — the normal ceiling for critical work, with the tier above it reserved for super-critical work and extreme one-off cases."
+    announce_off "MODEL COST CEILING IS NOT DECLARED in ${CONFIG}: no MODEL_CEILING key, so NOTHING is checking whether a spawn is on a more expensive tier than this repository intends to spend. Declare it beside MODEL_TIERS. The engine ships with MODEL_CEILING=\"fable\". Choose a lower ranked model to limit spending."
     exit 0
 fi
 

@@ -700,3 +700,4 @@
 [richos] quota limit check: account={} received={} unread={}
 [richos] Incomplete chart recovery. Some assignments could not be checked.
 [richos] voice: the input could not be changed: {}
+[richos] the phone could not be told of an okay that opened: {}

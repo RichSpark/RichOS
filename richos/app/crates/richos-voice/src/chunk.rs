@@ -240,23 +240,30 @@ pub fn speakable(raw: &str) -> String {
     // Markdown links: [the Q3 memo](https://…) -> "the Q3 memo".
     s = replace_md_links(&s);
     // Bare URLs read aloud are unbearable.
-    s = replace_bare_urls(&s);
+    // Keep line starts until the list and table markers have been read.
+    s = s.lines().map(replace_bare_urls).collect::<Vec<_>>().join("\n");
+    if s.contains('|') {
+        s = table_pauses(&s);
+    }
 
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     let mut at_line_start = true;
+    let mut pause_after_line = false;
     while i < chars.len() {
         let c = chars[i];
         if at_line_start {
-            // Heading hashes, blockquote arrows, bullet markers, table pipes.
+            // Heading hashes, blockquote arrows, bullet markers.
             if c == '#' || c == '>' {
+                pause_after_line |= c == '#';
                 i += 1;
                 continue;
             }
             if (c == '-' || c == '*' || c == '+')
                 && chars.get(i + 1).map(|n| n.is_whitespace()).unwrap_or(false)
             {
+                pause_after_line = true;
                 i += 2;
                 continue;
             }
@@ -269,6 +276,7 @@ pub fn speakable(raw: &str) -> String {
                 if matches!(chars.get(j), Some('.') | Some(')'))
                     && chars.get(j + 1).map(|n| n.is_whitespace()).unwrap_or(false)
                 {
+                    pause_after_line = true;
                     i = j + 2;
                     continue;
                 }
@@ -286,6 +294,15 @@ pub fn speakable(raw: &str) -> String {
                 continue;
             }
             '\n' | '\r' => {
+                // Phone playback speaks the whole reply. Preserve the pauses that
+                // streaming gets from sending headings and list items separately.
+                if pause_after_line && !at_line_start {
+                    out.truncate(out.trim_end().len());
+                    if !out.ends_with(['.', '!', '?', ':', ';', ',']) {
+                        out.push('.');
+                    }
+                }
+                pause_after_line = false;
                 out.push(' ');
                 at_line_start = true;
                 i += 1;
@@ -299,6 +316,38 @@ pub fn speakable(raw: &str) -> String {
     // Collapse runs of whitespace; a synthesizer pauses on every one of them.
     let collapsed: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
     on_the_hour(collapsed.trim())
+}
+
+// A streamed chunk can contain a single bordered row. Without outer pipes,
+// require a Markdown divider so an ordinary vertical bar stays intact.
+fn table_pauses(text: &str) -> String {
+    fn divider(line: &str) -> bool {
+        line.contains('|') && line.trim().trim_matches('|').split('|').all(|cell| {
+            let rule = cell.trim().trim_matches(':');
+            !rule.is_empty() && rule.bytes().all(|b| b == b'-')
+        })
+    }
+    let mut lines = text.lines().peekable();
+    let mut in_table = false;
+    let mut out = String::with_capacity(text.len());
+    while let Some(line) = lines.next() {
+        let row = line.trim();
+        if divider(row) {
+            in_table = true;
+            continue;
+        }
+        in_table = row.contains('|') && (in_table || lines.peek().is_some_and(|next| divider(next)));
+        if in_table || (row.starts_with('|') && row.ends_with('|') && row.len() > 1) {
+            let cells = row.split('|').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+            if cells.is_empty() { continue; }
+            out.push_str(&cells.join(", "));
+            if !out.ends_with(['.', '!', '?']) { out.push('.'); }
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// **A time on the hour is said the way a person says it: "9:00 AM" is "9 AM", "at 10:00" is
@@ -511,9 +560,20 @@ mod tests {
     fn markdown_machinery_is_never_spoken() {
         assert_eq!(speakable("**Q3** is _soft_ and `flagged`"), "Q3 is soft and flagged");
         assert_eq!(speakable("## The number"), "The number");
+        assert_eq!(speakable("## Today\n- One\n- Two"), "Today. One. Two");
+        assert_eq!(speakable("## Steps\n1. **Start**\n2. Ready?\n- Finish\n\nNext paragraph."), "Steps. Start. Ready? Finish. Next paragraph.");
         assert_eq!(speakable("- Renegotiate Acme"), "Renegotiate Acme");
         assert_eq!(speakable("> he said no"), "he said no");
         assert_eq!(speakable("1. First thing"), "First thing");
+    }
+
+    #[test]
+    fn table_cells_are_separated_by_pauses() {
+        assert_eq!(speakable("| Day | Opens |\n| :--- | ---: |\n| Monday | **9:00** |"),
+            "Day, Opens. Monday, 9.");
+        assert_eq!(speakable("Day | Opens\n--- | ---\nMonday | 9:00"), "Day, Opens. Monday, 9.");
+        assert_eq!(speakable("| --- | --- |"), "");
+        assert_eq!(speakable("Use A | B here"), "Use A | B here");
     }
 
     /// INVARIANT (clean output, for the ear): a code block is never read aloud.

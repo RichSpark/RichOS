@@ -208,6 +208,120 @@ impl Store {
     }
 }
 
+/// Only a still-selected credit route may read or use its key. A busy Stu
+/// keeps his lease until his workers finish, but Pierce can already inspect
+/// the next dispatch on the plan that came back.
+#[cfg(unix)]
+fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Result<bool> {
+    let view: View = super::gate::read_json(&state.join("claude-quota.json"))?;
+    let dir = state.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let saved: BTreeMap<String, Connection> = super::gate::read_json(&dir.join(FILE))?;
+    let now = crate::util::now_millis();
+    let credits = view.api_credits;
+    let changed = || io::Error::other("Claude billing changed");
+    // The lease must still name the same connection. Only charging it
+    // requires that it also be available in both the published and saved state.
+    let (owner, connection) = credits.connections.iter()
+        .find(|(_, c)| is_api(route) && c.route == route).ok_or_else(changed)?;
+    let stored = saved.get(owner).filter(|c| c.route == route).ok_or_else(changed)?;
+    match &credits.selected {
+        Some(id) if id == owner && connection.available(now) && stored.available(now) => Ok(true),
+        None if !credits.plans_out && command.get_args().next() == Some("--print".as_ref()) => {
+            let plan = crate::claude_accounts::Accounts::open(dir)?.in_use();
+            command.env(super::gate::ACCOUNT_ENV, &plan.id);
+            let original = || std::env::var_os("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR").map(Into::into);
+            if let Some(folder) = plan.folder.or_else(original) {
+                command.env("CLAUDE_CONFIG_DIR", folder);
+            } else {
+                command.env_remove("CLAUDE_CONFIG_DIR");
+            }
+            Ok(false)
+        }
+        _ => Err(changed()),
+    }
+}
+
+#[cfg(unix)]
+fn review_args(args: &[String], app: &Path, state: &Path) -> bool {
+    use serde_json::{json, Value};
+    // Accept only the engine's two review forms. In particular the caller
+    // cannot inject settings, a remote endpoint, a log path or an MCP server.
+    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let json_arg = |s: &str| serde_json::from_str::<Value>(s).ok();
+    match args.as_slice() {
+        ["--print", "--safe-mode", "--restricted", "--model", "opus",
+         "--system-prompt", prompt, "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
+         "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", mcp,
+         "--no-session-persistence", "--output-format", "json", "--json-schema", schema, roots @ ..] => {
+            !prompt.starts_with('-') && schema.starts_with('{')
+                && json_arg(mcp) == Some(json!({"mcpServers": {}}))
+                && (roots.is_empty() || matches!(roots, ["--add-dir", dirs @ ..]
+                    if dirs.iter().all(|path| Path::new(path).is_absolute())))
+        }
+        ["-p", "--mcp-config", mcp, "--model", "opus", "--effort", "high",
+         "--setting-sources", "", "--strict-mcp-config", "--settings", settings,
+         "--permission-mode", "bypassPermissions", "--disallowedTools", "Edit,Write,NotebookEdit",
+         "--permission-prompts", "none", "--json-schema", schema, "--output-format", "json",
+         "--no-session-persistence"] => {
+            schema.starts_with('{')
+                && json_arg(settings) == Some(json!({"sandbox": {"enabled": true,
+                    "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false}}))
+                && json_arg(mcp) == Some(json!({"mcpServers": {"richos_status":
+                    {"command": app, "args": ["--resources-mcp", state]}}}))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn review_environment(command: &mut Command, get: impl Fn(&str) -> Option<std::ffi::OsString>) {
+    command.env_clear();
+    for name in [
+        "HOME", "PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL",
+        "CLAUDE_CONFIG_DIR", "RICHOS_PROCESS_SCOPE",
+        "CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "MAKEFLAGS",
+    ] {
+        if let Some(value) = get(name) {
+            command.env(name, value);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub fn run_credit_review() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let invalid = || io::Error::other("Claude API review unavailable");
+    let state = std::path::PathBuf::from(std::env::var_os("RICHOS_APP_STATE").ok_or_else(invalid)?);
+    let dir = state.parent().ok_or_else(invalid)?;
+    let route = std::env::var(super::gate::ACCOUNT_ENV).map_err(|_| invalid())?;
+    let mut argv = std::env::args().skip(2);
+    let cli = argv.next().ok_or_else(invalid)?;
+    let args: Vec<_> = argv.collect();
+    if !state.is_absolute()
+        || !Path::new(&cli).is_absolute()
+        || !review_args(&args, &std::env::current_exe()?, &state)
+    {
+        return Err(invalid());
+    }
+    let verified = crate::setup::verify_claude_signature(Path::new(&cli));
+    if !verified.trusted {
+        return Err(invalid());
+    }
+    let mut command = Command::new(verified.checked);
+    command.args(args);
+    review_environment(&mut command, |name| std::env::var_os(name));
+    command.env(super::gate::ACCOUNT_ENV, &route);
+    if review_needs_key(&state, &route, &mut command)? {
+        let key = vault::get(dir, &route);
+        // A Keychain prompt can outlast the switch back to a plan.
+        if review_needs_key(&state, &route, &mut command)? {
+            let key = key.ok().filter(|k| valid(k)).ok_or_else(invalid)?;
+            configure_api(&mut command, &key)?;
+        }
+    }
+    Err(command.exec())
+}
+
 pub fn is_api(id: &str) -> bool {
     id.starts_with("api-")
 }
@@ -453,31 +567,65 @@ impl Service {
         if self.billing_account().id != id {
             return Err(io::Error::other("Claude billing changed. Try again."));
         }
-        for name in std::env::vars_os()
-            .map(|(k, _)| k)
-            .chain(command.get_envs().map(|(k, _)| k.to_owned()))
-            .collect::<Vec<_>>()
-        {
-            let n = name.to_string_lossy();
-            if n.starts_with("ANTHROPIC_")
-                || n.starts_with("CLAUDE_CODE_USE_")
-                || n.starts_with("CLAUDE_CODE_OAUTH_")
-                || matches!(
-                    n.as_ref(),
-                    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" | "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
-                )
-            {
-                command.env_remove(name);
-            }
-        }
-        command
-            .env("ANTHROPIC_API_KEY", &key)
-            .env("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1")
-            .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+        configure_api(command, &key)?;
         eprintln!("[richos] Claude API fallback selected for provider launch");
         Ok(Some(key))
     }
 }
+
+// A local provider consumes the key once. Remote sessions can persist a
+// descriptor credential for subprocesses. Environment scrubbing, meanwhile,
+// forces the CLI out of bypassPermissions even with an explicit launch mode.
+#[cfg(unix)]
+fn configure_api(command: &mut Command, key: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::{io::AsRawFd, process::CommandExt};
+
+    for name in std::env::vars_os()
+        .map(|(k, _)| k)
+        .chain(command.get_envs().map(|(k, _)| k.to_owned()))
+        .collect::<Vec<_>>()
+    {
+        let n = name.to_string_lossy();
+        if n.starts_with("ANTHROPIC_")
+            || n.starts_with("CLAUDE_CODE_USE_")
+            || n.starts_with("CLAUDE_CODE_OAUTH_")
+            || n == "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
+        {
+            command.env_remove(name);
+        }
+    }
+    // The validated key fits in an empty pipe (at most 512 bytes).
+    let (reader, mut writer) = io::pipe()?;
+    writer.write_all(key.as_bytes())?;
+    drop(writer);
+    command
+        .env_remove("CLAUDE_CODE_REMOTE")
+        .env(
+            "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+            reader.as_raw_fd().to_string(),
+        )
+        .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+    // SAFETY: the closure owns the reader until spawn. Only the forked
+    // supervisor clears close-on-exec, using async-signal-safe fcntl.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn configure_api(_: &mut Command, _: &str) -> io::Result<()> {
+    Err(io::Error::other(
+        "Claude API key delivery requires a pipe descriptor.",
+    ))
+}
+
 pub fn valid(key: &str) -> bool {
     key.starts_with("sk-ant-")
         && (24..=512).contains(&key.len())
@@ -611,6 +759,128 @@ mod tests {
     use crate::util::now_millis;
     use serde_json::json;
 
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_keeps_cleanup_scope_without_credentials() {
+        let mut command = Command::new("claude");
+        command.env("ANTHROPIC_API_KEY", "stale");
+        review_environment(&mut command, |name| match name {
+            "RICHOS_PROCESS_SCOPE" => Some("review-scope".into()),
+            "ANTHROPIC_API_KEY" => Some("inherited".into()),
+            _ => None,
+        });
+        let mut env = command.get_envs();
+        assert_eq!(env.next(), Some(("RICHOS_PROCESS_SCOPE".as_ref(), Some("review-scope".as_ref()))));
+        assert_eq!(env.next(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_accepts_the_engine_commands_only() {
+        let app = std::env::current_exe().unwrap();
+        let state = app.parent().unwrap();
+        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../engine/scripts/lib");
+        let out = Command::new("python3")
+            .args(["-I", "-B", "-c", r#"import json, sys
+sys.path.insert(0, sys.argv[1])
+import pierce, second_review
+print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
+                  second_review.claude_argv("claude")[1:]]))"#])
+            .arg(lib)
+            .env("RICHOS_RESOURCE_READER", &app)
+            .env("RICHOS_APP_STATE", state)
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let commands: Vec<Vec<String>> = serde_json::from_slice(&out.stdout).unwrap();
+        for mut args in commands {
+            assert!(review_args(&args, &app, state));
+            args.extend(["--settings".into(), "other.json".into()]);
+            assert!(!review_args(&args, &app, state));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_restores_account_one_login_after_added_account_credits() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let work = s.accounts.add("Work").unwrap();
+        let route = fixture(&s, &work.id);
+        atomic_write(&root.path().join(FILE), &*s.credits.connections.lock().unwrap()).unwrap();
+        s.publish().unwrap();
+        let mut review = Command::new("claude");
+        review.arg("--print").env("CLAUDE_CONFIG_DIR", work.folder.unwrap());
+        assert!(!review_needs_key(&root.path().join("engine-state"), &route, &mut review).unwrap());
+        let dir = review.get_envs().find(|(k, _)| *k == "CLAUDE_CONFIG_DIR").and_then(|(_, v)| v);
+        let original = std::env::var_os("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR");
+        assert_eq!(dir, original.as_deref(), "even an explicit ~/.claude selects a different login");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_of_a_running_dispatch_follows_the_returning_plan() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let state = root.path().join("engine-state");
+        let route = fixture(&s, "1");
+        let file = root.path().join(FILE);
+        atomic_write(&file, &*s.credits.connections.lock().unwrap()).unwrap();
+        let now = now_millis();
+        let five = |used| vec![Window {
+            id: "five_hour".into(), label: "Five".into(), used_percent: used,
+            resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+        }];
+        let mut review = Command::new("claude");
+        review.arg("--print").env(gate::ACCOUNT_ENV, &route);
+        assert_eq!(s.before_turn("1", Some((five(100.), now))), route);
+        assert!(review_needs_key(&state, &route, &mut review).unwrap());
+
+        assert_eq!(s.before_turn("1", Some((five(1.), now + 1))), "1");
+        assert!(gate::decide(&state, Some(&route), now + 2).0.allows_work());
+        assert!(!review_needs_key(&state, &route, &mut review).unwrap());
+        let account = std::ffi::OsStr::new(gate::ACCOUNT_ENV);
+        assert!(review.get_envs().any(|(k, v)| k == account && v == Some("1".as_ref())));
+
+        let work = s.accounts.add("Work").unwrap();
+        s.sign_in_known(&work.id, &crate::provider_auth::AuthState::Connected);
+        s.accounts.use_first(&work.id).unwrap();
+        assert_eq!(s.before_turn(&work.id, Some((five(1.), now + 3))), work.id);
+        assert!(!review_needs_key(&state, &route, &mut review).unwrap());
+        let env = review.get_envs().collect::<BTreeMap<_, _>>();
+        assert_eq!(env[account], Some(work.id.as_ref()));
+        assert_eq!(env[std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")], work.folder.as_deref().map(Path::as_os_str));
+        assert!(review_needs_key(&state, &route, Command::new("claude").arg("-p")).is_err());
+        atomic_write(&file, &json!({})).unwrap();
+        assert!(review_needs_key(&state, &route, &mut review).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_credits_review_uses_a_returned_plan_after_credits_stop() {
+        for disabled in [false, true] {
+            let root = Scratch::new();
+            let s = Service::open(root.path()).unwrap();
+            let state = root.path().join("engine-state");
+            let route = fixture(&s, "1");
+            let now = now_millis();
+            let five = |used| vec![Window {
+                id: "five_hour".into(), label: "Five".into(), used_percent: used,
+                resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+            }];
+            assert_eq!(s.before_turn("1", Some((five(100.), now))), route);
+            if disabled {
+                s.set_api_credits("1", Some(false), None).unwrap();
+            } else {
+                s.credit_failed(&route, Failure::Balance);
+            }
+            let mut review = Command::new("claude");
+            review.arg("--print");
+            assert!(review_needs_key(&state, &route, &mut review).is_err());
+            assert_eq!(s.before_turn("1", Some((five(1.), now + 1))), "1");
+            assert!(!review_needs_key(&state, &route, &mut review).unwrap());
+        }
+    }
+
     #[test]
     fn api_credits_plan_first_gate_reset_and_probe_isolation() {
         let root = Scratch::new();
@@ -635,6 +905,19 @@ mod tests {
         assert_eq!(s.before_turn("1", Some((week(100.), now))), home.id);
         assert_eq!(s.before_turn(&home.id, Some((week(100.), now + 1))), key);
         assert!(gate::decide(&state, Some(&key), now + 2).0.allows_work());
+        assert_eq!(gate::admission(&state, now + 2), super::super::Admission::Ready);
+        #[cfg(unix)]
+        {
+            let file = root.path().join(FILE);
+            atomic_write(&file, &*s.credits.connections.lock().unwrap()).unwrap();
+            let mut review = Command::new("claude");
+            review.arg("--print");
+            assert!(review_needs_key(&state, &key, &mut review).unwrap());
+            assert!(review_needs_key(&state, "api-other", &mut review).is_err());
+            atomic_write(&file, &json!({})).unwrap();
+            assert!(review_needs_key(&state, &key, &mut review).is_err());
+            assert_eq!(gate::decide(root.path(), Some(&key), now).0, super::super::Admission::Ready);
+        }
         assert!(!gate::decide(&state, Some("1"), now + 2).0.allows_work());
         assert_eq!(s.before_turn(&key, Some((week(0.), now + 2))), key);
         assert_eq!(s.lease_account().id, home.id);
@@ -743,6 +1026,40 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn check_provider(mut command: Command, key: &str) {
+        assert!(!format!("{command:?}").contains(key));
+        let output = command
+            .args([
+                "-c",
+                r#"
+            test -z "$ANTHROPIC_API_KEY$ANTHROPIC_BASE_URL$ANTHROPIC_AUTH_TOKEN" &&
+            test -z "$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB$CLAUDE_CODE_REMOTE" &&
+            test "$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" = 1 &&
+            cat "/dev/fd/$CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"
+        "#,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout == key.as_bytes());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_deliver_the_key_without_changing_permission_mode() {
+        let key = format!("sk-ant-{}", "x".repeat(505));
+        assert!(valid(&key));
+        let mut command = Command::new("/bin/sh");
+        command
+            .env_clear()
+            .env("ANTHROPIC_API_KEY", "other")
+            .env("CLAUDE_CODE_REMOTE", "1")
+            .env("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "999");
+        configure_api(&mut command, &key).unwrap();
+        check_provider(command, &key);
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     #[ignore = "Disposable signed VM only: writes a synthetic key to the guest Keychain"]
@@ -768,13 +1085,13 @@ mod tests {
         }
         let mut child = Command::new("/bin/sh");
         child
+            .env_clear()
             .env("ANTHROPIC_BASE_URL", "https://invalid.invalid")
             .env("ANTHROPIC_AUTH_TOKEN", "conflict");
         let read = s.configure_billing(&route, &mut child).unwrap();
         assert!(read.as_ref() == Some(&key));
         assert_eq!(redact(key.clone(), read.as_deref()), "[redacted]");
-        assert!(!format!("{:?}", child.get_args()).contains(&key));
-        assert!(child.args(["-c",r#"test -n "$ANTHROPIC_API_KEY" && test -z "$ANTHROPIC_BASE_URL$ANTHROPIC_AUTH_TOKEN" && test "$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB" = 1"#]).status().unwrap().success());
+        check_provider(child, &key);
         s.set_api_credits("1", Some(false), None).unwrap();
         assert_eq!(s.billing_account().id, "1");
         s.set_api_credits("1", Some(true), None).unwrap();

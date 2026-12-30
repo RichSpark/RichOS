@@ -1,0 +1,5331 @@
+{
+  "schema": 1,
+  "file": "chats-and-jobs.json",
+  "source": "The Mac additions for design rounds 172 (version B) and 174: phone/chats.rs, phone/jobs.rs, phone/previews.rs and the routes in phone/routes.rs.",
+  "contract": "docs/architecture/phone-chats-and-jobs.md",
+  "capabilities": {
+    "chats": "hello carries companies and chats; the chats frame; kind new_chat; company_id on a voice note and on an attachments commit; recent= on the stream. Offer New chat and the company strip only to a Mac that names it.",
+    "jobs": "hello carries job; the job frame; kind okay and kind job_stop. Show the line and the okay card only to a Mac that names it.",
+    "file-previews": "a file row whose file has preview true has a small picture at its own request with preview=1."
+  },
+  "older_mac": "A Mac that names none of these sends none of it. The list shows the threads it has, New chat is not offered and the sentence is \"This Mac needs a newer RichOS app.\"",
+  "no_chat": {
+    "rule": "A message goes to the chat the person chose and nowhere else. A text message that names no chat is refused 422, final for that message, and is never sent to the chat open on the Mac.",
+    "answer": {
+      "status": 422,
+      "body": {
+        "accepted": false,
+        "retry": false,
+        "reason": "Choose a chat first. Your message is still on your phone."
+      }
+    }
+  },
+  "chat_entry": {
+    "fields": "id, title, titled, company_id, company, last_at, state, questions, pinned, archived, later_until, last_words",
+    "states": [
+      "needs_you",
+      "stopped",
+      "paused",
+      "working",
+      "back",
+      "new",
+      null
+    ],
+    "words": {
+      "needs_you": "Needs you",
+      "stopped": "Stopped",
+      "paused": "Paused",
+      "working": "Working",
+      "back": "Back",
+      "new": "New"
+    },
+    "list_rule": "Newest last_at first. needs_you on top, then pinned, as in the sidebar. Leave out archived and later_until chats; search finds them. company_id null is \"No company\" and gets no new chats."
+  },
+  "state_cases": [
+    {
+      "name": "a quiet chat says nothing",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": null,
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": null,
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "something new since it was last read, here or on the Mac",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": true,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "new",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "new",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "put off for later and back now",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": true,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "back",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "back",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "Rich or his team is working",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": true,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "working",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "working",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "paused until usage is back",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": true,
+        "working": true,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "paused",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "paused",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "stopped, also while something still runs",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": true,
+        "paused": false,
+        "working": true,
+        "back": false,
+        "unread": true,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "stopped",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "stopped",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "one open question",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 1,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": true,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "needs_you",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "needs_you",
+          "questions": 1,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "two open questions come before Stopped",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 2,
+        "waiting": false,
+        "stopped": true,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "needs_you",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "needs_you",
+          "questions": 2,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "waiting for the person without a question card",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": true,
+        "stopped": false,
+        "paused": true,
+        "working": false,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "needs_you",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "needs_you",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "pinned on the Mac",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": false,
+        "pinned": true,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": null,
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": null,
+          "questions": 0,
+          "pinned": true,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "archived: not in the list, found by search",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": true,
+        "pinned": false,
+        "archived": true,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "new",
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "new",
+          "questions": 0,
+          "pinned": false,
+          "archived": true,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "put off for later: not in the list until then",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": 1798560720000
+      },
+      "mac_outcome": {
+        "state": null,
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": null,
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": "2026-12-29T16:12:00.000Z",
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "a chat from before companies",
+      "facts": {
+        "id": "thr_case",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": null,
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": false,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": null,
+        "entry": {
+          "id": "thr_case",
+          "title": "Lease renewal",
+          "titled": true,
+          "company_id": null,
+          "company": null,
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": null,
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    },
+    {
+      "name": "a new chat the Mac has not named yet",
+      "facts": {
+        "id": "thr_case",
+        "title": "New thread",
+        "titled": false,
+        "company_id": "lumen",
+        "last_at": 1798556940000,
+        "questions": 0,
+        "waiting": false,
+        "stopped": false,
+        "paused": false,
+        "working": true,
+        "back": false,
+        "unread": false,
+        "pinned": false,
+        "archived": false,
+        "later_until": null
+      },
+      "mac_outcome": {
+        "state": "working",
+        "entry": {
+          "id": "thr_case",
+          "title": "New thread",
+          "titled": false,
+          "company_id": "lumen",
+          "company": "Lumen & Oak",
+          "last_at": "2026-12-29T15:09:00.000Z",
+          "state": "working",
+          "questions": 0,
+          "pinned": false,
+          "archived": false,
+          "later_until": null,
+          "last_words": "The lease is signed."
+        }
+      }
+    }
+  ],
+  "last_words_cases": [
+    {
+      "name": "one line",
+      "text": "The lease is signed.",
+      "mac_outcome": {
+        "line": "The lease is signed."
+      }
+    },
+    {
+      "name": "the first line that says something",
+      "text": "\n\n  Here is what I found.  \n\n- first\n- second",
+      "mac_outcome": {
+        "line": "Here is what I found."
+      }
+    },
+    {
+      "name": "nothing",
+      "text": "",
+      "mac_outcome": {
+        "line": ""
+      }
+    },
+    {
+      "name": "cut at 140 characters with an ellipsis",
+      "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "mac_outcome": {
+        "line": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…"
+      }
+    },
+    {
+      "name": "exactly 140 characters is whole",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "mac_outcome": {
+        "line": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    }
+  ],
+  "hello": {
+    "rule": "companies is the whole sidebar in its order, also companies without a chat. chats is every chat. Replace both from each hello, never merge.",
+    "companies": [
+      {
+        "id": "north",
+        "name": "Northwind"
+      },
+      {
+        "id": "lumen",
+        "name": "Lumen & Oak"
+      },
+      {
+        "id": "den",
+        "name": "Den Studio"
+      }
+    ],
+    "chats": [
+      {
+        "id": "thr_lease",
+        "title": "Lease renewal",
+        "titled": true,
+        "company_id": "lumen",
+        "company": "Lumen & Oak",
+        "last_at": "2026-12-29T15:10:00.000Z",
+        "state": "needs_you",
+        "questions": 1,
+        "pinned": false,
+        "archived": false,
+        "later_until": null,
+        "last_words": "Which unit is it, 4B or 4C?"
+      },
+      {
+        "id": "thr_catalog",
+        "title": "Spring catalog reorder",
+        "titled": true,
+        "company_id": "north",
+        "company": "Northwind",
+        "last_at": "2026-12-29T15:07:00.000Z",
+        "state": null,
+        "questions": 0,
+        "pinned": true,
+        "archived": false,
+        "later_until": null,
+        "last_words": "I sent the order to Dana Whitlock."
+      },
+      {
+        "id": "thr_invoice",
+        "title": "Invoice for Dana",
+        "titled": true,
+        "company_id": "north",
+        "company": "Northwind",
+        "last_at": "2026-12-29T14:32:00.000Z",
+        "state": null,
+        "questions": 0,
+        "pinned": false,
+        "archived": false,
+        "later_until": null,
+        "last_words": "Paid on the 12th."
+      }
+    ],
+    "job": null
+  },
+  "chats_frame": {
+    "event": "chats",
+    "rule": "Replace each entry in chats by id, remove every id in gone, replace the companies when the key is there. The frame takes no cursor of its own.",
+    "cases": [
+      {
+        "name": "nothing changed: no frame at all",
+        "why": "The Mac sends a chats frame only when the list the phone holds is different now.",
+        "before": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "after": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "mac_outcome": {
+          "frame": null
+        }
+      },
+      {
+        "name": "a chat starts working",
+        "why": "Only that chat is in the frame. The phone replaces its entry by id and sorts the list itself.",
+        "before": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "after": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:12:00.000Z",
+              "state": "working",
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Reorder the spring catalog"
+            },
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "mac_outcome": {
+          "frame": {
+            "chats": [
+              {
+                "id": "thr_catalog",
+                "title": "Spring catalog reorder",
+                "titled": true,
+                "company_id": "north",
+                "company": "Northwind",
+                "last_at": "2026-12-29T15:12:00.000Z",
+                "state": "working",
+                "questions": 0,
+                "pinned": true,
+                "archived": false,
+                "later_until": null,
+                "last_words": "Reorder the spring catalog"
+              }
+            ],
+            "gone": []
+          }
+        }
+      },
+      {
+        "name": "a question is answered and the reply is new",
+        "why": "Needs you goes, New comes: read on the Mac or on the phone, the next frame clears it.",
+        "before": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "after": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:13:00.000Z",
+              "state": "new",
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "It is 4C. I have written to the landlord."
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "mac_outcome": {
+          "frame": {
+            "chats": [
+              {
+                "id": "thr_lease",
+                "title": "Lease renewal",
+                "titled": true,
+                "company_id": "lumen",
+                "company": "Lumen & Oak",
+                "last_at": "2026-12-29T15:13:00.000Z",
+                "state": "new",
+                "questions": 0,
+                "pinned": false,
+                "archived": false,
+                "later_until": null,
+                "last_words": "It is 4C. I have written to the landlord."
+              }
+            ],
+            "gone": []
+          }
+        }
+      },
+      {
+        "name": "a chat is started (on the phone or on the Mac)",
+        "why": "titled false: the phone shows \"New chat\" until a frame brings the name the Mac wrote.",
+        "before": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "after": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_new1",
+              "title": "New thread",
+              "titled": false,
+              "company_id": "den",
+              "company": "Den Studio",
+              "last_at": "2026-12-29T15:13:00.000Z",
+              "state": "working",
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Draft the lease reply"
+            },
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "mac_outcome": {
+          "frame": {
+            "chats": [
+              {
+                "id": "thr_new1",
+                "title": "New thread",
+                "titled": false,
+                "company_id": "den",
+                "company": "Den Studio",
+                "last_at": "2026-12-29T15:13:00.000Z",
+                "state": "working",
+                "questions": 0,
+                "pinned": false,
+                "archived": false,
+                "later_until": null,
+                "last_words": "Draft the lease reply"
+              }
+            ],
+            "gone": []
+          }
+        }
+      },
+      {
+        "name": "a chat is deleted on the Mac",
+        "why": "gone names it. The phone removes it and what it held of it.",
+        "before": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "after": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "mac_outcome": {
+          "frame": {
+            "chats": [],
+            "gone": [
+              "thr_catalog"
+            ]
+          }
+        }
+      },
+      {
+        "name": "a company is added and another renamed",
+        "why": "companies is the whole list in the sidebar order whenever it changed; absent otherwise.",
+        "before": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen & Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen & Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "after": {
+          "companies": [
+            {
+              "id": "north",
+              "name": "Northwind"
+            },
+            {
+              "id": "lumen",
+              "name": "Lumen and Oak"
+            },
+            {
+              "id": "den",
+              "name": "Den Studio"
+            },
+            {
+              "id": "acme",
+              "name": "Acme"
+            }
+          ],
+          "chats": [
+            {
+              "id": "thr_lease",
+              "title": "Lease renewal",
+              "titled": true,
+              "company_id": "lumen",
+              "company": "Lumen and Oak",
+              "last_at": "2026-12-29T15:10:00.000Z",
+              "state": "needs_you",
+              "questions": 1,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Which unit is it, 4B or 4C?"
+            },
+            {
+              "id": "thr_catalog",
+              "title": "Spring catalog reorder",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T15:07:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": true,
+              "archived": false,
+              "later_until": null,
+              "last_words": "I sent the order to Dana Whitlock."
+            },
+            {
+              "id": "thr_invoice",
+              "title": "Invoice for Dana",
+              "titled": true,
+              "company_id": "north",
+              "company": "Northwind",
+              "last_at": "2026-12-29T14:32:00.000Z",
+              "state": null,
+              "questions": 0,
+              "pinned": false,
+              "archived": false,
+              "later_until": null,
+              "last_words": "Paid on the 12th."
+            }
+          ]
+        },
+        "mac_outcome": {
+          "frame": {
+            "chats": [
+              {
+                "id": "thr_lease",
+                "title": "Lease renewal",
+                "titled": true,
+                "company_id": "lumen",
+                "company": "Lumen and Oak",
+                "last_at": "2026-12-29T15:10:00.000Z",
+                "state": "needs_you",
+                "questions": 1,
+                "pinned": false,
+                "archived": false,
+                "later_until": null,
+                "last_words": "Which unit is it, 4B or 4C?"
+              }
+            ],
+            "gone": [],
+            "companies": [
+              {
+                "id": "north",
+                "name": "Northwind"
+              },
+              {
+                "id": "lumen",
+                "name": "Lumen and Oak"
+              },
+              {
+                "id": "den",
+                "name": "Den Studio"
+              },
+              {
+                "id": "acme",
+                "name": "Acme"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "recent": {
+    "rule": "Add recent=<n> (at most 20) to the stream request to get, once behind a hello, the last 30 messages of the n newest chats other than the one the hello carries. A reconnection answered with its tail sends none. Leave it out when the phone already holds them.",
+    "request": {
+      "method": "GET",
+      "target": "/api/events?thread_id=thr_lease&recent=20",
+      "headers": {
+        "Authorization": "RichOS-Device dev_8d4c57b7ff82.oNk9oM1Rp9piRS1c_9op6kGesyyGpjsg.wSRqGnjB-no8WYdr0UTkNxBx3tgo1kLyzgwY4SwWdeG4t-542cizau-94tTSKrHfPn-vRpvEepYNCjiQFvl1Xg"
+      },
+      "body": null,
+      "signed": {
+        "credential": "header",
+        "challenge": "oNk9oM1Rp9piRS1c_9op6kGesyyGpjsg",
+        "path_with_query": "/api/events?thread_id=thr_lease&recent=20",
+        "body_sha256_hex": "",
+        "signing_string": "oNk9oM1Rp9piRS1c_9op6kGesyyGpjsg\nGET\n/api/events?thread_id=thr_lease&recent=20\n",
+        "signature_b64url": "wSRqGnjB-no8WYdr0UTkNxBx3tgo1kLyzgwY4SwWdeG4t-542cizau-94tTSKrHfPn-vRpvEepYNCjiQFvl1Xg",
+        "authorization": "RichOS-Device dev_8d4c57b7ff82.oNk9oM1Rp9piRS1c_9op6kGesyyGpjsg.wSRqGnjB-no8WYdr0UTkNxBx3tgo1kLyzgwY4SwWdeG4t-542cizau-94tTSKrHfPn-vRpvEepYNCjiQFvl1Xg"
+      },
+      "mac": {
+        "signing_string": "oNk9oM1Rp9piRS1c_9op6kGesyyGpjsg\nGET\n/api/events?thread_id=thr_lease&recent=20\n",
+        "verdict": "accepted"
+      }
+    },
+    "note": "The stream request above is signed as a header here for the verifier; on the wire the credential is the last query parameter, as for every stream (signing.json).",
+    "frame": {
+      "event": "recent",
+      "data": {
+        "thread_id": "thr_catalog",
+        "messages": [
+          {
+            "id": "t9:text:0",
+            "thread_id": "thr_catalog",
+            "cursor": 12,
+            "role": "rich",
+            "kind": "text",
+            "text": "I sent the order to Dana Whitlock.",
+            "created_at": "2026-12-29T15:07:00.000Z",
+            "client_id": null,
+            "has_audio": false,
+            "from_microphone": false,
+            "state": "complete",
+            "complete": true
+          }
+        ],
+        "more": true
+      }
+    },
+    "limits": {
+      "chats": 20,
+      "messages": 30
+    }
+  },
+  "new_chat": {
+    "rule": "Company, first message and the phone own message id in one request. The answer names the chat the Mac made. The same bytes again answer duplicate true with the same thread_id: one chat. An unknown company is refused and never replaced. What the Mac shows does not change.",
+    "requests": [
+      {
+        "name": "start a chat with a text message",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.dwpE5M2TB9y6H7ltYsJ8HxSWQipo_mh2.tOeL1uL7JUfR-ErWEMJlzZBqZX2whnKRjANvUR17PtKR1beIfLBNKBPuzb1JMT9UZ04ECsRzYgsamx-ETOc8GA",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000N1\",\"kind\":\"new_chat\",\"company_id\":\"lumen\",\"text\":\"Draft the lease reply\",\"sent_at\":\"2026-12-29T15:12:00.000Z\"}",
+            "sha256_hex": "98a295c7e9bff53a56c63a274894f76d53db836095c3bcec7c61ca1adf4e02cd",
+            "length": 149
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "dwpE5M2TB9y6H7ltYsJ8HxSWQipo_mh2",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "98a295c7e9bff53a56c63a274894f76d53db836095c3bcec7c61ca1adf4e02cd",
+            "signing_string": "dwpE5M2TB9y6H7ltYsJ8HxSWQipo_mh2\nPOST\n/api/messages\n98a295c7e9bff53a56c63a274894f76d53db836095c3bcec7c61ca1adf4e02cd",
+            "signature_b64url": "tOeL1uL7JUfR-ErWEMJlzZBqZX2whnKRjANvUR17PtKR1beIfLBNKBPuzb1JMT9UZ04ECsRzYgsamx-ETOc8GA",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.dwpE5M2TB9y6H7ltYsJ8HxSWQipo_mh2.tOeL1uL7JUfR-ErWEMJlzZBqZX2whnKRjANvUR17PtKR1beIfLBNKBPuzb1JMT9UZ04ECsRzYgsamx-ETOc8GA"
+          },
+          "mac": {
+            "signing_string": "dwpE5M2TB9y6H7ltYsJ8HxSWQipo_mh2\nPOST\n/api/messages\n98a295c7e9bff53a56c63a274894f76d53db836095c3bcec7c61ca1adf4e02cd",
+            "verdict": "accepted"
+          }
+        },
+        "mac_outcome": {
+          "status": 200,
+          "body": {
+            "message_id": "intake_41",
+            "cursor": 1,
+            "thread_id": "thr_new1",
+            "accepted_at": "2026-12-29T15:12:00.123Z",
+            "duplicate": false
+          }
+        }
+      },
+      {
+        "name": "a company this Mac does not have",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.w1mxNKtHprKB7efWM6Nw-SPSW5-f1qcU.HZQ-pSRecsk8FnDP7eOHLc3llhTr1FfLuW2NYkz8sVLBqa7W_p1PPDBsGwppin2B6Rd3Eo6E6i-UuBR13xLDfg",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000N2\",\"kind\":\"new_chat\",\"company_id\":\"acme\",\"text\":\"Hello\",\"sent_at\":\"2026-12-29T15:12:00.000Z\"}",
+            "sha256_hex": "8808be679c5ec0fc9c6a68effbdd118a8f3573c6204b7c7ec7665f634017ecfb",
+            "length": 132
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "w1mxNKtHprKB7efWM6Nw-SPSW5-f1qcU",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "8808be679c5ec0fc9c6a68effbdd118a8f3573c6204b7c7ec7665f634017ecfb",
+            "signing_string": "w1mxNKtHprKB7efWM6Nw-SPSW5-f1qcU\nPOST\n/api/messages\n8808be679c5ec0fc9c6a68effbdd118a8f3573c6204b7c7ec7665f634017ecfb",
+            "signature_b64url": "HZQ-pSRecsk8FnDP7eOHLc3llhTr1FfLuW2NYkz8sVLBqa7W_p1PPDBsGwppin2B6Rd3Eo6E6i-UuBR13xLDfg",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.w1mxNKtHprKB7efWM6Nw-SPSW5-f1qcU.HZQ-pSRecsk8FnDP7eOHLc3llhTr1FfLuW2NYkz8sVLBqa7W_p1PPDBsGwppin2B6Rd3Eo6E6i-UuBR13xLDfg"
+          },
+          "mac": {
+            "signing_string": "w1mxNKtHprKB7efWM6Nw-SPSW5-f1qcU\nPOST\n/api/messages\n8808be679c5ec0fc9c6a68effbdd118a8f3573c6204b7c7ec7665f634017ecfb",
+            "verdict": "accepted"
+          }
+        },
+        "mac_outcome": {
+          "status": 422,
+          "body": {
+            "retry": false,
+            "reason": "This company is not on your Mac. Your message is still on your phone."
+          }
+        }
+      },
+      {
+        "name": "no company chosen",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.O0obGvDXAAbdmezqcpZ2PfVMIrcnl_yw.c4a5RYCF-1hlLkfpOFqwcUpBwzJ5HZROyCDu8zMrGsWcq9rzl8H2cF2QbXGYl-Ab__r7qq8FHrxbPOavbqnMRQ",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000N3\",\"kind\":\"new_chat\",\"text\":\"Hello\",\"sent_at\":\"2026-12-29T15:12:00.000Z\"}",
+            "sha256_hex": "b93a64279e9f1e09169430b33c3ba7a40ef1e9d7ec860445d309c1125016e20b",
+            "length": 112
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "O0obGvDXAAbdmezqcpZ2PfVMIrcnl_yw",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "b93a64279e9f1e09169430b33c3ba7a40ef1e9d7ec860445d309c1125016e20b",
+            "signing_string": "O0obGvDXAAbdmezqcpZ2PfVMIrcnl_yw\nPOST\n/api/messages\nb93a64279e9f1e09169430b33c3ba7a40ef1e9d7ec860445d309c1125016e20b",
+            "signature_b64url": "c4a5RYCF-1hlLkfpOFqwcUpBwzJ5HZROyCDu8zMrGsWcq9rzl8H2cF2QbXGYl-Ab__r7qq8FHrxbPOavbqnMRQ",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.O0obGvDXAAbdmezqcpZ2PfVMIrcnl_yw.c4a5RYCF-1hlLkfpOFqwcUpBwzJ5HZROyCDu8zMrGsWcq9rzl8H2cF2QbXGYl-Ab__r7qq8FHrxbPOavbqnMRQ"
+          },
+          "mac": {
+            "signing_string": "O0obGvDXAAbdmezqcpZ2PfVMIrcnl_yw\nPOST\n/api/messages\nb93a64279e9f1e09169430b33c3ba7a40ef1e9d7ec860445d309c1125016e20b",
+            "verdict": "accepted"
+          }
+        },
+        "mac_outcome": {
+          "status": 422,
+          "body": {
+            "accepted": false,
+            "retry": false,
+            "reason": "Choose a company first. Your message is still on your phone."
+          }
+        }
+      },
+      {
+        "name": "start a chat with a voice note: company_id in place of thread_id",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages?client_id=01JCHATS0000000000000000N4&company_id=lumen&kind=voice&codec=wav16k&sample_rate=16000&seconds=2&sent_at=2026-12-29T15%3A12%3A00.000Z",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.dSlNy6qlv7GC7CToI7fThZL9AGqYqQt1.vL8cy6hBsx4Ky_wMOR10A_11OgqeGnDNZ3yjvjCsD7LVWfnAZmWmV_gkjcU0wXjas9GgCd7NP1yX49Hmw6DHwQ",
+            "Content-Type": "audio/wav"
+          },
+          "body": {
+            "base64": "UklGRiBjb25mb3JtYW5jZSB3YXYgYnl0ZXM=",
+            "sha256_hex": "935b2138fb02f4b4211de20f0396d2588494956dedc70a96f7525a0cd79f1b5b",
+            "length": 26
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "dSlNy6qlv7GC7CToI7fThZL9AGqYqQt1",
+            "path_with_query": "/api/messages?client_id=01JCHATS0000000000000000N4&company_id=lumen&kind=voice&codec=wav16k&sample_rate=16000&seconds=2&sent_at=2026-12-29T15%3A12%3A00.000Z",
+            "body_sha256_hex": "935b2138fb02f4b4211de20f0396d2588494956dedc70a96f7525a0cd79f1b5b",
+            "signing_string": "dSlNy6qlv7GC7CToI7fThZL9AGqYqQt1\nPOST\n/api/messages?client_id=01JCHATS0000000000000000N4&company_id=lumen&kind=voice&codec=wav16k&sample_rate=16000&seconds=2&sent_at=2026-12-29T15%3A12%3A00.000Z\n935b2138fb02f4b4211de20f0396d2588494956dedc70a96f7525a0cd79f1b5b",
+            "signature_b64url": "vL8cy6hBsx4Ky_wMOR10A_11OgqeGnDNZ3yjvjCsD7LVWfnAZmWmV_gkjcU0wXjas9GgCd7NP1yX49Hmw6DHwQ",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.dSlNy6qlv7GC7CToI7fThZL9AGqYqQt1.vL8cy6hBsx4Ky_wMOR10A_11OgqeGnDNZ3yjvjCsD7LVWfnAZmWmV_gkjcU0wXjas9GgCd7NP1yX49Hmw6DHwQ"
+          },
+          "mac": {
+            "signing_string": "dSlNy6qlv7GC7CToI7fThZL9AGqYqQt1\nPOST\n/api/messages?client_id=01JCHATS0000000000000000N4&company_id=lumen&kind=voice&codec=wav16k&sample_rate=16000&seconds=2&sent_at=2026-12-29T15%3A12%3A00.000Z\n935b2138fb02f4b4211de20f0396d2588494956dedc70a96f7525a0cd79f1b5b",
+            "verdict": "accepted"
+          }
+        },
+        "mac_outcome": {
+          "status": 200,
+          "note": "answered like any voice note, with the new thread_id"
+        }
+      },
+      {
+        "name": "start a chat with files: company_id in place of thread_id on the commit",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.FusRniS4mR8NrIFQDZYlav23KK8SlV0e.AG8mPGmQSSq9ZkhJuASiWMi_i1OX1krM7v1sABKIPeUuOYi69OreEteFtoDMFBlBZZhhLNOO7OalVoSFhpmvbw",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000N5\",\"company_id\":\"lumen\",\"kind\":\"attachments\",\"text\":\"The signed lease\",\"attachments\":[{\"id\":\"f1\",\"sha256\":\"abababababababababababababababababababababababababababababababab\"}],\"sent_at\":\"2026-12-29T15:12:00.000Z\"}",
+            "sha256_hex": "e66c7a33e6d584857f7b2c0c4b321ef91ac40f01e190bc0ffe6daa2bbb93b8b4",
+            "length": 251
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "FusRniS4mR8NrIFQDZYlav23KK8SlV0e",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "e66c7a33e6d584857f7b2c0c4b321ef91ac40f01e190bc0ffe6daa2bbb93b8b4",
+            "signing_string": "FusRniS4mR8NrIFQDZYlav23KK8SlV0e\nPOST\n/api/messages\ne66c7a33e6d584857f7b2c0c4b321ef91ac40f01e190bc0ffe6daa2bbb93b8b4",
+            "signature_b64url": "AG8mPGmQSSq9ZkhJuASiWMi_i1OX1krM7v1sABKIPeUuOYi69OreEteFtoDMFBlBZZhhLNOO7OalVoSFhpmvbw",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.FusRniS4mR8NrIFQDZYlav23KK8SlV0e.AG8mPGmQSSq9ZkhJuASiWMi_i1OX1krM7v1sABKIPeUuOYi69OreEteFtoDMFBlBZZhhLNOO7OalVoSFhpmvbw"
+          },
+          "mac": {
+            "signing_string": "FusRniS4mR8NrIFQDZYlav23KK8SlV0e\nPOST\n/api/messages\ne66c7a33e6d584857f7b2c0c4b321ef91ac40f01e190bc0ffe6daa2bbb93b8b4",
+            "verdict": "accepted"
+          }
+        },
+        "mac_outcome": {
+          "status": 200,
+          "note": "answered like any commit, with the new thread_id"
+        }
+      },
+      {
+        "name": "a text message that names no chat",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.j6z01YgBRTxuJexD_eU1lrMXX6JeWGpX.ZU6nUd0b4HJz9dGJCsuT0rkdW4JrznvWr-92lNH-KtjyFyVJq8Y1PRjjL6OnqFgS850Ww-resuyuSEGUnA4IHw",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000N6\",\"kind\":\"text\",\"text\":\"where does this go?\",\"sent_at\":\"2026-12-29T15:12:00.000Z\"}",
+            "sha256_hex": "c01efb0eae057c005a5dd4cd20eafd66f1db846b0d8bc306aadcf3cb182bf48c",
+            "length": 122
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "j6z01YgBRTxuJexD_eU1lrMXX6JeWGpX",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "c01efb0eae057c005a5dd4cd20eafd66f1db846b0d8bc306aadcf3cb182bf48c",
+            "signing_string": "j6z01YgBRTxuJexD_eU1lrMXX6JeWGpX\nPOST\n/api/messages\nc01efb0eae057c005a5dd4cd20eafd66f1db846b0d8bc306aadcf3cb182bf48c",
+            "signature_b64url": "ZU6nUd0b4HJz9dGJCsuT0rkdW4JrznvWr-92lNH-KtjyFyVJq8Y1PRjjL6OnqFgS850Ww-resuyuSEGUnA4IHw",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.j6z01YgBRTxuJexD_eU1lrMXX6JeWGpX.ZU6nUd0b4HJz9dGJCsuT0rkdW4JrznvWr-92lNH-KtjyFyVJq8Y1PRjjL6OnqFgS850Ww-resuyuSEGUnA4IHw"
+          },
+          "mac": {
+            "signing_string": "j6z01YgBRTxuJexD_eU1lrMXX6JeWGpX\nPOST\n/api/messages\nc01efb0eae057c005a5dd4cd20eafd66f1db846b0d8bc306aadcf3cb182bf48c",
+            "verdict": "accepted"
+          }
+        },
+        "mac_outcome": {
+          "status": 422,
+          "body": {
+            "accepted": false,
+            "retry": false,
+            "reason": "Choose a chat first. Your message is still on your phone."
+          }
+        }
+      }
+    ]
+  },
+  "read": "Read on one, read on the other. Phone to Mac is today request: POST /api/pair {\"seen_reply\":{\"thread\":…,\"id\":…}} when a reply is on screen (signing.json). Mac to phone: the chat entry in the next chats frame no longer says new.",
+  "job": {
+    "rule": "One job runs on a Mac at a time. hello carries it as job (null when there is none, the last one until the next begins) and every change arrives as a job frame {thread_id, job}. The line and the card belong to the chat of thread_id.",
+    "states": {
+      "starting": "Starting on your Mac…",
+      "waiting": "the okay card (or \"Rich needs your okay\" with Show when scrolled away)",
+      "working": "Rich is working on your Mac",
+      "paused": "Rich paused. Only the Mac offers Continue.",
+      "question": "Rich needs your answer",
+      "second_okay": "the second okay card",
+      "done": "Done on your Mac",
+      "stopped": "Stopped. Your Mac is yours again."
+    },
+    "okay": "okay is the card that is open on the Mac, with the Mac own words: title, rows as [label, value] pairs, foot and choices. Draw the choices as given. For the time choice the phone may change length and unit inside the limits and writes its own label and \"until\" from them; it always sends the length and unit it showed. When the time is changed on the Mac the card closes unanswered and a new one opens with a new id. preview true: the picture of the Mac window is at the file request with file_id okay_<id> and preview=1.",
+    "answered": "answered is the last answer, with who gave it (mac or phone). When it names the card the phone shows, close that card to its one row.",
+    "sequences": [
+      {
+        "name": "a whole job: the first okay on the phone, a pause, a question, the second okay on the Mac, done",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                "choice": 1,
+                "by": "phone"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": false,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "paused": null
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "paused",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "paused": "Which paper weight, 120 g or 150 g?"
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "question",
+                "question": "Which paper weight, 120 g or 150 g?",
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+                "kind": "second",
+                "title": "Send this email?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "App",
+                    "Mail"
+                  ],
+                  [
+                    "Email",
+                    "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder"
+                  ]
+                ],
+                "foot": "Cancel skips this action.",
+                "preview": "/9j/4AAQ",
+                "choices": [
+                  {
+                    "id": "yes",
+                    "label": "Send"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "second_okay",
+                "question": null,
+                "okay": {
+                  "id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+                  "kind": "second",
+                  "title": "Send this email?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "App",
+                      "Mail"
+                    ],
+                    [
+                      "Email",
+                      "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder"
+                    ]
+                  ],
+                  "foot": "Cancel skips this action.",
+                  "choices": [
+                    {
+                      "id": "yes",
+                      "label": "Send"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": true
+                },
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+                "choice": 1,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+                  "answer": "yes",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "ended": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "done",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+                  "answer": "yes",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": false,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "done",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02",
+                  "answer": "yes",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "allowed for a time or always: no card, straight to work, stopped from the phone",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "ended": false
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "stopped",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "each way to say yes: for the time shown, on the Mac",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "1c",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "1c",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "1c",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "1c",
+                "choice": 2,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "1c",
+                  "answer": "time",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "1c",
+                  "answer": "time",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "each way to say yes: always, on the phone",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "1d",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "1d",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "1d",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "1d",
+                "choice": 3,
+                "by": "phone"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "1d",
+                  "answer": "always",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "1d",
+                  "answer": "always",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "Cancel on the first okay ends the job",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "1e",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "1e",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "1e",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "1e",
+                "choice": -1,
+                "by": "phone"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "1e",
+                  "answer": "cancel",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "ended": false
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "stopped",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "1e",
+                  "answer": "cancel",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "Cancel on the second okay skips that action and the job goes on",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "2a",
+                "kind": "second",
+                "title": "Place this order?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "App",
+                    "Mail"
+                  ],
+                  [
+                    "Action",
+                    "Brightwell Print\n500 catalogs, $1,240.00"
+                  ]
+                ],
+                "foot": "Cancel skips this action.",
+                "preview": "/9j/4AAQ",
+                "choices": [
+                  {
+                    "id": "yes",
+                    "label": "Buy"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "2a",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "second_okay",
+                "question": null,
+                "okay": {
+                  "id": "2a",
+                  "kind": "second",
+                  "title": "Place this order?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "App",
+                      "Mail"
+                    ],
+                    [
+                      "Action",
+                      "Brightwell Print\n500 catalogs, $1,240.00"
+                    ]
+                  ],
+                  "foot": "Cancel skips this action.",
+                  "choices": [
+                    {
+                      "id": "yes",
+                      "label": "Buy"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": true
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "2a",
+                "choice": 2,
+                "by": "phone"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "2a",
+                  "answer": "cancel",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": false,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "2a",
+                  "answer": "cancel",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "ended": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "done",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "2a",
+                  "answer": "cancel",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "another app after Allow once asks again, as on the Mac",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "3a",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "3a",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "3a",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "3a",
+                "choice": 1,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "3a",
+                  "answer": "once",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "3a",
+                  "answer": "once",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "3b",
+                "kind": "app",
+                "title": "Let Rich use this app too?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Also allow",
+                    "Numbers"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "3b",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "3b",
+                  "kind": "app",
+                  "title": "Let Rich use this app too?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Also allow",
+                      "Numbers"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": {
+                  "okay_id": "3a",
+                  "answer": "once",
+                  "by": "mac",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "3b",
+                "choice": 1,
+                "by": "phone"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "3b",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": {
+                  "okay_id": "3b",
+                  "answer": "once",
+                  "by": "phone",
+                  "at": "2026-12-29T15:12:00.000Z"
+                },
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "what would be sent changed: the card closes unanswered and a new one opens",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "working": true
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "working",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "4a",
+                "kind": "second",
+                "title": "Send this email?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "App",
+                    "Mail"
+                  ],
+                  [
+                    "Email",
+                    "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder"
+                  ]
+                ],
+                "foot": "Cancel skips this action.",
+                "preview": "/9j/4AAQ",
+                "choices": [
+                  {
+                    "id": "yes",
+                    "label": "Send"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "4a",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "second_okay",
+                "question": null,
+                "okay": {
+                  "id": "4a",
+                  "kind": "second",
+                  "title": "Send this email?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "App",
+                      "Mail"
+                    ],
+                    [
+                      "Email",
+                      "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder"
+                    ]
+                  ],
+                  "foot": "Cancel skips this action.",
+                  "choices": [
+                    {
+                      "id": "yes",
+                      "label": "Send"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": true
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "4a",
+                "choice": 0,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "second_okay",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "4b",
+                "kind": "second",
+                "title": "Send this email?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "App",
+                    "Mail"
+                  ],
+                  [
+                    "Email",
+                    "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder, 600 copies"
+                  ]
+                ],
+                "foot": "Cancel skips this action.",
+                "preview": "/9j/4AAQ",
+                "choices": [
+                  {
+                    "id": "yes",
+                    "label": "Send"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "4b",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "second_okay",
+                "question": null,
+                "okay": {
+                  "id": "4b",
+                  "kind": "second",
+                  "title": "Send this email?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "App",
+                      "Mail"
+                    ],
+                    [
+                      "Email",
+                      "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder, 600 copies"
+                    ]
+                  ],
+                  "foot": "Cancel skips this action.",
+                  "choices": [
+                    {
+                      "id": "yes",
+                      "label": "Send"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": true
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "the time is changed on the Mac card: the old card closes unanswered and a new one stands, with no second notification",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "7a",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "7a",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "7a",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "7a",
+                "choice": 0,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "7b",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 8 hours",
+                    "covers": "Every job until 11:12 PM",
+                    "length": 8,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ],
+                "again": true
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "7b",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 8 hours",
+                      "covers": "Every job until 11:12 PM",
+                      "length": 8,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "stopped while an okay is open: the card closes with the job",
+        "steps": [
+          {
+            "event": {
+              "begin": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "starting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": true,
+                "id": "5a",
+                "kind": "first",
+                "title": "Let Rich use your Mac for this job?",
+                "rows": [
+                  [
+                    "Company",
+                    "Northwind"
+                  ],
+                  [
+                    "The job",
+                    "Reorder the spring catalog from Brightwell Print"
+                  ],
+                  [
+                    "Apps",
+                    "Safari, Mail"
+                  ],
+                  [
+                    "Goes to",
+                    "Anthropic · pictures and text from these apps"
+                  ]
+                ],
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "choices": [
+                  {
+                    "id": "once",
+                    "label": "Allow once",
+                    "covers": "This job only"
+                  },
+                  {
+                    "id": "time",
+                    "label": "Allow all for the next 2 hours",
+                    "covers": "Every job until 5:12 PM",
+                    "length": 2,
+                    "unit": "hours",
+                    "minutes": {
+                      "min": 1,
+                      "max": 99
+                    },
+                    "hours": {
+                      "min": 1,
+                      "max": 24
+                    }
+                  },
+                  {
+                    "id": "always",
+                    "label": "Always allow",
+                    "covers": "Every job, until you end it in Settings"
+                  },
+                  {
+                    "id": "cancel",
+                    "label": "Cancel"
+                  }
+                ]
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": "5a",
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": {
+                  "id": "5a",
+                  "kind": "first",
+                  "title": "Let Rich use your Mac for this job?",
+                  "rows": [
+                    [
+                      "Company",
+                      "Northwind"
+                    ],
+                    [
+                      "The job",
+                      "Reorder the spring catalog from Brightwell Print"
+                    ],
+                    [
+                      "Apps",
+                      "Safari, Mail"
+                    ],
+                    [
+                      "Goes to",
+                      "Anthropic · pictures and text from these apps"
+                    ]
+                  ],
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "choices": [
+                    {
+                      "id": "once",
+                      "label": "Allow once",
+                      "covers": "This job only"
+                    },
+                    {
+                      "id": "time",
+                      "label": "Allow all for the next 2 hours",
+                      "covers": "Every job until 5:12 PM",
+                      "length": 2,
+                      "unit": "hours",
+                      "minutes": {
+                        "min": 1,
+                        "max": 99
+                      },
+                      "hours": {
+                        "min": 1,
+                        "max": 24
+                      }
+                    },
+                    {
+                      "id": "always",
+                      "label": "Always allow",
+                      "covers": "Every job, until you end it in Settings"
+                    },
+                    {
+                      "id": "cancel",
+                      "label": "Cancel"
+                    }
+                  ],
+                  "preview": false
+                },
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "5a",
+                "choice": 0,
+                "by": "mac"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "waiting",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "ended": false
+            },
+            "mac_outcome": {
+              "frame_sent": true,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "stopped",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          },
+          {
+            "event": {
+              "card": {
+                "open": false,
+                "id": "5a",
+                "choice": 1,
+                "by": "phone"
+              }
+            },
+            "mac_outcome": {
+              "frame_sent": false,
+              "notification_for_okay": null,
+              "job": {
+                "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+                "thread_id": "thr_catalog",
+                "company": "Northwind",
+                "state": "stopped",
+                "question": null,
+                "okay": null,
+                "answered": null,
+                "changed_at": "2026-12-29T15:12:00.000Z"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "okay": {
+    "rule": "The first answer counts, on the Mac or on the phone. Name the card by its id. 409 is final: the card was answered (answered says by whom), or it is not the card on the Mac any more and nothing was approved. No receipt is kept: sending the same press again is answered 409 with who answered.",
+    "requests": [
+      {
+        "name": "Allow once",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.__tsDcIFu_VcWqFqLX_WjewVFLqC1v6B.DOvW0D9ZWNYyapDlOU5bADxMGBB-lUo8SnzWO18k4TcuJ7M7zJCfZm5Tf1bZbUl-_PuB10vsvJdyrn5cpqmfXg",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000K1\",\"thread_id\":\"thr_catalog\",\"kind\":\"okay\",\"okay_id\":\"0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01\",\"answer\":\"once\"}",
+            "sha256_hex": "cfd3bde4a754fa7ea1412882f941ecd9e6cde508c794a6262b485084f836715f",
+            "length": 147
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "__tsDcIFu_VcWqFqLX_WjewVFLqC1v6B",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "cfd3bde4a754fa7ea1412882f941ecd9e6cde508c794a6262b485084f836715f",
+            "signing_string": "__tsDcIFu_VcWqFqLX_WjewVFLqC1v6B\nPOST\n/api/messages\ncfd3bde4a754fa7ea1412882f941ecd9e6cde508c794a6262b485084f836715f",
+            "signature_b64url": "DOvW0D9ZWNYyapDlOU5bADxMGBB-lUo8SnzWO18k4TcuJ7M7zJCfZm5Tf1bZbUl-_PuB10vsvJdyrn5cpqmfXg",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.__tsDcIFu_VcWqFqLX_WjewVFLqC1v6B.DOvW0D9ZWNYyapDlOU5bADxMGBB-lUo8SnzWO18k4TcuJ7M7zJCfZm5Tf1bZbUl-_PuB10vsvJdyrn5cpqmfXg"
+          },
+          "mac": {
+            "signing_string": "__tsDcIFu_VcWqFqLX_WjewVFLqC1v6B\nPOST\n/api/messages\ncfd3bde4a754fa7ea1412882f941ecd9e6cde508c794a6262b485084f836715f",
+            "verdict": "accepted"
+          }
+        }
+      },
+      {
+        "name": "Allow all for the next 45 minutes",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.JxePpV-3cy56PSBJ8nYsc9poNa-P8K-N.JRuQWq7Ycxbxb_r049xZY4a-dfyzHoGZTnd_sElK17vgAfa-y46gwpwo4FsnPdGuNmcUlg5_9Qp8fMxsJ4EpMQ",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000K2\",\"thread_id\":\"thr_catalog\",\"kind\":\"okay\",\"okay_id\":\"0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01\",\"answer\":\"time\",\"length\":45,\"unit\":\"minutes\"}",
+            "sha256_hex": "472dd339b02ce674dcf3be77276b70ab818dcbff40a4ec8fc715a0d78c86e0cb",
+            "length": 176
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "JxePpV-3cy56PSBJ8nYsc9poNa-P8K-N",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "472dd339b02ce674dcf3be77276b70ab818dcbff40a4ec8fc715a0d78c86e0cb",
+            "signing_string": "JxePpV-3cy56PSBJ8nYsc9poNa-P8K-N\nPOST\n/api/messages\n472dd339b02ce674dcf3be77276b70ab818dcbff40a4ec8fc715a0d78c86e0cb",
+            "signature_b64url": "JRuQWq7Ycxbxb_r049xZY4a-dfyzHoGZTnd_sElK17vgAfa-y46gwpwo4FsnPdGuNmcUlg5_9Qp8fMxsJ4EpMQ",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.JxePpV-3cy56PSBJ8nYsc9poNa-P8K-N.JRuQWq7Ycxbxb_r049xZY4a-dfyzHoGZTnd_sElK17vgAfa-y46gwpwo4FsnPdGuNmcUlg5_9Qp8fMxsJ4EpMQ"
+          },
+          "mac": {
+            "signing_string": "JxePpV-3cy56PSBJ8nYsc9poNa-P8K-N\nPOST\n/api/messages\n472dd339b02ce674dcf3be77276b70ab818dcbff40a4ec8fc715a0d78c86e0cb",
+            "verdict": "accepted"
+          }
+        }
+      },
+      {
+        "name": "Always allow",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.kXlUa-TfnoXS4iZj2UmPW-wR1wfi76SD.kEYTNRELngKMuYOVVgfncJ58lQUkEXbmxMtGAWEfSaYw8obo12WX81gC3gN9D7rL1InUkooBqyqkqecXuufzkQ",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000K3\",\"thread_id\":\"thr_catalog\",\"kind\":\"okay\",\"okay_id\":\"0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a01\",\"answer\":\"always\"}",
+            "sha256_hex": "119bddf6801b57f1f81de91b66708573eee64a9d223fa0f8b3abab4f29e45415",
+            "length": 149
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "kXlUa-TfnoXS4iZj2UmPW-wR1wfi76SD",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "119bddf6801b57f1f81de91b66708573eee64a9d223fa0f8b3abab4f29e45415",
+            "signing_string": "kXlUa-TfnoXS4iZj2UmPW-wR1wfi76SD\nPOST\n/api/messages\n119bddf6801b57f1f81de91b66708573eee64a9d223fa0f8b3abab4f29e45415",
+            "signature_b64url": "kEYTNRELngKMuYOVVgfncJ58lQUkEXbmxMtGAWEfSaYw8obo12WX81gC3gN9D7rL1InUkooBqyqkqecXuufzkQ",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.kXlUa-TfnoXS4iZj2UmPW-wR1wfi76SD.kEYTNRELngKMuYOVVgfncJ58lQUkEXbmxMtGAWEfSaYw8obo12WX81gC3gN9D7rL1InUkooBqyqkqecXuufzkQ"
+          },
+          "mac": {
+            "signing_string": "kXlUa-TfnoXS4iZj2UmPW-wR1wfi76SD\nPOST\n/api/messages\n119bddf6801b57f1f81de91b66708573eee64a9d223fa0f8b3abab4f29e45415",
+            "verdict": "accepted"
+          }
+        }
+      },
+      {
+        "name": "Send on the second okay",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.C9IK-FHoYpaTEcH6bjdKR47n4Clr4Bhv.hCfl-bIBZVCE56K7CkoqM_3JQ-c12iMrfk5XUTbwVjIjbE-7C7C4FK53A7W2in2m3XhQmm_PTPt8eGNJHRltpQ",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000K4\",\"thread_id\":\"thr_catalog\",\"kind\":\"okay\",\"okay_id\":\"0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02\",\"answer\":\"yes\"}",
+            "sha256_hex": "af8ee3bb2d33f5b047a3a077420e0987c8d2f9234839b1c6d9b431e85e4649b9",
+            "length": 146
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "C9IK-FHoYpaTEcH6bjdKR47n4Clr4Bhv",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "af8ee3bb2d33f5b047a3a077420e0987c8d2f9234839b1c6d9b431e85e4649b9",
+            "signing_string": "C9IK-FHoYpaTEcH6bjdKR47n4Clr4Bhv\nPOST\n/api/messages\naf8ee3bb2d33f5b047a3a077420e0987c8d2f9234839b1c6d9b431e85e4649b9",
+            "signature_b64url": "hCfl-bIBZVCE56K7CkoqM_3JQ-c12iMrfk5XUTbwVjIjbE-7C7C4FK53A7W2in2m3XhQmm_PTPt8eGNJHRltpQ",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.C9IK-FHoYpaTEcH6bjdKR47n4Clr4Bhv.hCfl-bIBZVCE56K7CkoqM_3JQ-c12iMrfk5XUTbwVjIjbE-7C7C4FK53A7W2in2m3XhQmm_PTPt8eGNJHRltpQ"
+          },
+          "mac": {
+            "signing_string": "C9IK-FHoYpaTEcH6bjdKR47n4Clr4Bhv\nPOST\n/api/messages\naf8ee3bb2d33f5b047a3a077420e0987c8d2f9234839b1c6d9b431e85e4649b9",
+            "verdict": "accepted"
+          }
+        }
+      },
+      {
+        "name": "Cancel",
+        "request": {
+          "method": "POST",
+          "target": "/api/messages",
+          "headers": {
+            "Authorization": "RichOS-Device dev_8d4c57b7ff82.OyRg6kXgqdCemI5fPAL-pqyqnJ9Nkwyl.uyO_-hvNW8hhSvxPKsXcWLDcW0JfcbWYArqF7vIxt4xrMxXqwAgY88H3g7MQf9f2mQ_Md_y-fVnSRhARS2UDRQ",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "utf8": "{\"client_id\":\"01JCHATS0000000000000000K5\",\"thread_id\":\"thr_catalog\",\"kind\":\"okay\",\"okay_id\":\"0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02\",\"answer\":\"cancel\"}",
+            "sha256_hex": "174f223fcf042bdd36e9ed2c2664368018ffd006c171961112e82652cf05272a",
+            "length": 149
+          },
+          "signed": {
+            "credential": "header",
+            "challenge": "OyRg6kXgqdCemI5fPAL-pqyqnJ9Nkwyl",
+            "path_with_query": "/api/messages",
+            "body_sha256_hex": "174f223fcf042bdd36e9ed2c2664368018ffd006c171961112e82652cf05272a",
+            "signing_string": "OyRg6kXgqdCemI5fPAL-pqyqnJ9Nkwyl\nPOST\n/api/messages\n174f223fcf042bdd36e9ed2c2664368018ffd006c171961112e82652cf05272a",
+            "signature_b64url": "uyO_-hvNW8hhSvxPKsXcWLDcW0JfcbWYArqF7vIxt4xrMxXqwAgY88H3g7MQf9f2mQ_Md_y-fVnSRhARS2UDRQ",
+            "authorization": "RichOS-Device dev_8d4c57b7ff82.OyRg6kXgqdCemI5fPAL-pqyqnJ9Nkwyl.uyO_-hvNW8hhSvxPKsXcWLDcW0JfcbWYArqF7vIxt4xrMxXqwAgY88H3g7MQf9f2mQ_Md_y-fVnSRhARS2UDRQ"
+          },
+          "mac": {
+            "signing_string": "OyRg6kXgqdCemI5fPAL-pqyqnJ9Nkwyl\nPOST\n/api/messages\n174f223fcf042bdd36e9ed2c2664368018ffd006c171961112e82652cf05272a",
+            "verdict": "accepted"
+          }
+        }
+      }
+    ],
+    "answers": [
+      {
+        "status": 200,
+        "body": "{\"message_id\",\"thread_id\",\"okay_id\",\"answered\":{\"okay_id\",\"answer\",\"by\":\"phone\",\"at\"},\"job\"}",
+        "client_action": "close the card to its row; the job frame follows"
+      },
+      {
+        "status": 409,
+        "body": "{\"retry\":false,\"reason\",\"answered\":{…}|null,\"job\"}",
+        "client_action": "final. answered not null: close the card to \"answered on your Mac\". null: remove the card, nothing was approved"
+      },
+      {
+        "status": 422,
+        "body": "{\"retry\":false,\"reason\":\"Invalid answer fields\"}",
+        "client_action": "final: a field outside the choices or the limits"
+      },
+      {
+        "status": 404,
+        "body": "",
+        "client_action": "this Mac has no jobs capability"
+      }
+    ],
+    "answer_cases": [
+      {
+        "name": "the phone answers first: taken",
+        "before": [
+          {
+            "begin": {
+              "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+              "thread_id": "thr_catalog",
+              "company": "Northwind"
+            }
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6a",
+              "kind": "first",
+              "title": "Let Rich use your Mac for this job?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "The job",
+                  "Reorder the spring catalog from Brightwell Print"
+                ],
+                [
+                  "Apps",
+                  "Safari, Mail"
+                ],
+                [
+                  "Goes to",
+                  "Anthropic · pictures and text from these apps"
+                ]
+              ],
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "choices": [
+                {
+                  "id": "once",
+                  "label": "Allow once",
+                  "covers": "This job only"
+                },
+                {
+                  "id": "time",
+                  "label": "Allow all for the next 2 hours",
+                  "covers": "Every job until 5:12 PM",
+                  "length": 2,
+                  "unit": "hours",
+                  "minutes": {
+                    "min": 1,
+                    "max": 99
+                  },
+                  "hours": {
+                    "min": 1,
+                    "max": 24
+                  }
+                },
+                {
+                  "id": "always",
+                  "label": "Always allow",
+                  "covers": "Every job, until you end it in Settings"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          }
+        ],
+        "thread_id": "thr_catalog",
+        "okay_id": "6a",
+        "card": true,
+        "closes": {
+          "open": false,
+          "id": "6a",
+          "choice": 1,
+          "by": "phone"
+        },
+        "mac_outcome": {
+          "status": 200,
+          "answered": {
+            "okay_id": "6a",
+            "answer": "once",
+            "by": "phone",
+            "at": "2026-12-29T15:12:00.000Z"
+          }
+        }
+      },
+      {
+        "name": "the Mac answered first: the phone is told who and what, and its press reaches no card",
+        "before": [
+          {
+            "begin": {
+              "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+              "thread_id": "thr_catalog",
+              "company": "Northwind"
+            }
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6b",
+              "kind": "first",
+              "title": "Let Rich use your Mac for this job?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "The job",
+                  "Reorder the spring catalog from Brightwell Print"
+                ],
+                [
+                  "Apps",
+                  "Safari, Mail"
+                ],
+                [
+                  "Goes to",
+                  "Anthropic · pictures and text from these apps"
+                ]
+              ],
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "choices": [
+                {
+                  "id": "once",
+                  "label": "Allow once",
+                  "covers": "This job only"
+                },
+                {
+                  "id": "time",
+                  "label": "Allow all for the next 2 hours",
+                  "covers": "Every job until 5:12 PM",
+                  "length": 2,
+                  "unit": "hours",
+                  "minutes": {
+                    "min": 1,
+                    "max": 99
+                  },
+                  "hours": {
+                    "min": 1,
+                    "max": 24
+                  }
+                },
+                {
+                  "id": "always",
+                  "label": "Always allow",
+                  "covers": "Every job, until you end it in Settings"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          },
+          {
+            "card": {
+              "open": false,
+              "id": "6b",
+              "choice": 3,
+              "by": "mac"
+            }
+          }
+        ],
+        "thread_id": "thr_catalog",
+        "okay_id": "6b",
+        "card": null,
+        "mac_outcome": {
+          "status": 409,
+          "refusal": "answered",
+          "answered": {
+            "okay_id": "6b",
+            "answer": "always",
+            "by": "mac",
+            "at": "2026-12-29T15:12:00.000Z"
+          }
+        }
+      },
+      {
+        "name": "an old card after what would be sent changed: approves nothing",
+        "before": [
+          {
+            "begin": {
+              "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+              "thread_id": "thr_catalog",
+              "company": "Northwind"
+            }
+          },
+          {
+            "working": true
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6c",
+              "kind": "second",
+              "title": "Send this email?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "App",
+                  "Mail"
+                ],
+                [
+                  "Email",
+                  "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder"
+                ]
+              ],
+              "foot": "Cancel skips this action.",
+              "preview": "/9j/4AAQ",
+              "choices": [
+                {
+                  "id": "yes",
+                  "label": "Send"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          },
+          {
+            "card": {
+              "open": false,
+              "id": "6c",
+              "choice": 0,
+              "by": "mac"
+            }
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6d",
+              "kind": "second",
+              "title": "Send this email?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "App",
+                  "Mail"
+                ],
+                [
+                  "Email",
+                  "Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder"
+                ]
+              ],
+              "foot": "Cancel skips this action.",
+              "preview": "/9j/4AAQ",
+              "choices": [
+                {
+                  "id": "yes",
+                  "label": "Send"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          }
+        ],
+        "thread_id": "thr_catalog",
+        "okay_id": "6c",
+        "card": null,
+        "mac_outcome": {
+          "status": 409,
+          "refusal": "gone",
+          "answered": null
+        }
+      },
+      {
+        "name": "the open card, from another chat: approves nothing",
+        "before": [
+          {
+            "begin": {
+              "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+              "thread_id": "thr_catalog",
+              "company": "Northwind"
+            }
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6e",
+              "kind": "first",
+              "title": "Let Rich use your Mac for this job?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "The job",
+                  "Reorder the spring catalog from Brightwell Print"
+                ],
+                [
+                  "Apps",
+                  "Safari, Mail"
+                ],
+                [
+                  "Goes to",
+                  "Anthropic · pictures and text from these apps"
+                ]
+              ],
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "choices": [
+                {
+                  "id": "once",
+                  "label": "Allow once",
+                  "covers": "This job only"
+                },
+                {
+                  "id": "time",
+                  "label": "Allow all for the next 2 hours",
+                  "covers": "Every job until 5:12 PM",
+                  "length": 2,
+                  "unit": "hours",
+                  "minutes": {
+                    "min": 1,
+                    "max": 99
+                  },
+                  "hours": {
+                    "min": 1,
+                    "max": 24
+                  }
+                },
+                {
+                  "id": "always",
+                  "label": "Always allow",
+                  "covers": "Every job, until you end it in Settings"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          }
+        ],
+        "thread_id": "thr_lease",
+        "okay_id": "6e",
+        "card": null,
+        "mac_outcome": {
+          "status": 409,
+          "refusal": "gone",
+          "answered": null
+        }
+      },
+      {
+        "name": "a card of a job that has ended",
+        "before": [
+          {
+            "begin": {
+              "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+              "thread_id": "thr_catalog",
+              "company": "Northwind"
+            }
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6f",
+              "kind": "first",
+              "title": "Let Rich use your Mac for this job?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "The job",
+                  "Reorder the spring catalog from Brightwell Print"
+                ],
+                [
+                  "Apps",
+                  "Safari, Mail"
+                ],
+                [
+                  "Goes to",
+                  "Anthropic · pictures and text from these apps"
+                ]
+              ],
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "choices": [
+                {
+                  "id": "once",
+                  "label": "Allow once",
+                  "covers": "This job only"
+                },
+                {
+                  "id": "time",
+                  "label": "Allow all for the next 2 hours",
+                  "covers": "Every job until 5:12 PM",
+                  "length": 2,
+                  "unit": "hours",
+                  "minutes": {
+                    "min": 1,
+                    "max": 99
+                  },
+                  "hours": {
+                    "min": 1,
+                    "max": 24
+                  }
+                },
+                {
+                  "id": "always",
+                  "label": "Always allow",
+                  "covers": "Every job, until you end it in Settings"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          },
+          {
+            "ended": false
+          }
+        ],
+        "thread_id": "thr_catalog",
+        "okay_id": "6f",
+        "card": null,
+        "mac_outcome": {
+          "status": 409,
+          "refusal": "gone",
+          "answered": null
+        }
+      },
+      {
+        "name": "the card closed in the instant of the press",
+        "before": [
+          {
+            "begin": {
+              "id": "f3a1c2d4e5b60718293a4b5c6d7e8f90",
+              "thread_id": "thr_catalog",
+              "company": "Northwind"
+            }
+          },
+          {
+            "card": {
+              "open": true,
+              "id": "6g",
+              "kind": "first",
+              "title": "Let Rich use your Mac for this job?",
+              "rows": [
+                [
+                  "Company",
+                  "Northwind"
+                ],
+                [
+                  "The job",
+                  "Reorder the spring catalog from Brightwell Print"
+                ],
+                [
+                  "Apps",
+                  "Safari, Mail"
+                ],
+                [
+                  "Goes to",
+                  "Anthropic · pictures and text from these apps"
+                ]
+              ],
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "choices": [
+                {
+                  "id": "once",
+                  "label": "Allow once",
+                  "covers": "This job only"
+                },
+                {
+                  "id": "time",
+                  "label": "Allow all for the next 2 hours",
+                  "covers": "Every job until 5:12 PM",
+                  "length": 2,
+                  "unit": "hours",
+                  "minutes": {
+                    "min": 1,
+                    "max": 99
+                  },
+                  "hours": {
+                    "min": 1,
+                    "max": 24
+                  }
+                },
+                {
+                  "id": "always",
+                  "label": "Always allow",
+                  "covers": "Every job, until you end it in Settings"
+                },
+                {
+                  "id": "cancel",
+                  "label": "Cancel"
+                }
+              ]
+            }
+          }
+        ],
+        "thread_id": "thr_catalog",
+        "okay_id": "6g",
+        "card": false,
+        "mac_outcome": {
+          "status": 409,
+          "refusal": "failed",
+          "answered": null
+        }
+      }
+    ],
+    "field_cases": [
+      {
+        "name": "Allow once",
+        "fields": {
+          "answer": "once"
+        },
+        "mac_outcome": {
+          "accepted": true,
+          "parsed": {
+            "way": "once",
+            "length": 0,
+            "hours": false
+          }
+        }
+      },
+      {
+        "name": "Allow all for the next 45 minutes",
+        "fields": {
+          "answer": "time",
+          "length": 45,
+          "unit": "minutes"
+        },
+        "mac_outcome": {
+          "accepted": true,
+          "parsed": {
+            "way": "time",
+            "length": 45,
+            "hours": false
+          }
+        }
+      },
+      {
+        "name": "Allow all for the next 24 hours (the most)",
+        "fields": {
+          "answer": "time",
+          "length": 24,
+          "unit": "hours"
+        },
+        "mac_outcome": {
+          "accepted": true,
+          "parsed": {
+            "way": "time",
+            "length": 24,
+            "hours": true
+          }
+        }
+      },
+      {
+        "name": "Always allow",
+        "fields": {
+          "answer": "always"
+        },
+        "mac_outcome": {
+          "accepted": true,
+          "parsed": {
+            "way": "always",
+            "length": 0,
+            "hours": false
+          }
+        }
+      },
+      {
+        "name": "Send, Buy, Pay or Delete on the second okay",
+        "fields": {
+          "answer": "yes"
+        },
+        "mac_outcome": {
+          "accepted": true,
+          "parsed": {
+            "way": "yes",
+            "length": 0,
+            "hours": false
+          }
+        }
+      },
+      {
+        "name": "Cancel",
+        "fields": {
+          "answer": "cancel"
+        },
+        "mac_outcome": {
+          "accepted": true,
+          "parsed": {
+            "way": "cancel",
+            "length": 0,
+            "hours": false
+          }
+        }
+      },
+      {
+        "name": "100 minutes is over the Mac limit",
+        "fields": {
+          "answer": "time",
+          "length": 100,
+          "unit": "minutes"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "25 hours is over the Mac limit",
+        "fields": {
+          "answer": "time",
+          "length": 25,
+          "unit": "hours"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "no time at all",
+        "fields": {
+          "answer": "time",
+          "length": 0,
+          "unit": "hours"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "a unit the Mac does not have",
+        "fields": {
+          "answer": "time",
+          "length": 2,
+          "unit": "days"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "a length without its unit",
+        "fields": {
+          "answer": "time",
+          "length": 2
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "a time without the length the phone showed",
+        "fields": {
+          "answer": "time"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "a word that is no choice",
+        "fields": {
+          "answer": "forever"
+        },
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      },
+      {
+        "name": "no answer",
+        "fields": {},
+        "mac_outcome": {
+          "accepted": false,
+          "status": 422
+        }
+      }
+    ],
+    "meaning": "The same as on the Mac. once: this job only. time and always: every later job and every app it needs, for every company on this Mac, until the time is over or the person ends it in Settings on the Mac. The second okay (send, buy, pay, delete for good) and whatever always asks on the Mac ask here too."
+  },
+  "stop": {
+    "rule": "Stop from the phone is the Mac own Stop for the job the phone shows: send its job_id. A press kept while away stops only that job; when it is over the answer says how it ended and no later job is stopped. Say \"Stopped\" only on stopped true or on a job frame with state stopped. Until then the line says \"Stopping…\". Without a connection keep the press and send it first.",
+    "request": {
+      "method": "POST",
+      "target": "/api/messages",
+      "headers": {
+        "Authorization": "RichOS-Device dev_8d4c57b7ff82.f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer.gjiNMnklT5ptkex3GVpyrcVTHSLsAONwtLt-kG53SmseHpbd5NyzCzRT7TXPp7tOe9YwNd1FlCduPE6w8mhClA",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "utf8": "{\"client_id\":\"01JCHATS0000000000000000S1\",\"thread_id\":\"thr_catalog\",\"kind\":\"job_stop\",\"job_id\":\"f3a1c2d4e5b60718293a4b5c6d7e8f90\"}",
+        "sha256_hex": "da51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "length": 130
+      },
+      "signed": {
+        "credential": "header",
+        "challenge": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer",
+        "path_with_query": "/api/messages",
+        "body_sha256_hex": "da51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "signing_string": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer\nPOST\n/api/messages\nda51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "signature_b64url": "gjiNMnklT5ptkex3GVpyrcVTHSLsAONwtLt-kG53SmseHpbd5NyzCzRT7TXPp7tOe9YwNd1FlCduPE6w8mhClA",
+        "authorization": "RichOS-Device dev_8d4c57b7ff82.f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer.gjiNMnklT5ptkex3GVpyrcVTHSLsAONwtLt-kG53SmseHpbd5NyzCzRT7TXPp7tOe9YwNd1FlCduPE6w8mhClA"
+      },
+      "mac": {
+        "signing_string": "f9e_X4LiRAPQSJQdtEJSXXYvnRmvbLer\nPOST\n/api/messages\nda51e7ed0ce6798204864475f1db88da7651d2dbd7a460a497c5ec6a7b59bcef",
+        "verdict": "accepted"
+      }
+    },
+    "answers": [
+      {
+        "status": 200,
+        "body": "{\"message_id\",\"thread_id\",\"stopped\":true,\"job\"}",
+        "client_action": "the Mac has let go"
+      },
+      {
+        "status": 200,
+        "body": "{\"message_id\",\"thread_id\",\"stopped\":false,\"job\"}",
+        "client_action": "the stop is sent and the Mac has not let go within 5 seconds: keep \"Stopping…\" until the job frame"
+      },
+      {
+        "status": 409,
+        "body": "{\"retry\":false,\"reason\",\"job\"}",
+        "client_action": "final: that job is over or is not the one on the Mac (job says what is there now)"
+      }
+    ]
+  },
+  "previews": {
+    "rule": "A file row whose file has preview true is a picture: fetch its small JPEG (no side over 640 px) when the row arrives and keep it. The full file comes from the same request without preview, when the card is pressed.",
+    "small_picture": {
+      "method": "GET",
+      "target": "/api/messages?kind=file&file_id=rf_3f9a&thread_id=thr_catalog&preview=1",
+      "headers": {
+        "Authorization": "RichOS-Device dev_8d4c57b7ff82.DKQqsQ1gqQCjbYyoqd5IjBp9Sb3WN539.83jJ4zqNnPOxyLUg8Rj8cf-iZ1NFX2-bKpCckCAfkaoeHq789a2lJYQT07qKOJNskzKPI8XI2zld_PVjBlWKIw"
+      },
+      "body": null,
+      "signed": {
+        "credential": "header",
+        "challenge": "DKQqsQ1gqQCjbYyoqd5IjBp9Sb3WN539",
+        "path_with_query": "/api/messages?kind=file&file_id=rf_3f9a&thread_id=thr_catalog&preview=1",
+        "body_sha256_hex": "",
+        "signing_string": "DKQqsQ1gqQCjbYyoqd5IjBp9Sb3WN539\nGET\n/api/messages?kind=file&file_id=rf_3f9a&thread_id=thr_catalog&preview=1\n",
+        "signature_b64url": "83jJ4zqNnPOxyLUg8Rj8cf-iZ1NFX2-bKpCckCAfkaoeHq789a2lJYQT07qKOJNskzKPI8XI2zld_PVjBlWKIw",
+        "authorization": "RichOS-Device dev_8d4c57b7ff82.DKQqsQ1gqQCjbYyoqd5IjBp9Sb3WN539.83jJ4zqNnPOxyLUg8Rj8cf-iZ1NFX2-bKpCckCAfkaoeHq789a2lJYQT07qKOJNskzKPI8XI2zld_PVjBlWKIw"
+      },
+      "mac": {
+        "signing_string": "DKQqsQ1gqQCjbYyoqd5IjBp9Sb3WN539\nGET\n/api/messages?kind=file&file_id=rf_3f9a&thread_id=thr_catalog&preview=1\n",
+        "verdict": "accepted"
+      }
+    },
+    "okay_picture": {
+      "method": "GET",
+      "target": "/api/messages?kind=file&file_id=okay_0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02&thread_id=thr_catalog&preview=1",
+      "headers": {
+        "Authorization": "RichOS-Device dev_8d4c57b7ff82.F11dngjF3U3pnVYIYHmd-2Nq-oOyXnF5.xkX9se3VUOcTvZ9p54xIr6f7diYxErOjM4I3kxPs7vFo0q2VlISz8gl7BPfLwksxskYzuu9YAXfCWY5eAnMiVQ"
+      },
+      "body": null,
+      "signed": {
+        "credential": "header",
+        "challenge": "F11dngjF3U3pnVYIYHmd-2Nq-oOyXnF5",
+        "path_with_query": "/api/messages?kind=file&file_id=okay_0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02&thread_id=thr_catalog&preview=1",
+        "body_sha256_hex": "",
+        "signing_string": "F11dngjF3U3pnVYIYHmd-2Nq-oOyXnF5\nGET\n/api/messages?kind=file&file_id=okay_0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02&thread_id=thr_catalog&preview=1\n",
+        "signature_b64url": "xkX9se3VUOcTvZ9p54xIr6f7diYxErOjM4I3kxPs7vFo0q2VlISz8gl7BPfLwksxskYzuu9YAXfCWY5eAnMiVQ",
+        "authorization": "RichOS-Device dev_8d4c57b7ff82.F11dngjF3U3pnVYIYHmd-2Nq-oOyXnF5.xkX9se3VUOcTvZ9p54xIr6f7diYxErOjM4I3kxPs7vFo0q2VlISz8gl7BPfLwksxskYzuu9YAXfCWY5eAnMiVQ"
+      },
+      "mac": {
+        "signing_string": "F11dngjF3U3pnVYIYHmd-2Nq-oOyXnF5\nGET\n/api/messages?kind=file&file_id=okay_0b6c1e52-8d0f-4c37-9a51-6f2f6f6b7a02&thread_id=thr_catalog&preview=1\n",
+        "verdict": "accepted"
+      }
+    },
+    "longest_side": 640,
+    "offered_cases": [
+      {
+        "name": "Window.PNG",
+        "mac_outcome": {
+          "offered": true
+        }
+      },
+      {
+        "name": "photo.jpeg",
+        "mac_outcome": {
+          "offered": true
+        }
+      },
+      {
+        "name": "scan.heic",
+        "mac_outcome": {
+          "offered": true
+        }
+      },
+      {
+        "name": "Report.pdf",
+        "mac_outcome": {
+          "offered": false
+        }
+      },
+      {
+        "name": "notes",
+        "mac_outcome": {
+          "offered": false
+        }
+      },
+      {
+        "name": "Contract.docx",
+        "mac_outcome": {
+          "offered": false
+        }
+      }
+    ]
+  },
+  "notification": "An okay that opens is told to the phone through the same queue and service call as a question from Rich, also when the app is closed. Its event reference is the okay id; opening it opens the chat of the job. No new kind of notification."
+}

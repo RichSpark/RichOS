@@ -2167,6 +2167,16 @@ impl Spine {
         Ok(id)
     }
 
+    /// A chat started away from this Mac's screen (the paired phone starts one in a company):
+    /// filed in that company and never opened here, also when nothing is open, so what the
+    /// Mac shows stays as it is. Creation leaves the desk alone.
+    pub fn create_thread_unopened(&mut self, title: &str, entity_id: &EntityId) -> Result<String, SpineError> {
+        if !self.registry.contains(entity_id) {
+            return Err(SpineError::UnknownEntity(entity_id.to_string()));
+        }
+        Ok(self.ledger.create_thread(title, entity_id)?)
+    }
+
     /// Resolve the destination for independent Codex work in the configured company.
     /// The ledger's original title survives navigation renames. Creation leaves the desk alone.
     pub fn codex_conversation(&mut self, entity: &EntityId) -> Result<(ThreadBinding, bool), SpineError> {

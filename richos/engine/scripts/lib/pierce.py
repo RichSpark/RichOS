@@ -862,6 +862,15 @@ def run_review(request, profile, model="opus", effort=None, output_format="json"
     command = claude_command(cli, profile, request["read_roots"], model, effort, output_format,
         classification_schema(quiet_recovery(request)) if request.get("recovery_assignment_context") else SCHEMA)
     env = dict(os.environ)
+    if state := env.get("RICHOS_APP_STATE"):
+        import quota_watch
+        account = env.get("RICHOS_CLAUDE_ACCOUNT")
+        # An inspection starts a new provider even if a busy lease cannot move yet.
+        gate = quota_watch.gate_admission(state, time.time(), account, new_review=True)
+        selected = (gate["account"] or {}).get("id")
+        if quota_watch.credit_account(selected):
+            env["RICHOS_CLAUDE_ACCOUNT"] = account = selected
+        command = quota_watch.review_command(command, account)
     env.pop("CLAUDECODE", None)
     env["CLAUDE_CODE_SAFE_MODE"] = "1"
     began = time.monotonic()
@@ -874,16 +883,27 @@ def run_review(request, profile, model="opus", effort=None, output_format="json"
     signal.signal(signal.SIGTERM, cancelled)
     try:
         out, err = process.communicate(json.dumps(request, ensure_ascii=False), timeout=LIMIT)
-        if process.returncode:
-            raise ReviewError(f"Claude Code inspection failed (exit {process.returncode}): {err[-2000:]}",
-                              {"wall_seconds": round(time.monotonic() - began, 3)})
-        response, requests = read_response(out, output_format)
+        try:
+            response, requests = read_response(out, output_format)
+            if not isinstance(response, dict):
+                raise ValueError("Claude Code returned no inspection")
+        except ValueError:
+            if not process.returncode:
+                raise
+            response, requests = {}, None
         metrics = {key: response[key] for key in METRIC_KEYS if key in response}
         metrics["wall_seconds"] = round(time.monotonic() - began, 3)
         if requests is not None:
             metrics["request_prompt_tokens"] = requests
-        if response.get("is_error"):
-            raise ReviewError("Claude Code returned an error instead of an inspection", metrics)
+        if process.returncode or response.get("is_error"):
+            # On API failures Claude prints a result on stdout with empty stderr.
+            # Keep the status and metrics. Never repeat raw provider text on credits.
+            status = response.get("api_error_status")
+            detail = f"API status {status}" if isinstance(status, int) else ""
+            if not detail and not env.get("RICHOS_CLAUDE_ACCOUNT", "").startswith("api-"):
+                detail = (err.strip() or str(response.get("result") or ""))[-2000:]
+            raise ReviewError(f"Claude Code inspection failed (exit {process.returncode}): "
+                              f"{detail or 'no verdict'}", metrics)
         verdict = response.get("structured_output")
         if (not isinstance(verdict, dict) or verdict.get("verdict") not in ("PASS", "FINDINGS")
                 or not isinstance(verdict.get("report"), str) or not verdict["report"].strip()
@@ -1268,6 +1288,12 @@ def refusal(result):
                           "--reason", "<your reason for dismissing these findings>"])
     outcome = ("The Codex handoff was not written." if result.get("handoff_tool")
                else "The worker has not started.")
+    # A bad brief or read root prevented inspection. Retrying unchanged cannot fix it.
+    request = result.get("inspection", {}).get("request", {})
+    if result["verdict"] == "UNAVAILABLE" and "context_error" not in request:
+        return (f"Pierce UNAVAILABLE:\n{result['report']}\n\n{outcome} "
+                "This is an internal inspection failure. Retry the same call when the inspector is available. "
+                "Do not ask the user to repair files or resolve this check.")
     return (f"Pierce {result['verdict']}:\n{result['report']}{notes_text(result)}\n\n{outcome} "
             f"Revise the assignment and retry, or explicitly dismiss this report before retrying "
             f"the exact input:\n{command}\nPierce offers no fix and has no final veto.")

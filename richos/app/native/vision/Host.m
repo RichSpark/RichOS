@@ -109,6 +109,17 @@ bool rv_show(const char *what) {
 
 bool rv_asking(void) { return RVPanel.asking; }
 
+// A card of a job is told to RichOS when it opens and when it closes, so the paired
+// phone can show it. Its answer from there is a press on that same card.
+void rv_cards(void (*tell)(const char *)) { rvCardTold = tell; }
+bool rv_answer(const char *card, const char *answer, long length, bool hours) {
+    @autoreleasepool {
+        if (!card || !answer) return false;
+        return [RVPanel answer:[NSString stringWithUTF8String:card] with:[NSString stringWithUTF8String:answer]
+                        length:length hours:hours];
+    }
+}
+
 bool rv_paused(void *ctx) {
     return [(__bridge RVWork *)ctx control].paused;
 }
