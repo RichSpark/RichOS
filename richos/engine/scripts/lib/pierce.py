@@ -1282,7 +1282,9 @@ def refusal(result):
                           "--reason", "<your reason for dismissing these findings>"])
     outcome = ("The Codex handoff was not written." if result.get("handoff_tool")
                else "The worker has not started.")
-    if result["verdict"] == "UNAVAILABLE":
+    # A bad brief or read root prevented inspection. Retrying unchanged cannot fix it.
+    request = result.get("inspection", {}).get("request", {})
+    if result["verdict"] == "UNAVAILABLE" and "context_error" not in request:
         return (f"Pierce UNAVAILABLE:\n{result['report']}\n\n{outcome} "
                 "This is an internal inspection failure. Retry the same call when the inspector is available. "
                 "Do not ask the user to repair files or resolve this check.")

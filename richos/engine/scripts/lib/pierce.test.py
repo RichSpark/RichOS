@@ -1147,6 +1147,18 @@ print(json.dumps({"structured_output": {
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("Pierce FINDINGS", result.stderr)
 
+    def test_unavailable_request_can_be_corrected_or_dismissed(self):
+        outbox, _, env, _ = self.handoff_fixture()
+        result = self.handoff_hook(env, "Write",
+            {"file_path": str(outbox), "content": "Implement the change. Brief: docs/briefs/typo.md"},
+            "missing-brief")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("referenced brief is unavailable: docs/briefs/typo.md", result.stderr)
+        self.assertIn("Revise the assignment", result.stderr)
+        self.assertIn("--dismiss", result.stderr)
+        self.assertNotIn("Retry the same call", result.stderr)
+        self.assertFalse(Path(env["CAPTURE"]).exists())
+
     def test_codex_handoff_reviewer_outage_refuses_inline_assignment(self):
         outbox, _, env, _ = self.handoff_fixture()
         fake = self.root / "bin/claude"
