@@ -804,11 +804,11 @@ pub fn read_profile_once_asked(host: &dyn BrowserHost, url: &str, asked: &std::c
     result
 }
 
-/// The permission both browser readers need (this one and `browser_tools.rs`): `Ok(false)` when
+/// Request access for the LinkedIn connection only. `Ok(false)` when
 /// RichOS already has it, `Ok(true)` when the user allowed it while this call waited, and
 /// otherwise the sentence that says nothing was read and why. `not_read` starts that sentence
 /// ("The LinkedIn pages were").
-pub(crate) fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>, not_read: &str) -> Result<bool, String> {
+fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>, not_read: &str) -> Result<bool, String> {
     if host.trusted() {
         return Ok(false);
     }
