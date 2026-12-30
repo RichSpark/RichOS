@@ -2581,7 +2581,7 @@ impl NativeClient {
 
         // The work monitor copies this command's environment after spawn.
         // Only the provider may inherit the selected credential.
-        command.env_remove("ANTHROPIC_API_KEY");
+        command.env_remove("ANTHROPIC_API_KEY").env_remove("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");
         let lease_pid=child.id();
         let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or(NativeError::Closed)?));
         let stdout = child.stdout.take().ok_or(NativeError::Closed)?;
