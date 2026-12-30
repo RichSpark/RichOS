@@ -429,8 +429,14 @@ impl Service {
                     .remove(id)
                     .ok_or_else(|| io::Error::other("Connect a Console key first."))?;
                 c.enabled = enabled;
-                if enabled && c.stopped != Some(Failure::Balance) {
-                    c.clear_stop();
+                if enabled {
+                    if c.stopped == Some(Failure::Balance) {
+                        // Re-enabling asks for a check, not a retry of the user's input.
+                        c.retry_at = Some(crate::util::now_millis());
+                        c.balance_minutes = 0;
+                    } else {
+                        c.clear_stop();
+                    }
                 }
                 c
             };
@@ -614,7 +620,7 @@ impl Service {
             let mut entries = self.credits.connections.lock().unwrap();
             if let Some(current) = entries.values_mut().find(|v| v.route == c.route
                 && v.stopped == Some(Failure::Balance) && v.retry_at == c.retry_at) {
-                current.balance_minutes = current.balance_minutes.max(1).saturating_mul(2).min(10);
+                current.balance_minutes = current.balance_minutes.saturating_mul(2).clamp(1, 10);
                 current.retry_at = Some(now + u64::from(current.balance_minutes) * 60_000);
                 if atomic_write(&self.cwd.join(FILE), &*entries).is_err() {
                     eprintln!("[richos] API balance check time could not be saved");
@@ -1294,6 +1300,20 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
         assert_eq!(status.history.changes[0].event, "balance");
         let due = status.connections["1"].retry_at.unwrap();
         s.check_balance_at(due, || true, |_| true);
+        assert_eq!(s.billing_account().id, key);
+    }
+
+    #[test]
+    fn api_credits_parity_toggle_checks_now() {
+        let root = Scratch::new();
+        let s = Service::open(root.path()).unwrap();
+        let key = fixture(&s, "1");
+        s.limit_reached("1", Some(now_millis() + 3_600_000));
+        s.credit_failed(&key, Failure::Balance);
+        s.set_api_credits("1", Some(false), None).unwrap();
+        s.set_api_credits("1", Some(true), None).unwrap();
+        assert!(s.balance_paused());
+        s.check_balance_at(now_millis(), || true, |_| true);
         assert_eq!(s.billing_account().id, key);
     }
 
