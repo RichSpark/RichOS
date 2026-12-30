@@ -54,7 +54,7 @@ async function project() {
   const source = name => fs.readFileSync(path.join(__dirname,name),"utf8");
   let blob, sample;
   const scope = {
-    window:{}, Blob,
+    window:{}, Blob, btoa, ArrayBuffer,
     Image:class { async decode() { assert.equal(this.src,"data:image/png;base64,iVBORw0KGgo="); } },
     createImageBitmap:async image=>({decoded:image.src}),
     document:{createElement:()=>({getContext:()=>({drawImage(value){sample = value;}}),
@@ -67,8 +67,8 @@ async function project() {
           data = structuredClone(data);
         } else assert.equal(transfer,undefined);
         if (!this.realm) {
-          const realm = {THREE, placeFurniture:furniture, createImageBitmap:x=>x,
-                         postMessage:value=>this.onmessage({data:value})};
+          const realm = {THREE, TextEncoder, placeFurniture:furniture, createImageBitmap:x=>x,
+                         postMessage:value=>this.onmessage({data:value.scene ? structuredClone(value) : value})};
           realm.self = realm;
           vm.runInNewContext(await blob.text(), realm);
           this.realm = realm;
@@ -100,6 +100,33 @@ async function project() {
     assert.ok(Math.abs(box.min.y)<1e-5);
     assert.ok(box.max.y>1.25);
   }
+  const trace = source("../../../engine/skills/richplace/starter/trace.js");
+  await scope.window.placeSetup({
+    files:{picture:"iVBORw0KGgo="}, first:4, frames:3, trace:true,
+    scripts:[trace,`
+      const world = new THREE.Scene(), mat = new THREE.MeshStandardMaterial();
+      const block = new THREE.Mesh(new THREE.BoxGeometry(),mat);
+      const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1,1,18,18),mat);
+      cloth.userData.deform = true;
+      world.add(block,cloth);
+      function frame(first,frames) {
+        return traceScene({world,first,frames,sub:1,pose(t){
+          block.position.x=t;
+          cloth.geometry.attributes.position.setZ(0,t*.5);
+          return {eye:[0,1,3],target:[0,1,0],fov:50};
+        }});
+      }`]
+  });
+  const bytes = Buffer.from(await scope.window.placeFrame(0),"base64");
+  assert.equal(bytes.toString("ascii",0,4),"LOOK");
+  const start = bytes.readUInt32LE(4)+8;
+  const header = JSON.parse(bytes.toString("utf8",8,start));
+  assert.equal(header.cams.length,3);
+  assert.equal(header.objects[0].move[44],6);
+  const cache = start+header.counts.v*32+header.counts.i*4;
+  assert.equal(bytes.length,cache+19*19*20*3);
+  assert.equal(bytes.readFloatLE(cache+8),2);
+  assert.equal(bytes.readFloatLE(cache+19*19*20*2+8),3);
 }
 project().catch(error=>{ console.error(error); process.exitCode = 1; });
 

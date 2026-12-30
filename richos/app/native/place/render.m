@@ -79,7 +79,8 @@ int richos_render_place(const char *program, size_t length) {
         PlaceRenderer *renderer = [PlaceRenderer new];
         renderer.page = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720) configuration:config];
         renderer.page.navigationDelegate = renderer;
-        renderer.count = frames;
+        // traceScene returns the entire shot as one geometry buffer.
+        renderer.count = [data[@"trace"] boolValue] ? 1 : frames;
         renderer.data = data;
         renderer.program = [[NSString alloc] initWithBytes:program length:length encoding:NSUTF8StringEncoding];
         [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; worker-src blob:; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'\"><body>" baseURL:nil];

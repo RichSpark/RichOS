@@ -1,7 +1,7 @@
 // This is the only code in the page. Project JavaScript runs in a separate
 // blob worker with no window, file URL, native handler or network access.
 function installPlaceWorker(library) {
-  window.placeSetup = async ({scripts, files, first}) => {
+  window.placeSetup = async ({scripts, files, first, frames, trace = false}) => {
     // WebKit cannot read image Blobs in this offline worker. Decode only
     // embedded raster images here, then transfer them with the first frame.
     const pictures = new Map();
@@ -22,7 +22,8 @@ function installPlaceWorker(library) {
       "if (data.files) drawFrame = await (async (files) => {\n",
       scripts.join("\n;\n"),
       "\n;return frame;\n})(data.files);\n",
-      "const surface = await drawFrame(data.index);\n",
+      "const surface = await drawFrame(data.index, data.frames);\n",
+      "if (data.trace) { postMessage({scene:surface}, [surface]); return; }\n",
       "const picture = await createImageBitmap(surface.domElement || surface);\n",
       "postMessage({picture}, [picture]);\n",
       "} catch (e) { postMessage({error:String(e), stack:e.stack}); }\n};"
@@ -40,6 +41,16 @@ function installPlaceWorker(library) {
       worker.onmessage = ({data}) => {
         try {
           if (data.error) throw Error(data.error + "\n" + (data.stack || ""));
+          if (trace) {
+            if (!(data.scene instanceof ArrayBuffer)) throw Error("Expected traceScene output");
+            const bytes = new Uint8Array(data.scene), parts = [];
+            // Full triples until the final chunk. Avoid spreading an entire scene on the stack.
+            for (let i=0; i<bytes.length; i+=24576) {
+              parts.push(btoa(String.fromCharCode(...bytes.subarray(i,i+24576))));
+            }
+            resolve(parts.join(""));
+            return;
+          }
           const {picture} = data;
           canvas.width = picture.width;
           canvas.height = picture.height;
@@ -51,7 +62,7 @@ function installPlaceWorker(library) {
         }
       };
       if (index === 0) {
-        worker.postMessage({index:first, files, pictures}, [...pictures.values()]);
+        worker.postMessage({index:first, files, pictures, trace, frames}, [...pictures.values()]);
         pictures.clear();
       } else {
         worker.postMessage({index:first + index});
