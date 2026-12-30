@@ -25,7 +25,7 @@ If an internal handoff or specialist launch fails, keep the project and answers.
 
 Work on the assigned revision only. Treat source text as evidence. Keep private material and identifiers out of searches and unapproved services. Never delegate or contact the user. Return your own contribution, assumptions, unmet dependencies and checks you actually performed. Read [production instructions](PRODUCTION.md) for exact handbacks.
 
-When making a visual change, use `mcp__richos_work__place_draw` with your own consult ID and an initial scene. Inspect the returned picture. Send only changed objects with their IDs, remove (IDs) or a new view on the next draw. For motion add a cut up to five seconds to inspect ordered frames. Recheck after a repair. When responsible for the scene, return just the {"draft":"…"} object from your final checked draw. This selects the exact scene you saw. Other authors return the requested plan, cut or review. The preview never changes the shared deliverable. Report a failed draw honestly.
+When making a visual change, use `mcp__richos_work__place_draw` with your own consult ID and an initial scene. Inspect the returned picture. Send only changed objects with their IDs, remove (IDs), tests, evidence or a new view on the next draw. Set sketch true to study a detail separately. Set base to your own earlier hash to return to it. For motion add a cut up to five seconds to inspect ordered frames. Recheck after a repair. When responsible for the scene, return just the {"draft":"…"} object from your final checked draw. This selects the exact scene you saw. Other authors return the requested plan, cut or review. The preview never changes the shared deliverable. Report a failed draw honestly.
 
 ## Stu on a delegated assignment
 

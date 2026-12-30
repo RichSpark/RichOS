@@ -128,7 +128,8 @@ def clearances(scene):
             vector(point)
         vector(trial["size"], .0001)
         moving = set(trial.get("moving", []))
-        require(moving <= objects.keys(), "unknown moving part")
+        require(moving <= objects.keys(), "unknown moving part in " + task + ": " +
+                ", ".join(str(name)[:96] for name in list(moving - objects.keys())[:4]))
         margin = trial.get("uncertainty", 0)
         require(number(margin, 0, 100), "invalid measurement range")
         collisions = []

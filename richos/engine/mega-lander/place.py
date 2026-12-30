@@ -475,10 +475,14 @@ def produce(app, scope, obligation, job, inputs):
         return candidate
 
 
-DRAW = {"name": "place_draw", "description": "Inspect your RichPlace work. Send an initial data-only scene, then just changed objects, removals or view. Optional cut up to five seconds. Use only your own consult ID.",
+DRAW = {"name": "place_draw", "description": "Inspect your RichPlace work. Send an initial scene, then changed objects, tests, evidence or view. Set sketch true for a side study. Set base to your earlier draft or sketch hash to restore it. Optional cut up to five seconds. Use only your own consult ID.",
         "inputSchema": {"type": "object", "required": ["receipt"], "additionalProperties": False,
                         "properties": {
                             "receipt": {"type": "string"}, "scene": {"type": "object"},
+                            "base": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                            "sketch": {"type": "boolean"},
+                            "tests": {"type": "array", "items": {"type": "object"}},
+                            "evidence": {"type": "string"},
                             "view": {"type": "object"}, "cut": {"type": "object"},
                             "objects": {"type": "array", "items": {"type": "object"}},
                             "remove": {"type": "array", "items": {"type": "string"}}}}}
@@ -508,8 +512,9 @@ def scene_key(scene):
 def revise_scene(scene, args):
     if not scene:
         raise ValueError("start with a scene")
-    if "view" in args:
-        scene["view"] = args["view"]
+    for key in ("view", "tests", "evidence", "sky"):
+        if key in args:
+            scene[key] = args[key]
     if "objects" in args or "remove" in args:
         objects = {o["id"]: o for o in scene["objects"]}
         if len(objects) != len(scene["objects"]):
@@ -540,8 +545,30 @@ def draw(app, scope, args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("a draw is in progress. Continue independent work first") from exc
-        initial = args.get("scene") or (app.bounded(path) if path.exists() else None)
-        scene = revise_scene(initial, args)
+        def sketch(key):
+            if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                raise ValueError("use your returned draft or sketch hash")
+            return directory / (identity + "." + key + ".sketch")
+
+        previous = app.bounded(path) if path.exists() else None
+        initial = previous
+        if "base" in args:
+            key = args["base"]
+            saved = sketch(key)
+            if not saved.exists():
+                raise ValueError("that sketch is unavailable on this assignment")
+            initial = app.bounded(saved)
+            if scene_key(initial) != key:
+                raise ValueError("that sketch is unavailable on this assignment")
+        update = args.get("scene", {})
+        if "objects" in update and "view" in update and "evidence" in update:
+            initial = update
+        elif update:
+            # A tests-only scene used to discard the shell and fail with 'view'.
+            args = {**update, **args}
+        if not initial:
+            raise ValueError("start with a complete scene including evidence, view and objects")
+        scene = revise_scene(dict(initial), args)
         if len(json.dumps(scene, ensure_ascii=False).encode()) >= 1024 * 1024:
             raise ValueError("simplify the scene before saving a draft")
         inputs = {"mode": "preview", "scene": scene}
@@ -561,10 +588,17 @@ def draw(app, scope, args):
                 pictures = [build / image]
             checks = media.clearances(scene)
             active()
-            app.save(path, scene)
+            key = scene_key(scene)
+            # Side studies never change the scene selected for delivery. A
+            # maker can return to an earlier picture without retyping geometry.
+            saved = sketch(key)
+            if not saved.exists():
+                app.save(saved, scene)
+            if not args.get("sketch"):
+                app.save(path, scene)
             blocks = [{"type": "image", "mimeType": "image/jpeg" if count else "image/png",
                        "data": base64.b64encode(p.read_bytes()).decode("ascii")} for p in pictures]
-            blocks.append({"type": "text", "text": json.dumps({"draft": scene_key(scene)})})
+            blocks.append({"type": "text", "text": json.dumps({"sketch" if args.get("sketch") else "draft": key})})
             if checks:
                 blocks.append({"type": "text", "text": json.dumps(checks, ensure_ascii=False)})
             return blocks

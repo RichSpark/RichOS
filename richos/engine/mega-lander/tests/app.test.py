@@ -256,6 +256,24 @@ class DesktopWork(unittest.TestCase):
         with patch.object(self.app, "load", return_value=media), patch.object(media, "frames", side_effect=frame):
             result = self.call("place_draw", dict(receipt=worker["id"], scene=scene))
             self.assertEqual(result[0], {"type":"image","mimeType":"image/png","data":"aW1hZ2U="})
+            def draw(**args):
+                response = self.call("place_draw", dict(receipt=worker["id"], **args))
+                return json.loads(response[1]["text"])
+            shell = json.loads(result[1]["text"])
+            study = draw(scene=dict(scene, evidence="Side study"), sketch=True)
+            self.assertEqual(set(study), {"sketch"})
+            self.assertEqual(draw(), shell)
+            test = dict(task="Stand", path=[[1,1,1]], size=[.3,1,.3])
+            changed = draw(scene={"tests":[test]})
+            self.assertNotEqual(changed, shell)
+            checked = media.frames.call_args.args[1]["scene"]
+            self.assertEqual(checked["objects"], scene["objects"])
+            self.assertEqual(checked["tests"], [test])
+            self.assertEqual(draw(base=study["sketch"]), {"draft":study["sketch"]})
+            self.assertEqual(draw(base=shell["draft"]), shell)
+            for invalid in ("../other", "f"*64):
+                with self.assertRaisesRegex(ValueError, "sketch"):
+                    draw(base=invalid)
             # A detailed scene can exceed the text answer bound. Hand back the
             # exact approved draft, keeping the author's final change intact.
             parts = [dict(scene["objects"][0], id=f"part{i}", finish="paint", state="both") for i in range(850)]
