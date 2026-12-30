@@ -50,7 +50,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.richos.android.BuildConfig
 import dev.richos.android.core.AppState
+import dev.richos.android.core.Echoes
+import dev.richos.android.core.Session
 import dev.richos.android.core.Theme
 import dev.richos.android.design.phoneTheme
 import dev.richos.android.platform.NotificationTaps
@@ -69,8 +72,41 @@ import dev.richos.android.ui.RichApp
 import dev.richos.android.ui.model.ScreenModel
 import dev.richos.android.ui.toAction
 
+/** Counts from the cold-start files. The live connection must belong to that same pairing. */
+internal fun labState(saved: Session, live: AppState): org.json.JSONObject {
+    val origin = saved.pairing.apiBase.orEmpty().trimEnd('/')
+    val paired = saved.paired && live.paired && origin.isNotBlank() &&
+        origin == live.pairing.apiBase?.trimEnd('/') && !saved.pairing.deviceId.isNullOrBlank() &&
+        saved.pairing.deviceId == live.pairing.deviceId
+    return org.json.JSONObject()
+        .put("paired", paired)
+        .put("online", paired && live.online)
+        .put("companies", saved.chats.companies.size)
+        .put("chats", saved.threads.size)
+        .put("cachedChats", saved.cache.size)
+        .put("largestCachedRows", saved.cache.values.maxOfOrNull { it.size } ?: 0)
+        .put("showingList", saved.chats.list && live.chats.enabled && live.chats.list)
+        .put("originSha256", Echoes.sha256Hex(origin))
+}
+
 /** The single activity (build plan §3.3). Edge to edge; Compose draws everything. */
 class MainActivity : ComponentActivity() {
+    // Only a running test copy can answer the speed check. No work on launch or resume.
+    override fun dump(prefix: String, fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
+        if ((BuildConfig.DEBUG || BuildConfig.APPLICATION_ID == "dev.richos.connect.perf") &&
+            args?.contains("richconnect-lab-state") == true) {
+            if (!hasWindowFocus() || lifecycle.currentState != Lifecycle.State.RESUMED) return
+            val live = richStore.states.value ?: return
+            val saved = try {
+                kotlinx.coroutines.runBlocking { LocalSessionStore(java.io.File(filesDir, "core")).read() }
+            } catch (_: java.io.IOException) { return }
+            // Reply only to the supplied dumpsys descriptor, never to Android's log.
+            writer.write("RICHCONNECT_LAB " + labState(saved, live) + "\n")
+            return
+        }
+        super.dump(prefix, fd, writer, args)
+    }
+
     private var resumeGeneration by mutableIntStateOf(0)
     override fun onResume() {
         super.onResume()

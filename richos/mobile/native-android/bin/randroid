@@ -613,9 +613,9 @@ PY
       fi
       # The seeded conversation on a release build goes through its debuggable twin (install -r only,
       # the app's data kept). Built here, before the phone is held, unless one was given or the run
-      # measures whatever the app holds.
+      # measures a paired lab or whatever the app holds.
       case " ${extra[*]} $* " in
-        *" --seed-twin "*|*" --conversation as-installed "*|*" --conversation=as-installed "*) ;;
+        *" --lab "*|*" --lab="*|*" --seed-twin "*|*" --conversation as-installed "*|*" --conversation=as-installed "*) ;;
         *) local twin; twin="$(build_twin)" || exit $?
            extra+=(--seed-twin "$twin") ;;
       esac
