@@ -28,6 +28,7 @@ import org.junit.Assert.assertEquals
 @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h806dp-xhdpi")
 class ChatNavigationTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val images = org.junit.rules.TemporaryFolder()
 
     private var screen by mutableStateOf<AppState?>(null)
     private fun show() = runBlocking {
@@ -67,11 +68,16 @@ class ChatNavigationTest {
     }
 
     @Test fun aPictureAndItsFileNameAreOneOpenAction() {
+        val preview = images.newFile("preview.jpg")
+        preview.outputStream().use {
+            android.graphics.Bitmap.createBitmap(16, 12, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it)
+        }
         val file = RichFile("aerial", "Aerial view.jpg", "JPG", meta = "JPG · 233 KB")
         val events = mutableListOf<dev.richos.android.ui.UiEvent>()
         compose.setContent {
             RichTheme(Theme.LIGHT) {
-                RichFileRows(listOf(RichFileCard(file, null, "preview.jpg")), { events.add(it) })
+                RichFileRows(listOf(RichFileCard(file, null, preview.path)), { events.add(it) })
             }
         }
         compose.onAllNodes(hasClickAction()).assertCountEquals(1)
