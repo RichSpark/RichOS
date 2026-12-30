@@ -1506,11 +1506,11 @@ impl CallFiling {
         })
     }
 
-    /// A held call with an open question, for the phone's list (`call:<id>`, its title).
-    pub fn phone_threads(&self) -> Vec<(String, String)> {
+    /// A held call with an open question, for the phone's list (`call:<id>`, title and time of the notes).
+    pub fn phone_threads(&self) -> Vec<(String, String, u64)> {
         let calls = cf::read_calls(&self.corpus());
         calls.calls.iter().filter(|c| c.question.is_some() && c.held())
-            .map(|c| (questions::call_thread(&c.id), c.title.clone())).collect()
+            .map(|c| (questions::call_thread(&c.id), c.title.clone(), c.starts_at)).collect()
     }
 
     /// What the phone shows for a held call: the line, its notes and the open question, in the

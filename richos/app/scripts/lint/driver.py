@@ -26,7 +26,7 @@ import timeout_rules
 
 ROOT = Path(__file__).resolve().parents[4]
 BASE = APP + "scripts/lint/baselines/"
-# Seconds of Tauri Clippy's OWN work; waiting for Cargo's lock is not counted (rust.LOCK_WAIT).
+# Tauri lint time excludes the Cargo lock and dependency build measured in rust.run_cargo.
 TAURI_CAP = 180
 RULES = {**process_rules.RULES,**timeout_rules.RULES, **advisory_rules.RULES, **dialect.RULES, **suite_rules.RULES,
          **load_rules.RULES, **lock_rules.RULES}
@@ -421,23 +421,25 @@ def fast_was_run(path, run_id):
 def tauri(root, args, rows, tools, report):
     started = time.monotonic()
     deadline = started + TAURI_CAP
-    clock = {"lock_wait": 0.0}
-    print(f"Tauri Clippy running ({TAURI_CAP}-second cap on its own work; waiting for Cargo's "
-          "lock is reported, not counted)", flush=True)
+    clock = {"lock_wait": 0.0, "build": 0.0}
+    print(f"Tauri Clippy running ({TAURI_CAP}-second cap on its own work; Cargo lock wait "
+          "and dependency build timed separately)", flush=True)
     counts, diagnostics = rust.collect(root, rust.TAURI, deadline, clock)
     report["tauri"] = dict(seconds=time.monotonic() - started, lock_wait_seconds=clock["lock_wait"],
-                           counts=counts, diagnostics=diagnostics)
+                           build_seconds=clock["build"], counts=counts, diagnostics=diagnostics)
     if clock["lock_wait"]:
         print(f"Tauri Clippy waited {clock['lock_wait']:.1f}s for Cargo's lock (not counted in its cap)",
               flush=True)
+    if clock["build"]:
+        print(f"Tauri dependencies built in {clock['build']:.1f}s before linting", flush=True)
     summarize("Tauri Clippy", counts, diagnostics)
     actual = record({"clippy": rust.TAURI}, tools, rust.lint_rules(root),
                     {p: r for p, r in rows.items() if r["language"] == "rust"}, counts)
     enforce(root, "tauri", actual, args)
-    if time.monotonic() >= deadline + clock["lock_wait"]:
+    if time.monotonic() >= deadline + clock["lock_wait"] + clock["build"]:
         raise TimeoutError("Tauri Clippy deadline expired")
     report["tauri"] = dict(seconds=time.monotonic() - started, lock_wait_seconds=clock["lock_wait"],
-                           counts=counts, diagnostics=diagnostics)
+                           build_seconds=clock["build"], counts=counts, diagnostics=diagnostics)
     remember_counts(root, "tauri", tools, counts)
 
 
@@ -509,11 +511,11 @@ def main(argv=None):
         print(f"Lint passed in {time.monotonic() - started:.2f}s", flush=True)
         return 0
     except (Refusal, OSError, ValueError, subprocess.TimeoutExpired, subprocess.CalledProcessError, TimeoutError) as exc:
-        if isinstance(exc, TimeoutError) and "Cargo's lock" in str(exc):
+        if isinstance(exc, TimeoutError) and str(exc).startswith("Cargo"):
             message = f"lint deadline refused: {exc}; launched work stopped"
         elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
             message = (f"lint deadline refused: Tauri cap {TAURI_CAP} seconds of Clippy's own work "
-                       "(waiting for Cargo's lock not counted); launched work stopped"
+                       "(Cargo lock wait and dependency build excluded); launched work stopped"
                        if args.all else "lint command deadline expired; launched work stopped")
         else:
             message = str(exc)
