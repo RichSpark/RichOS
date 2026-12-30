@@ -47,6 +47,7 @@ class Media(unittest.TestCase):
 import json,sys
 args=json.load(sys.stdin)
 assert args["trace"] and args["first"]==4 and args["frames"]==1
+assert "detail.jpg" not in args["files"]
 sys.stdout.buffer.write(b"LOOKscene")
 """)
             helper.write_text("""#!/usr/bin/env python3
@@ -55,7 +56,7 @@ from pathlib import Path
 scene,config=map(Path,sys.argv[1:])
 assert scene.read_bytes()==b"LOOKscene"
 options=json.loads(config.read_text())
-assert options["textures"]=={"a.png":"abc"} and options["frames"]==1
+assert options["textures"]=={"a.png":"abc","detail.jpg":"map"} and options["frames"]==1
 if options["samples"]==2:
     sys.exit("bad scene")
 sys.stdout.buffer.write(bytes([187,62,42,255])*options["width"]*options["height"])
@@ -65,7 +66,7 @@ sys.stdout.buffer.write(bytes([187,62,42,255])*options["width"]*options["height"
             with patch.dict(os.environ, RICHOS_RESOURCE_READER=str(reader)):
                 def render(name, **options):
                     media.draw(["source"], {"a.png":"abc","other.js":"def"}, 4, 12, root/name, active,
-                               trace=dict(width=64, height=48, **options))
+                               trace=dict(width=64, height=48, **options), textures={"detail.jpg":"map"})
                 render("view.png")
                 rgb = subprocess.check_output([*media.FFMPEG, "-i", str(root/"view.png"), "-pix_fmt", "rgb24",
                                                "-f", "rawvideo", "-"])

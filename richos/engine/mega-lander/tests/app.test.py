@@ -191,8 +191,10 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual((root/"notes.md").read_text(), note)
             with self.assertRaisesRegex(ValueError, "new assignment"):
                 project("revision", continue_from="fixture-task")
-        def draw(scripts, assets, first, frames, output, active, *, trace=None):
+        def draw(scripts, assets, first, frames, output, active, *, trace=None, textures=None):
             if trace is not None:
+                self.assertEqual(assets, {})
+                self.assertEqual(textures, {"grain.png":"bWFw"})
                 output.write_bytes(str(trace["samples"]).encode())
             else:
                 output.write_bytes(b"full picture")
@@ -202,7 +204,11 @@ class DesktopWork(unittest.TestCase):
             self.assertTrue(pixels.call_args.kwargs["preview"])
             self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
             self.assertEqual((root/"detail.png").read_bytes(), b"full picture")
-            project(scripts=["trace.js"], trace={"samples":7}, output="traced.png")
+            (root/"grain.png").write_bytes(b"map")
+            project(scripts=["trace.js"], trace={"samples":7, "textures":["grain.png"]}, output="traced.png")
+            for invalid in ("../grain.png", "studio.js", "missing.png"):
+                with self.assertRaises(ValueError):
+                    project(scripts=["trace.js"], trace={"textures":[invalid]}, output="traced.png")
             self.assertEqual((root/"traced.png").read_bytes(), b"7")
             pixels.side_effect = ValueError("unreadable picture")
             with self.assertRaisesRegex(ValueError, "unreadable picture"):

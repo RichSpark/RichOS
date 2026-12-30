@@ -157,7 +157,7 @@ def encode(renderer, source, output, count, active):
         stop(encoder)
 
 
-def draw(scripts, assets, first, count, output, active, *, trace=None):
+def draw(scripts, assets, first, count, output, active, *, trace=None, textures=None):
     binary = os.environ.get("RICHOS_RESOURCE_READER")
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
     still = output.suffix == ".png"
@@ -165,6 +165,9 @@ def draw(scripts, assets, first, count, output, active, *, trace=None):
     count = 1 if still else count
     require(0 < count <= 180 * 24, "render a positive stretch within three minutes")
     settings = trace_settings(trace, assets, count, still) if trace is not None else None
+    if settings and textures:
+        # Material maps used only by Metal need no WebKit or ImageBitmap copy.
+        settings["textures"].update(textures)
     payload = json.dumps(dict(scripts=scripts, files=assets, first=first, frames=count, trace=bool(settings))).encode()
     require(len(payload) <= 24 * 1024 * 1024, "oversized renderer input")
     active()

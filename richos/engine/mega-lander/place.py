@@ -186,7 +186,22 @@ def work(root, state, thread, args, media, active):
                 else:
                     source = [read(local(root, n)).decode() for n in args["scripts"]]
                     files = {n:base64.b64encode(read(local(root, n))).decode() for n in args.get("assets", [])}
-                    options = {"trace":args["trace"]} if "trace" in args else {}
+                    options = {}
+                    if "trace" in args:
+                        trace = args["trace"].copy()
+                        names = trace.pop("textures", [])
+                        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                            raise ValueError("trace.textures takes project file names")
+                        options["trace"] = trace
+                        if names:
+                            textures = {}
+                            for name in dict.fromkeys(names):
+                                active()
+                                path = local(root, name)
+                                if path.suffix.lower() not in (".png", ".jpg", ".jpeg") or not path.is_file():
+                                    raise ValueError("use PNG or JPEG textures from this project")
+                                textures[name] = base64.b64encode(path.read_bytes()).decode()
+                            options["textures"] = textures
                     media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active, **options)
                 preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
                 active()
@@ -249,6 +264,6 @@ DRAW = {"name":"place_draw",
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
-            "trace":{"type":"object", "description":"Metal path tracing with trace.js. Optional width, height, samples, warm, cell and lighting state. See PRODUCTION.md."},
+            "trace":{"type":"object", "description":"Metal path tracing with trace.js. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}
