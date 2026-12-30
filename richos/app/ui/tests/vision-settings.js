@@ -30,9 +30,8 @@ const said = (page) => page.locator("#vs-now").innerText();
   const { webkit } = loadPlaywright();
   const browser = await webkit.launch();
   const run = createRun("vision-settings");
-  const check = run.check;
 
-  await check("asks before each job until something else was allowed", async () => {
+  await run.check("asks before each job until something else was allowed", async () => {
     const { page, row } = await sheet(browser, {});
     assertEqual([row, await said(page)], ["Asks before each job", "Rich asks before each job."]);
     assert(await page.locator("#vs-end").isHidden(), "nothing to end");
@@ -44,7 +43,7 @@ const said = (page) => page.locator("#vs-now").innerText();
     [{ allowed: "time", until: "5:12 PM", seconds: 7200 }, "Allowed until 5:12 PM", "Rich uses your Mac without asking until 5:12 PM."],
     [{ allowed: "always" }, "Always allowed", "Rich always uses your Mac without asking."],
   ]) {
-    await check(row + ", ended in one press", async () => {
+    await run.check(row + ", ended in one press", async () => {
       const open = await sheet(browser, state);
       assertEqual([open.row, await said(open.page)], [row, sentence]);
       await open.page.click("#vs-end");
@@ -59,7 +58,7 @@ const said = (page) => page.locator("#vs-now").innerText();
     });
   }
 
-  await check("an end that could not be saved says that it is still in force and can be pressed again", async () => {
+  await run.check("an end that could not be saved says that it is still in force and can be pressed again", async () => {
     const { page } = await sheet(browser, { allowed: "always", cannotSave: 1 });
     await page.click("#vs-end");
     await page.waitForSelector("#vs-error:not([hidden])");
@@ -71,7 +70,17 @@ const said = (page) => page.locator("#vs-now").innerText();
     await page.close();
   });
 
-  await check("the popup is brought back", async () => {
+  await run.check("a press beside the sheet closes it once it is let go there", async () => {
+    const { page } = await sheet(browser, {});
+    await page.mouse.move(300, 100);
+    await page.mouse.down();
+    assert(await page.locator("#vision-settings").isVisible(), "still open while the button is down");
+    await page.mouse.up();
+    assert(await page.locator("#vision-settings").isHidden(), "closed");
+    await page.close();
+  });
+
+  await run.check("the popup is brought back", async () => {
     const { page } = await sheet(browser, { show: "nothing" });
     assertEqual(await page.locator("#vs-nothing").getAttribute("aria-pressed"), "true");
     await page.click("#vs-popup");
@@ -80,14 +89,14 @@ const said = (page) => page.locator("#vs-now").innerText();
     await page.close();
   });
 
-  await check("a time that runs out is said without a press", async () => {
+  await run.check("a time that runs out is said without a press", async () => {
     const { page } = await sheet(browser, { allowed: "time", until: "5:12 PM", seconds: 1 });
     await page.evaluate(() => window.RichBridge.invoke("vision_ask_each_job", {}));
     await page.waitForFunction(() => document.getElementById("vs-now").textContent === "Rich asks before each job.");
     await page.close();
   });
 
-  await check("no call of a page gives it", () => {
+  await run.check("no call of a page gives it", () => {
     const source = fs.readFileSync(path.join(__dirname, "../../src-tauri/src/vision.rs"), "utf8");
     const calls = [...source.matchAll(/^pub fn (vision_\w+)\(/gm)].map((m) => m[1]);
     assertEqual(calls.sort(), ["vision_allowed", "vision_ask_each_job", "vision_chart", "vision_form", "vision_open_draft", "vision_show", "vision_stop"]);
@@ -95,8 +104,8 @@ const said = (page) => page.locator("#vs-now").innerText();
   });
 
   await browser.close();
-  process.exit(run.report() > 0 ? 1 : 0);
+  if (run.report()) process.exitCode = 1;
 })().catch((e) => {
   console.error(e);
-  process.exit(1);
+  process.exitCode = 1;
 });

@@ -96,7 +96,7 @@ async function main() {
       // RichCleaner shares RichScribe's key and sits immediately after its settings
       // row. Both remain together in Working with Rich, before the phone entry.
       const order = await page.locator("#set-menu button.bugbtn").evaluateAll(b => b.map(x => x.id));
-      assertEqual(order.slice(order.indexOf("set-dictation-open"),order.indexOf("set-phone-open")+1),["set-dictation-open","set-cleaner-open","set-phone-open"],"RichScribe and RichCleaner stay adjacent before the phone entry");
+      assertEqual(order.slice(order.indexOf("set-dictation-open"),order.indexOf("set-phone-open")+1),["set-dictation-open","set-cleaner-open","set-vision-open","set-phone-open"],"RichScribe and RichCleaner stay adjacent, RichVision (round 173) after them, before the phone entry");
       assertEqual(await page.evaluate(() => document.getElementById("set-dictation-open").closest(".sm-col").querySelector(".sm-group").textContent), "Working with Rich", "in the Working with Rich column");
       seen.push(want);
       await page.close();

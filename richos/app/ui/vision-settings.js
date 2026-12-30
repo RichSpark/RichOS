@@ -79,7 +79,7 @@
     }
     document.body.appendChild(sheet);
     $("vs-close").addEventListener("click", close);
-    sheet.addEventListener("pointerdown", (e) => { if (e.target === sheet) close(); });
+    sheet.addEventListener("click", (e) => { if (e.target === sheet) close(); });
     $("vs-end").addEventListener("click", async () => {
       say("");
       try { await bridge.invoke("vision_ask_each_job", {}); } catch (e) { say(String(e)); }
