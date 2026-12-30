@@ -250,17 +250,20 @@ pub fn speakable(raw: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     let mut at_line_start = true;
+    let mut pause_after_line = false;
     while i < chars.len() {
         let c = chars[i];
         if at_line_start {
             // Heading hashes, blockquote arrows, bullet markers.
             if c == '#' || c == '>' {
+                pause_after_line |= c == '#';
                 i += 1;
                 continue;
             }
             if (c == '-' || c == '*' || c == '+')
                 && chars.get(i + 1).map(|n| n.is_whitespace()).unwrap_or(false)
             {
+                pause_after_line = true;
                 i += 2;
                 continue;
             }
@@ -273,6 +276,7 @@ pub fn speakable(raw: &str) -> String {
                 if matches!(chars.get(j), Some('.') | Some(')'))
                     && chars.get(j + 1).map(|n| n.is_whitespace()).unwrap_or(false)
                 {
+                    pause_after_line = true;
                     i = j + 2;
                     continue;
                 }
@@ -290,6 +294,15 @@ pub fn speakable(raw: &str) -> String {
                 continue;
             }
             '\n' | '\r' => {
+                // Phone playback speaks the whole reply. Preserve the pauses that
+                // streaming gets from sending headings and list items separately.
+                if pause_after_line && !at_line_start {
+                    out.truncate(out.trim_end().len());
+                    if !out.ends_with(['.', '!', '?', ':', ';', ',']) {
+                        out.push('.');
+                    }
+                }
+                pause_after_line = false;
                 out.push(' ');
                 at_line_start = true;
                 i += 1;
@@ -547,7 +560,8 @@ mod tests {
     fn markdown_machinery_is_never_spoken() {
         assert_eq!(speakable("**Q3** is _soft_ and `flagged`"), "Q3 is soft and flagged");
         assert_eq!(speakable("## The number"), "The number");
-        assert_eq!(speakable("## Today\n- One\n- Two"), "Today One Two");
+        assert_eq!(speakable("## Today\n- One\n- Two"), "Today. One. Two");
+        assert_eq!(speakable("## Steps\n1. **Start**\n2. Ready?\n- Finish\n\nNext paragraph."), "Steps. Start. Ready? Finish. Next paragraph.");
         assert_eq!(speakable("- Renegotiate Acme"), "Renegotiate Acme");
         assert_eq!(speakable("> he said no"), "he said no");
         assert_eq!(speakable("1. First thing"), "First thing");

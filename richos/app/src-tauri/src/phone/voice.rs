@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn hear_it_reads_the_words_and_counts_only_spoken_characters() {
         let reply = "## Opening hours\n- **See** [our hours](https://example.test)\n\n| Day | Opens |\n| :--- | ---: |\n| Monday | 9:00 |";
-        assert_eq!(playback_text(reply).unwrap(), "Opening hours See our hours Day, Opens. Monday, 9.");
+        assert_eq!(playback_text(reply).unwrap(), "Opening hours. See our hours. Day, Opens. Monday, 9.");
         let full = "é".repeat(2400);
         assert_eq!(playback_text(&format!("**{full}**")).unwrap(), full);
         assert!(playback_text(&format!("{full}!")).is_err());
