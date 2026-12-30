@@ -20,7 +20,7 @@ Identity is the lockfile, not a date. Regenerate after any dependency change and
 | `richos/app/crates/richdoctor/Cargo.lock` | `richos/app/crates/richdoctor` | `47c495f59f8d110e97bcbde7defa97cd56680647de0af7d27014e4ac3ee45db9` |
 | `richos/app/crates/richos-devtools/Cargo.lock` | `richos/app/crates/richos-devtools` | `6c65c04d1dd1fd3a1241bd481140e306e211ad1f05676536d292854f63b5a3ab` |
 | `richos/app/crates/richos-user-update/Cargo.lock` | `richos/app/crates/richos-user-update` | `118ddf8fa6c5ef1494cfa3a8e12aa7b29fc5ef973ef1253f897f8e0f2674b68c` |
-| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `9fe6a703f06108f4f0759adda74f335695afbbac7d2d9432a22560d554958f4f` |
+| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `fba84ea8f4df2220dc7a74c8b5a28d2cf1c26946f8fe7338303778438e3d6457` |
 | `richos/mobile/conformance/verifier/Cargo.lock` | `richos/mobile/conformance/verifier` | `5fc79b07648e75919d367f9b1e3e7e7e2ffe7ee85f93f063580ef0dd0a94445b` |
 | `richos/tools/native-claude-stdio/Cargo.lock` | `richos/tools/native-claude-stdio` | `3f99c5fc84319ab96697e7c2086644362f6d472ebd7825425753e52e0a43380e` |
 | `richos/tools/richfiles/archive/Cargo.lock` | `richos/tools/richfiles/archive` | `9abfc715f8ad400827fb993025c80d012dee7b71fe06792ffd09feb95c82c36f` |
