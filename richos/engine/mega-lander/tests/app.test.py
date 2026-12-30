@@ -153,24 +153,40 @@ class DesktopWork(unittest.TestCase):
             self.app.save(root/(identity+".json"), dict(schema=1, id=identity, status="run-ended",
                 request=request, consult_answer=answer, place=dict(revision=1, candidate=key)))
             return identity
-        required = [report(who) for who in ("placeeve","placewynn","placeruth","placezane")]
-        def accept(playback):
+        required = [report(who) for who in ("placeeve","placezane")]
+        required.append(report("placeruth", **{"pass":None, "observed":True, "evidence":"I prefer amber."}))
+        def accept(playback, **decision):
+            others = required+[report("placerhys", playback=playback)]
+            decision.setdefault("considered", others)
             return place.accept(host, root, obligation, job,
-                                dict(reviews=required+[report("placerhys", playback=playback)]))
+                                dict(reviews=others+[report("placewynn", **decision)]))
         observed = dict(watched=True, method="Test player at 1x", observation="The frame settles.", frame=25)
         for invalid in (True, "yes", {}, dict(observed, watched=False), dict(observed, frame=True),
                         dict(observed, frame=26), dict(observed, frame=-1), dict(observed, method="")):
             with self.assertRaises(ValueError):
                 accept(invalid)
         accept(observed)
-        # A negative review for another key must not hold the corrected cut.
+        with self.assertRaisesRegex(ValueError, "Wynn"):
+            accept(observed, considered=required)
+        with self.assertRaisesRegex(ValueError, "final decision"):
+            accept(observed, **{"pass":False})
+        # A mismatched key is not a review of these bytes.
         report("placeruth", "old", **{"key":"old-cut", "pass":False})
         accept(observed)
+        original = report("placeruth", "earlier", **{"key":"earlier-cut", "pass":False})
+        path = root/(original+".json")
+        record = self.app.bounded(path)
+        record["place"]["candidate"] = "earlier-cut"
+        self.app.save(path, record)
+        with self.assertRaisesRegex(ValueError, original):
+            accept(observed)
+        resolution = {original:"The new view shows the repaired opening."}
+        accept(observed, resolved=resolution)
         late = report("placezane", "late", **{"pass":False, "private":False})
         with self.assertRaisesRegex(ValueError, late):
             place.check_completion(host, self.scope, root, obligation, "Film.mp4")
         with self.assertRaisesRegex(ValueError, late):
-            accept(observed)
+            accept(observed, resolved={**resolution,late:"ignore the failure"})
 
     def test_richplace_awake_time_survives_sleep_revisions_and_restart(self):
         place = self.app.PLACE

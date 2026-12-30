@@ -278,12 +278,12 @@ def verify(candidate):
             raise ValueError("a RichPlace file changed. Rebuild and review before delivery.")
 
 
-def check_objections(app, root, obligation, candidate):
+def check_objections(app, root, obligation, candidate, resolved=None):
     # A hand-picked list of positive receipts cannot erase an observed failure.
     # The same check runs at completion in case a late objection arrived.
     for _, record in app.receipts(root):
-        if (record["request"]["obligation_id"] != obligation or
-                (record.get("place") or {}).get("candidate") != candidate["key"]):
+        reviewed = (record.get("place") or {}).get("candidate")
+        if record["request"]["obligation_id"] != obligation or not reviewed:
             continue
         answer = record.get("consult_answer") or {}
         if not answer.get("answered") or answer.get("truncated"):
@@ -292,10 +292,14 @@ def check_objections(app, root, obligation, candidate):
             review = json.loads(answer["message"])
         except ValueError:
             continue  # ordinary consultations can be prose
-        if (isinstance(review, dict) and review.get("key") == candidate["key"] and
+        if (isinstance(review, dict) and review.get("key") == reviewed and
                 (review.get("pass") is False or review.get("private") is False)):
-            raise ValueError("open RichPlace objection " + record["id"] +
-                             ". Correct the work or document the resolution in a revised source and recheck.")
+            if reviewed == candidate["key"]:
+                raise ValueError("open RichPlace objection " + record["id"] +
+                                 ". Correct the work and recheck the new version.")
+            if not isinstance(resolved, dict) or record["id"] not in resolved:
+                raise ValueError("document the recheck or withdrawal of " + record["id"])
+            app.text(resolved, record["id"], 2000)
 
 
 def check_playback(app, candidate, playback):
@@ -316,16 +320,23 @@ def accept(app, root, obligation, job, args):
     if not candidate or job["mode"] == "preview" or candidate["mode"] != job["mode"]:
         raise ValueError("a preview cannot close the project")
     verify(candidate)
-    check_objections(app, root, obligation, candidate)
+    decider = job["editor"] if job["size"] == "edit" else "placewynn"
     required = {job["editor"]} if job["size"] == "edit" else {"placeruth", "placezane", "placewynn"}
     if job["mode"] == "film":
         required.update(("placeeve", "placerhys"))
     reports = {}
+    decision = {}
     for identity in args.get("reviews", []):
         who, review = contribution(app, root, obligation, job, identity, reviewing=True)
-        if (review.get("key") != candidate["key"] or review.get("pass") is not True
-                or not app.text(review, "evidence", 8000)):
-            raise ValueError("repair the named issue before delivery")
+        if who in reports or who not in required or review.get("key") != candidate["key"]:
+            raise ValueError("supply one current report per required reviewer")
+        app.text(review, "evidence", 8000)
+        if who == decider:
+            if review.get("pass") is not True:
+                raise ValueError("missing final decision")
+            decision = review
+        elif review.get("pass") is not True and review.get("observed") is not True:
+            raise ValueError("return the independent observations or repair the named issue")
         if who == "placerhys" and job["mode"] == "film":
             check_playback(app, candidate, review.get("playback"))
         if who in ("placezane", job["editor"]) and review.get("private") is not True:
@@ -333,7 +344,15 @@ def accept(app, root, obligation, job, args):
         reports[who] = identity
     if required - reports.keys():
         raise ValueError("missing current checks from " + ", ".join(sorted(required - reports.keys())))
-    job["checked"] = dict(candidate, reviews=reports)
+    if job["size"] != "edit":
+        considered = decision.get("considered")
+        others = {identity for who, identity in reports.items() if who != decider}
+        if (not isinstance(considered, list) or not all(isinstance(i, str) for i in considered)
+                or sorted(considered) != sorted(others)):
+            raise ValueError("Wynn must consider the exact current independent reports")
+    resolved = decision.get("resolved", {})
+    check_objections(app, root, obligation, candidate, resolved)
+    job["checked"] = dict(candidate, reviews=reports, resolved=resolved)
     checkpoint(app, root, obligation, job)
     return job["checked"]
 
@@ -347,7 +366,7 @@ def check_completion(app, scope, root, obligation, answer):
             or result["key"] != job.get("candidate", {}).get("key")):
         raise ValueError("RichPlace results are still provisional")
     verify(result)
-    check_objections(app, root, obligation, result)
+    check_objections(app, root, obligation, result, result.get("resolved"))
     if any(path not in answer for path in result["deliver"]):
         raise ValueError("return all checked files to Rich")
     # richos_files.attach_file records the job's obligation as the turn for
