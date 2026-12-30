@@ -13,6 +13,8 @@ Start with the design author's intended hierarchy. Inspect value, silhouette and
 
 Warming every surface can destroy the difference between two finishes. Preserve a neutral reference and localize warmth to a motivated source. A bright window may dominate the actual improvement. Change viewpoint or exposure while keeping the view honest.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+After the animatic works, develop look frames from its actual camera views. Cover the hardest material, lighting and character problems in the planned shots. Use authorized references to establish the target. Separate the treatment from accidental changes to layout or possessions in a reference. Give Jade, Lux, Pip and Cole matched frames to work toward through Stu. Compare their renders with the target at delivery size before extending the treatment across the cut.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Blender manual · Materials](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

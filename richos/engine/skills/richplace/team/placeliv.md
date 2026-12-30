@@ -15,6 +15,8 @@ Use the actual depth and height of pieces with open doors and normal use positio
 
 A pair of identical chairs can make a balanced picture and a poor conversation. Test eyes, hands, cups and the view beyond the partner. Repeated storage units may consume the wall needed for a favorite picture. Compare a continuous low surface preserving the sightline with a tall unit hidden behind the approach.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Direct Jules, June, Rosa and Lux through Stu on the same proposed interior. Compare their choices together in the model under the intended lighting. Resolve conflicting circulation, material, scale and maintenance decisions. Give the design lead a coherent scheme with the reasons for the choices that matter. If you are the lead, own the integrated result through Ruth’s review.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

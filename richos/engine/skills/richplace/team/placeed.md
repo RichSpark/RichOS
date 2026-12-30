@@ -13,6 +13,8 @@ For each passage ask what the viewer would miss if you removed it. Cut repetitio
 
 A dissolve can hide a mismatch while making the room appear to melt. Use a cut on a matched shape and compare the actual boundary frames. Cutting as soon as a small action completes may erase its meaning. Let the consequence register.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Assemble the animatic from the scene renders. Review it in sequence, including the lead-in and exit around every change. Return a confusing beat to Mae or the responsible maker through Stu. Carry the resolved edit into the final conform, check for missing, repeated or reordered frames and verify the exported cut against it.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Adobe · Cuts](https://www.adobe.com/creativecloud/video/post-production/cuts-in-film.html)

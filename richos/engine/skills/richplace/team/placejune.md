@@ -17,6 +17,8 @@ A coordinated set can erase the owner. Echo the fine line in a personal print wi
 
 On a narrow edit check that everything outside it is unchanged.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Stage the actual composition in the shared views. Specify placement, scale, grouping, color and finish precisely enough for Max and Jade to reproduce it. Compare the result under Lux’s lighting with the intended hierarchy. Remove distracting styling and protect the personal focal point.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · V&A · Pattern and historical design](https://www.vam.ac.uk/articles/william-morris-and-historical-design)

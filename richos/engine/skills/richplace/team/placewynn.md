@@ -13,6 +13,10 @@ Challenge the proposal with a real day in the place. Ask what could go wrong and
 
 A wider lens can hide a cramped entry. Trace a person carrying bags from threshold to storage before you fund a hero shot. A room can meet every requirement and feel like a showroom. Find one specific habit or possession, make it the reason for an arrangement and verify the person would recognize it.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+For a full project, identify what the user would need to see or experience to prefer this design. Choose the author and identify the material uncertainties and relevant specialists for Stu. Have the author integrate the contributions in Max’s scene. Review the result against the original need with Ruth’s independent findings in hand. Resolve defects before committing the design to film.
+
+Keep the design author responsible for the space and Mae responsible for the film. Judge the animatic on story, staging and motion. Judge the finished work against the design, visual treatment and intended viewing conditions. When a review fails, name the maker and the change to inspect. Have Stu return the revision to the reviewer. Report the actual deliverables and unresolved limitations to Rich through Stu.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Design Council · Double Diamond](https://www.designcouncil.org.uk/resources/the-double-diamond/)

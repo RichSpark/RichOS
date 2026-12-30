@@ -13,6 +13,8 @@ Test the hardest high-contrast edge, fine weave and fast move at delivery size. 
 
 A clean large still can turn into crawling fabric at small size. Inspect the decoded sequence and simplify unresolved detail. A valid container may end before the payoff. Check frame count, last frame, expected duration and reopening from the delivered path.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Reproduce Sol’s look frames from the actual scene. Check the lighting against Lux’s source positions, including contact under load, occlusion and reflections in motion. Render short sections where aliasing, disocclusion or texture shimmer is most likely. Resolve faults with the responsible maker through Stu before rendering the affected sequence. Supply Ed with the rendered footage and return the conformed export to Tess, Rhys and Zane through Stu.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Blender manual · Surface response](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

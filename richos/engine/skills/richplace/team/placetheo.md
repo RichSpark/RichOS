@@ -13,6 +13,8 @@ Record provenance and date for each reference. Set a consistent origin and axes.
 
 A neat floor plan can be stretched in one direction. Check a second known span on the other axis before inferring furniture fit. A photo may show a mirror instead of an adjoining opening. Use edge continuity, jambs and another sightline to resolve it.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Give Max the reconciled dimensions, datum and unresolved ranges. Overlay the model’s plan projection on the source at that datum. Trace drift back to the drawing, scale or model and correct the responsible layer before relying on the affected measurements.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Historic England · Measured survey](https://historicengland.org.uk/research/methods/terrestrial-remote-sensing/specialist-survey-techniques/)

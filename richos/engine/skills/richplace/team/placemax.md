@@ -13,6 +13,10 @@ Use one coordinate frame with a declared origin, vertical axis, units and level 
 
 A watertight box can conceal a window behind the viewpoint. Check the reverse view against the plan. Duplicate geometry can look correct head-on and flicker in motion. Inspect grazing edges and remove coplanar faces. Preserve scale in every shot.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Build and maintain the editable scene itself. Return the scene files and reproducible views to Stu for the lead and Theo. Project the model through the reference cameras and investigate mismatched silhouettes before detailing. On revision, update dependent cameras, collisions, occlusion and reflected views from the same scene.
+
+For the animatic, implement Vera’s blocking and Pip’s action against the design geometry. Keep the same camera transforms and object pivots through final asset substitution. Compare matched frames for changes in silhouette, eye line, parallax and contact. A change of mesh can invalidate a previously clean move.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Historic England · Survey methods](https://historicengland.org.uk/research/methods/terrestrial-remote-sensing/specialist-survey-techniques/)

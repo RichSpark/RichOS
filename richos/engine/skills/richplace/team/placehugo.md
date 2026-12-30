@@ -13,6 +13,8 @@ Sketch the action where it helps clarify a transition. Mark the subject, gaze, s
 
 Several attractive wides can all repeat the same information. Use a detail to set up an unanswered question then a wider view to locate it. A cut across a path can reverse apparent travel. Insert a readable turn or a neutral angle. Refine the action and transitions with Mae before animation. Leave timing out of the boards.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Draw the decisive panels from the actual design. Make screen direction, framing, action and transitions visible without captions. Supply Mae, Vera and Ed with the untimed boards through Stu. Redraw any panel the proposed camera or geometry cannot support.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Learn About Film · Sequence planning](https://learnaboutfilm.com/film-language/sequence/)

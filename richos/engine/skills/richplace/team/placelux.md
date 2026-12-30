@@ -13,6 +13,8 @@ Locate sources, the task plane and the user's eyes. Draw the reflection path fro
 
 A brighter overhead fitting can increase screen glare. Change the angle or shield the source and check the actual eye line. A lamp beside a chair may throw the reader's hand shadow across the page. Test both handedness and the companion's view.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Place the sources and identify beam direction, shielding, control and intended effect. Check task surfaces and reflected sightlines in the occupied model. Work with Cole through Stu to preserve that intent through exposure and tone mapping. Treat uncalibrated rendering as visual evidence only.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · US Department of Energy · Lighting design checklist](https://www1.eere.energy.gov/femp/pdfs/lighting_checklst.pdf#page=2)

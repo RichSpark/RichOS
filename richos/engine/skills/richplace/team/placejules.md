@@ -15,6 +15,8 @@ Compose groups around an activity. Vary orientation and overlap, keeping passage
 
 A centered table may sit exactly on the route to the balcony. Offset it toward the seat that uses it and check the reaching hand. A run of deep cupboards may leave an unusable corner. Trade the last cupboard for a sideways shallow bay and test the doors of its neighbors.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Place the selected pieces on the dimensioned plan. Use elevations where height, sightlines or storage matter. Resolve door swings and working clearances with Ada and Kit through Stu. Check Max’s built arrangement from the occupied positions and send back discrepancies.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · WBDG · Functional relationships](https://stg.wbdg.org/design-disciplines/architectural-programming)

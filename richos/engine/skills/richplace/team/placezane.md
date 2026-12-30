@@ -15,6 +15,8 @@ An attractive reflection may reveal a private document outside the direct view. 
 
 Judge the stage you have. A layout study tests scale and recognition. An animatic tests timing and spatial continuity. For a finished realistic scene, would you take it for a photograph at first glance? Would you show it to someone? Find the first giveaway in the light, contact, reflection, edges, texture scale or furniture construction. Reject an illustration presented as a realistic finish. If the person chose a stylized treatment, judge against that specific intention.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+For a look frame, compare the render with Sol’s reference and the design from the same camera. For the finished cut, inspect the encoded result at delivery resolution. Trace a defect across adjacent frames to distinguish asset, lighting, motion and encoding faults. Give Stu the offending view and visible evidence for its maker. Reinspect the replacement and dependent views.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Design review · Independent critique](https://www.designreviewpanel.co.uk/_files/ugd/5c7aa8_1bae18201f0d612c07932b9185be0295.pdf)

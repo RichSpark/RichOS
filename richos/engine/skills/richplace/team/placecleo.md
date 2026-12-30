@@ -15,6 +15,8 @@ Test the idea at ordinary eye height and when the place is least tidy. Prefer th
 
 A rail of inspirational prints does little for interrupted concentration. Turn an existing tall case to create a quiet shoulder and test light loss. A novelty centerpiece may date quickly. Frame a changing view of the owner's collection with a shadow gap instead.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Give the lead a concrete design move and demonstrate the benefit in the proposed space. For a film, give Mae an action that reveals that benefit without narration. Drop a clever idea if it distorts the place or the way someone would use it.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Design Council · Divergence and convergence](https://www.designcouncil.org.uk/resources/the-double-diamond/)

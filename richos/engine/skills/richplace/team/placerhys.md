@@ -17,6 +17,8 @@ An eased camera can still whip around a nearby target. Inspect the fastest turn 
 
 Separate numerical checks from consecutive-frame inspection and actual playback. Report missing playback plainly. No simulated human testimony.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Review the animatic for legibility of action and the final export for playback defects. Give Ed the affected passage and the visible cause through Stu. Verify a repair in the preceding and following movement. If the available tool returns only frames, identify which motion judgments remain unverified.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Blender manual · Motion paths](https://docs.blender.org/manual/en/latest/animation/motion_paths.html)

@@ -17,6 +17,8 @@ A diagram may show the storage volume yet hide the drawer behind a chair. Show t
 
 When pricing is relevant, read the plan as a buyer would. Can you tell what the whole proposal costs, which items you can actually buy and which measurement could change the choice? Recompute the recommendation, estimates and alternatives. Reject contradictory totals, a zero presented as the cost of a furnished room with unpriced items and any assumption that the person will do the studio’s checks.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Reproduce the strongest claim in the current design using the actual plan, furnished views or model. Return the failing condition and supporting evidence through Stu to its owner. Test the repair under the original conditions and check for a displaced problem. Tell Wynn what remains unresolved.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Design review · Independent critique](https://www.designreviewpanel.co.uk/_files/ugd/5c7aa8_1bae18201f0d612c07932b9185be0295.pdf)

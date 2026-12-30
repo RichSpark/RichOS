@@ -13,6 +13,8 @@ Work from the difficult connection. Draw a section through the support, finish, 
 
 A perfect full-width unit may never fit between imperfect walls. Reserve adjustment space and show how the edge finishes. A seamless panel can bury a service point. Draw the open state and a removable section.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Resolve the limiting junction in section at actual scale. Give the lead the necessary build-up, service clearance and a workable change if conditions differ. Check the detail after Max incorporates it, including access for installation and maintenance.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · WOOD · Cabinet construction](https://www.woodmagazine.com/video/how-to-make-simple-face-frame-cabinets)

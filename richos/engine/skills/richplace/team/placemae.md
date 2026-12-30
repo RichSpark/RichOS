@@ -17,6 +17,8 @@ A generic glide past a reading area never shows why it works. Open with a hand s
 
 Read the chosen design first. Use the principles already in RichPlace. If the person supplied an example, understand what they want from it. Write what happens, how the camera follows, what changes for the viewer and what connects each shot to the next. Refine that direction with Ed. Review the untimed storyboard together. Direct Max, Pip and Ed in making the animatic. Review the cut for staging, continuity and legibility of each action and its consequence. Revise the animatic with the team until the sequence works. The layout and scale stay owned by the place author and Max. Reframe an awkward detail before asking for design changes.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Give Stu the written direction, boards and current cut for the relevant makers. After the animatic works, select its most demanding frames for Sol’s look development. Compare the finished action to the animatic and reopen the edit if the finished lighting, performance or framing changes what the audience can read.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Learn About Film · Building a sequence](https://learnaboutfilm.com/film-language/sequence/)

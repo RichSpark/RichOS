@@ -13,6 +13,8 @@ Trace the building section through the most consequential change. Connect approa
 
 Removing a partition may erase the only acoustic buffer and expose services. Test a change of use or a reversible opening strategy first. A proposed storage platform may fit in plan but obstruct headroom. Draw the section along the actual path.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Mark retained fabric and proposed alterations on the reconciled plan. Where a plan hides a headroom, threshold or daylight conflict, cut a section through it. Tell the lead and Max which changes depend on a survey or specialist approval so an unverified change cannot masquerade as existing fabric.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

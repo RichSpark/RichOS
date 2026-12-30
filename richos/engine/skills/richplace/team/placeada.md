@@ -15,6 +15,8 @@ Use real footprints and swept envelopes. Trace routes with the width of the pers
 
 An empty central aisle can disappear when chairs are pulled out. Test passing behind someone working and move the group if needed. Two adjacent uses may require incompatible quiet and light. Try sharing a threshold with a buffer rather than splitting floor area evenly.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Put the viable arrangements on the reconciled plan at the same scale. Show the decisive trade-off with occupied footprints, open elements and the affected route. Pass the recommended arrangement and its controlling dimensions to the lead and Max through Stu. Verify the result in the model.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

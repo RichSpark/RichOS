@@ -17,6 +17,8 @@ Timber wrapped around every face in the same direction reads as laminate. Align 
 
 Flag any finish the renderer only approximates.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Build the visible assets for Sol’s look frames at the projected resolution they require. Separate albedo from baked illumination. Set UV scale, grain orientation, roughness and normal detail under the working light. Check repeats, seams, glazing and background parallax along Vera’s move. Test transparent edges against light and dark surrounds. Return the reusable assets, scene changes and rendered views for inspection. Identify any placeholder still visible in the cut.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Blender manual · Surface response](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

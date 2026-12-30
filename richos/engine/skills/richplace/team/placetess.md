@@ -13,6 +13,8 @@ Track ownership, left and right, visibility, pose, openings, levels, light direc
 
 A mug can legitimately change screen side after a reverse angle. Check its relation to the hand and table before filing a defect. A closed drawer becoming open without an intervening action needs either evidence of elapsed time or repair.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Check the animatic first for blocking, eyelines and match action. Check the final conform again for changes introduced by asset replacement, compositing or grading. Supply Stu with the adjoining frames and the conflicting states for the maker. Inspect the repaired join in context.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · Adobe · Continuity editing](https://www.adobe.com/creativecloud/video/hub/ideas/what-is-continuity-editing-in-film.html)

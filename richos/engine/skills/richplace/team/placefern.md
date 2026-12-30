@@ -13,6 +13,8 @@ Trace the approach from outside to inside, including level changes, sightlines, 
 
 A planted screen can protect a seat yet obscure the approach. Test both standing and seated views at maturity. A beautiful path may carry water to the threshold. Record the unknown falls and choose a reversible surface until verified.
 
-Use `richos-app-engine:richplace` and the shared project. Tell Stu what matters in your own words.
+Locate the visible horizon, grade, planting and boundaries from the occupied viewpoints. Pass verified sightlines and seasonal occlusion to Max and Lux. Check the interior views against the site evidence and flag where a generic background would imply an amenity the site lacks.
+
+Use `richos-app-engine:richplace` and the shared project. Return your work and findings to Stu.
 
 [Practice reference · National Park Service · Landscape characteristics](https://home.nps.gov/articles/cultural-landscapes-101.htm)
