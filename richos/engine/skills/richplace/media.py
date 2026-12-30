@@ -430,8 +430,16 @@ def review_material(build, rows, active):
     (build / "FrameIndex.json").write_text(json.dumps(sequence), encoding="utf-8")
 
 
-def render(build, inputs, active):
+def finish_film(build, inputs, active):
     count = validate(inputs)
+    rows = analyse(inputs["scene"], inputs["cut"]["shots"])
+    movie = frames(build, inputs, count, active)
+    review_material(build, rows, active)
+    return ["Comparison.png", movie, "Plan.txt"]
+
+
+def render(build, inputs, active):
+    validate(inputs)
     full = inputs["mode"] in ("design", "film")
     checks = clearances(inputs["scene"])
     if checks:
@@ -452,10 +460,8 @@ def render(build, inputs, active):
                 "https://polyhaven.com/a/" + name for name in sources) + "\n"
         (build / "Plan.txt").write_text(body, encoding="utf-8")
     outputs = [frames(build, inputs, 0, active)]
-    if count:
-        rows = analyse(inputs["scene"], inputs["cut"]["shots"])
-        outputs.append(frames(build, inputs, count, active))
-        review_material(build, rows, active)
+    if inputs["mode"] == "film":
+        return finish_film(build, inputs, active)
     if full:
         outputs.append("Plan.txt")
     return outputs

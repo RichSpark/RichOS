@@ -92,12 +92,55 @@ class DesktopWork(unittest.TestCase):
         log.write_text(json.dumps(card) + "\n")
         self.call("complete", dict(ob, answer=path))
 
+    def test_richplace_first_view_and_design_survive_a_failed_encode(self):
+        service = self.app.PLACE
+        host = self.app.place_host()
+        root = self.app.folder(self.scope)
+        ob = "fixture-task"
+        job = service.begin(host, root, ob, dict(mode="film", size="room", brief="Two readers"), None)
+        view = dict(eye=[0,1,4], at=[0,1,0])
+        scene = dict(view=view, evidence="Fixture", objects=[
+            dict(id="chair", shape="chair", size=[1,1,1], position=[0,.5,0], color="#223344")])
+        plan = dict(idea="Reading", assumptions="Fixture", excluded="None", currency="USD",
+                    budget=0, actions=[dict(action="Keep", what="Chair")])
+        cut = dict(shots=[{"seconds":1, "from":view, "to":view}])
+        media = self.app.load("media", ENGINE/"skills/richplace/media.py")
+        seen = []
+        def frame(folder, inputs, count, active):
+            active()
+            seen.append((inputs["mode"], count))
+            if count and seen.count(("film", 24)) == 1:
+                raise ValueError("encode failed")
+            name = "Film.mp4" if count else "Comparison.png"
+            (folder/name).write_bytes(b"fixture")
+            return name
+        with patch.object(host, "load", return_value=media), patch.object(media, "frames", side_effect=frame), \
+                patch.object(media, "review_material"):
+            with patch.object(service, "contribution", return_value=("placemax", scene)) as read:
+                preview = service.inputs_for(host, root, ob, job, dict(mode="preview", scene="one"))
+                read.assert_called_once_with(host, root, ob, job, "one", "placemax")
+            first = service.produce(host, self.scope, ob, job, preview)
+            self.assertEqual(first["mode"], "preview")
+            self.assertEqual(len(first["deliver"]), 1)
+            full = dict(scene=scene, plan=plan, cut=cut, mode="film", author="placeliv")
+            with self.assertRaisesRegex(ValueError, "encode failed"):
+                service.produce(host, self.scope, ob, job, full)
+            recovered = service.current(host, root, ob)
+            self.assertEqual(recovered["preview"], first)
+            self.assertEqual([Path(p).name for p in recovered["design"]["deliver"]], ["Comparison.png","Plan.txt"])
+            service.verify(recovered["design"])
+            with self.assertRaisesRegex(ValueError, "preview cannot close"):
+                service.accept(host, root, ob, recovered, {})
+            final = service.produce(host, self.scope, ob, recovered, full)
+            self.assertEqual([Path(p).name for p in final["deliver"]], ["Comparison.png","Film.mp4","Plan.txt"])
+            self.assertEqual(seen, [("preview",0), ("design",0), ("film",24), ("film",24)])
+
     def test_richplace_review_cannot_skip_dissent_or_assert_playback_with_a_flag(self):
         place = self.app.PLACE
         host = self.app.place_host()
         root = self.app.folder(self.scope)
         key = "current-cut"
-        candidate = dict(key=key, revision=1, source=str(self.root/"Source.json"),
+        candidate = dict(key=key, revision=1, mode="film", source=str(self.root/"Source.json"),
                          files={}, deliver=["Film.mp4"])
         self.app.save(self.root/"Motion.json", [dict(first_frame=0, frames=12), dict(first_frame=12, frames=14)])
         job = dict(candidate=candidate, revision=1, size="room", mode="film", editor=None)

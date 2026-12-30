@@ -220,6 +220,10 @@ def inputs_for(app, root, obligation, job, args):
 
     if job["size"] == "edit":
         return {"scene": get("scene", job["editor"]), "mode": "still"}
+    # An opening view needs no shopping list, lead decision or completed cut.
+    # Producing it never changes the person's requested scope or revision.
+    if job["mode"] == "preview" or args.get("mode") == "preview":
+        return {"scene": get("scene", "placemax"), "mode": "preview"}
     author = get("lead", "placewynn").get("author")
     if author not in LEADS:
         raise ValueError("Wynn must nominate a single design author")
@@ -281,7 +285,7 @@ def check_playback(app, candidate, playback):
 
 def accept(app, root, obligation, job, args):
     candidate = job.get("candidate")
-    if not candidate or job["mode"] == "preview":
+    if not candidate or job["mode"] == "preview" or candidate["mode"] != job["mode"]:
         raise ValueError("a preview cannot close the project")
     verify(candidate)
     check_objections(app, root, obligation, candidate)
@@ -351,6 +355,13 @@ def produce(app, scope, obligation, job, inputs):
     root = app.folder(scope)
     directory = location(root, obligation).parent
     revision = job["revision"]
+    # Commit the design independently. A failed encode still leaves the
+    # comparison, plan and sources available for review and recovery.
+    base = None
+    if inputs["mode"] == "film":
+        design = {**inputs, "mode": "design"}
+        del design["cut"]
+        base = produce(app, scope, obligation, job, design)
     key = digest(json.dumps([revision, inputs], allow_nan=False, sort_keys=True))
     target = directory / key
     media = app.load("place_media", STUDIO / "media.py")
@@ -365,7 +376,8 @@ def produce(app, scope, obligation, job, inputs):
 
         def active():
             app.require_not_stopped(scope, obligation)
-            if current(app, root, obligation)["revision"] != revision:
+            latest = current(app, root, obligation)
+            if latest["revision"] != revision or (base and latest.get("design", {}).get("key") != base["key"]):
                 raise ValueError("revision superseded")
             if not remaining(job):
                 raise ValueError("RichPlace time limit reached")
@@ -377,9 +389,19 @@ def produce(app, scope, obligation, job, inputs):
             with tempfile.TemporaryDirectory(dir=directory, prefix=".build-") as path:
                 build = Path(path)
                 app.save(build / "Source.json", inputs)
-                outputs = media.render(build, inputs, active)
+                if base:
+                    import shutil
+                    for name in ("Comparison.png", "Plan.txt", "Use.json"):
+                        source = Path(base["source"]).with_name(name)
+                        if str(source) in base["files"]:
+                            shutil.copyfile(source, build / name)
+                            if fingerprint(build / name) != base["files"][str(source)]:
+                                raise ValueError("the design changed before film production")
+                    outputs = media.finish_film(build, inputs, active)
+                else:
+                    outputs = media.render(build, inputs, active)
                 active()
-                candidate = {"key": key, "revision": revision, "mode": job["mode"],
+                candidate = {"key": key, "revision": revision, "mode": inputs["mode"],
                              "source": str(target / "Source.json"),
                              "deliver": [str(target / name) for name in outputs],
                              "files": {str(target / p.name): fingerprint(p) for p in build.iterdir()}}
@@ -390,7 +412,15 @@ def produce(app, scope, obligation, job, inputs):
         with app.locked(scope):
             active()
             fresh = current(app, root, obligation)
-            fresh["candidate"] = candidate
+            if candidate["mode"] != job["mode"]:
+                stage = candidate["mode"]
+                if fresh.get(stage, {}).get("key") != key:
+                    fresh.pop("candidate", None)
+                    if stage == "preview":
+                        fresh.pop("design", None)
+                fresh[stage] = candidate
+            else:
+                fresh["candidate"] = candidate
             if job["mode"] == "preview":
                 fresh.setdefault("paused", time.time())
             checkpoint(app, root, obligation, fresh)
