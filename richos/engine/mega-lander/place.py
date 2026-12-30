@@ -3,19 +3,16 @@
 Only the lead can request materialization. Data comes from observed consult
 handbacks. No code, user-selected destination or shell command is accepted.
 """
-import functools
 import hashlib
-import subprocess
-import sys
 import json
 import time
 from pathlib import Path
 
 STUDIO = Path(__file__).resolve().parents[1] / "skills/richplace"
 NAMES = {p.stem for p in (STUDIO / "team").glob("place*.md")}
-# Initial ceilings, in dispatches and seconds of active work. The account gate
-# can stop dispatch earlier. Revisions and failed work share these ceilings.
-LIMITS = {"edit": (6, 900), "room": (36, 3600), "site": (72, 10800)}
+# Bound repeated dispatches separately from the provider's authorization.
+# Elapsed time is a diagnostic, never a reason to abandon a live project.
+LIMITS = {"edit": 6, "room": 36, "site": 72}
 LEADS = {"placeliv", "placeada", "placejune", "placebram"}
 
 
@@ -35,37 +32,10 @@ def current(app, root, obligation):
     return app.bounded(path) if path.exists() else None
 
 
-@functools.lru_cache(maxsize=1)
-def boot():
-    # Compare uptime only across processes in the same boot. Never expose the
-    # platform identifier in the tool response or diagnostics.
-    if sys.platform == "darwin":
-        return digest(subprocess.check_output(
-            ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], text=True, timeout=3).strip())
-    return digest(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
-
-
 def checkpoint(app, root, obligation, job):
-    if "seconds" in job:
-        now = time.monotonic()
-        job.update(seconds=balance(job, now), started=now, boot=boot())
     path = location(root, obligation)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     app.save(path, job)
-
-
-def balance(job, now):
-    # The bundled Python uses mach_absolute_time, which stops during sleep.
-    # A restarted machine resumes with the last saved balance.
-    if "seconds" not in job:
-        return max(0, job["deadline"] - job.get("paused", time.time()))
-    if job.get("paused") or job.get("boot") != boot():
-        return job["seconds"]
-    return max(0, job["seconds"] - max(0, now - job["started"]))
-
-
-def remaining(job):
-    return int(balance(job, time.monotonic()))
 
 
 def stamp(app, root, request):
@@ -79,9 +49,8 @@ def stamp(app, root, request):
         raise ValueError("a single edit stays with its specialist")
     used = sum(r.get("place") is not None and r["request"]["obligation_id"] == request["obligation_id"]
                for _, r in app.receipts(root))
-    if not remaining(job) or used >= job["limit"]:
+    if used >= job["limit"]:
         raise ValueError("RichPlace production allowance reached. Return checked work and report the gap.")
-    checkpoint(app, root, request["obligation_id"], job)
     return {"revision": job["revision"], "candidate": job.get("candidate", {}).get("key")}
 
 
@@ -123,12 +92,11 @@ def begin(app, root, obligation, args, old):
         return old
     if args.get("revision", 0) != (old["revision"] if old else 0):
         raise ValueError("the brief has changed. Inspect before revising.")
-    calls, seconds = LIMITS[size]
-    job = dict(spec, revision=1, limit=calls, seconds=seconds)
+    job = dict(spec, revision=1, limit=LIMITS[size])
     if old:
         if size != old["size"]:
             raise ValueError("revise within the current project size")
-        job.update(revision=old["revision"] + 1, limit=old["limit"], seconds=balance(old, time.monotonic()),
+        job.update(revision=old["revision"] + 1, limit=old["limit"],
                    checked=old.get("checked"), previous=old.get("candidate", old.get("previous")))
     checkpoint(app, root, obligation, job)
     return job
@@ -138,9 +106,8 @@ def inspect(app, root, obligation, job):
     calls = [dict(id=r["id"], who=r["request"]["teammate"], status=r["status"], **r["place"])
              for _, r in app.receipts(root)
              if r.get("place") and r["request"]["obligation_id"] == obligation]
-    public = {k: v for k, v in job.items() if k not in ("boot", "started", "seconds")}
-    return {**public, "calls": calls, "calls_left": max(0, job["limit"] - len(calls)),
-            "seconds_left": remaining(job)}
+    public = {k: v for k, v in job.items() if k not in ("boot", "started", "seconds", "deadline", "paused")}
+    return {**public, "calls": calls, "calls_left": max(0, job["limit"] - len(calls))}
 
 
 def measured(app, scope, args, drawing=False):
@@ -187,8 +154,6 @@ def run(app, scope, args):
         raise ValueError("RichPlace requires the original user request")
     with app.locked(scope) as root:
         job = current(app, root, obligation)
-        if job and "seconds" in job and job.get("boot") != boot():
-            checkpoint(app, root, obligation, job)
         if action == "begin":
             job = begin(app, root, obligation, args, job)
         if not job:
@@ -205,14 +170,12 @@ def run(app, scope, args):
                 raise ValueError("name only the approved Poly Haven catalogue models")
         elif action != "produce":
             raise ValueError("unknown RichPlace action")
-        if not remaining(job):
-            raise ValueError("production time exhausted")
         if action == "produce":
             inputs = inputs_for(app, root, obligation, job, args)
     if action == "stock":
         def active():
             app.require_not_stopped(scope, obligation)
-            if not remaining(job) or current(app, root, obligation)["revision"] != job["revision"]:
+            if current(app, root, obligation)["revision"] != job["revision"]:
                 raise ValueError("model request superseded")
         media = app.load("place_media", STUDIO / "media.py")
         assets = media.library({"objects": [{"asset": k} for k in keys]}, active, fetch=True)
@@ -487,8 +450,6 @@ def produce(app, scope, obligation, job, inputs):
             prior = PREVIOUS.get(inputs["mode"])
             if inputs.get("finish") and latest.get(prior, {}).get("key") != inputs["finish"]["key"]:
                 raise ValueError("the timed cut changed during finishing")
-            if not remaining(job):
-                raise ValueError("RichPlace time limit reached")
 
         active()
         if target.is_symlink():
@@ -533,9 +494,6 @@ def produce(app, scope, obligation, job, inputs):
                 fresh[stage] = candidate
             else:
                 fresh["candidate"] = candidate
-            if job["mode"] == "preview":
-                fresh["seconds"] = balance(fresh, time.monotonic())
-                fresh["paused"] = True
             checkpoint(app, root, obligation, fresh)
         return candidate
 
@@ -565,8 +523,6 @@ def maker(app, root, scope, identity):
             or app.carried_obligation(scope) not in (None, obligation)):
         raise ValueError("drawing requires your active RichPlace assignment")
     app.require_not_stopped(scope, obligation)
-    if not remaining(job):
-        raise ValueError("RichPlace production time reached")
     return location(root, obligation).parent
 
 
