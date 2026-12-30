@@ -191,8 +191,6 @@ fn facts(
     result.include_first_save(first_save, entity, &row.id);
     if let Ok(scan) = assignment::scan_all(state_root, entity, &row.id) {
         let activities = work.assignment_activity(&scan.rows);
-        // The register is oldest first. Only its latest job can supply a missing
-        // handoff time. A folded report leaves no visible reply to match below.
         let newest = scan.rows.last().map(|job| job.registered_at_ms);
         let mut handoff = None;
         for (job, activity) in scan.rows.into_iter().zip(activities) {
@@ -251,8 +249,12 @@ fn facts(
                 }
             }
         }
-        if let Some(start) = handoff.filter(|start| Some(*start) == newest
-            && (team_since.is_some() || work.handoff_pending(entity, &row.id))) {
+        // A folded report must not backdate live work. Between workers and
+        // replies, though, the last job to finish can be the first one started.
+        if let Some(start) = handoff.filter(|start| match team_since {
+            Some(_) => Some(*start) == newest,
+            None => work.handoff_pending(entity, &row.id),
+        }) {
             earliest(&mut team_since, start);
         }
     }
@@ -832,6 +834,19 @@ mod tests {
         std::fs::write(events.join(".lock"), "").unwrap();
         std::fs::write(events.join("callbacks.jsonl"), callback("SubagentStart") + &callback("PostToolUse")).unwrap();
         assert_eq!(read(&ledger).working_since, Some(next.registered_at_ms));
+
+        // The shorter second job was answered first. The older job is now
+        // settling with its own reply still in transit.
+        next.state = AssignmentState::Settled;
+        next.registered_at_ms = job.registered_at_ms + 1;
+        next.updated_at_ms = ledger.turn(&report).unwrap().created_at;
+        save(&next);
+        let delivery = message("rich", "stu");
+        let last = read(&ledger);
+        assert!(last.team_working, "the older job still has a reply on the way");
+        assert_eq!(last.working_since, Some(job.registered_at_ms));
+        std::fs::remove_file(delivery).unwrap();
+        assert!(!read(&ledger).team_working);
     }
 
     #[test]
