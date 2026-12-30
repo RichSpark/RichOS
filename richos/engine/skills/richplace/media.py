@@ -284,7 +284,7 @@ def validate(inputs):
         narrative(inputs["cut"], "idea")
         require(not {"seconds","duration","runtime"} & inputs["cut"].keys(), "storyboard is untimed")
     shots = inputs["cut"]["shots"]
-    require(1 <= len(shots) <= 60, "invalid shot count")
+    require(isinstance(shots, list) and shots, "give the visual sequence")
     frames = 0
     for shot in shots:
         camera(shot["from"])
@@ -294,10 +294,13 @@ def validate(inputs):
             narrative(shot, "purpose")
             require(set(shot.get("focus", [])) <= seen, "show the real subjects")
         else:
-            require(number(shot["seconds"], .5, 45), "invalid shot duration")
+            # Interpolation needs the starting and ending frames. The native
+            # renderer bounds the entire export, independent of its edit.
+            require(number(shot["seconds"], 0, 4320 / 24) and shot_frames(shot) >= 2,
+                    "use at least two frames within the export range")
             frames += shot_frames(shot)
         require(shot.get("state", "after") in ("before", "after"), "invalid shot state")
-        require(len(shot.get("moves", [])) <= 100, "too many simultaneous actions")
+        require(isinstance(shot.get("moves", []), list), "list the movements")
         if "label" in shot:
             words(shot, "label", 52)
         for motion in shot.get("moves", []):
@@ -656,7 +659,7 @@ def render(build, inputs, active):
                 for i in range(len(inputs["cut"]["shots"]))]
     if inputs["mode"] == "style":
         picks = inputs["selection"]
-        require(isinstance(picks, list) and picks and len(picks) <= len(inputs["cut"]["shots"]) * 3
+        require(isinstance(picks, list) and picks
                 and all(type(i) is int and 0 <= i < count for i in picks)
                 and len(picks) == len(set(picks)), "choose distinct stills in the timed cut")
         return [frames(build, dict(inputs, selection=[i]), 1, active) for i in picks]

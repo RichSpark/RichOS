@@ -215,6 +215,24 @@ class Design(unittest.TestCase):
         self.assertEqual(trace["shots"][1]["largest_step"], 6)
         self.assertEqual(trace["shots"][1]["last"], 6)
 
+    def test_direction_is_independent_of_the_number_of_views_actors_and_style_frames(self):
+        view = dict(eye=[0,1,3], at=[0,1,0])
+        parts = [dict(id=f"part{i}", position=[i,0,0], size=[1,1,1], shape="box", color="#123456")
+                 for i in range(101)]
+        scene = dict(objects=parts, view=view, evidence="Layout")
+        action = {"from":view, "to":view, "seconds":50,
+                  "moves":[dict(id=obj["id"], delta=[0,1,0]) for obj in parts]}
+        detail = {"from":view, "to":view, "seconds":.25}
+        project = dict(scene=scene, cut=dict(shots=[action]+[detail]*60), mode="film")
+        self.assertEqual(media.validate(project), 1560)
+        project.update(mode="style", cut=dict(shots=[action]), selection=[0,12,24,1199])
+        with patch.object(media, "frames", side_effect=lambda _, inputs, *args: inputs["selection"][0]):
+            self.assertEqual(media.render(None, project, lambda: None), project["selection"])
+        for invalid in (.03, float("nan"), -1):
+            action["seconds"] = invalid
+            with self.assertRaisesRegex(ValueError, "frames"):
+                media.validate(project)
+
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}
         end = {"eye":[1, 1, 4], "at":[0, 1, 0]}
