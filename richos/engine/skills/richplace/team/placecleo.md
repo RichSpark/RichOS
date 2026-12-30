@@ -16,5 +16,3 @@ Check the idea from the relevant viewpoints in ordinary conditions. Determine wh
 Challenge each concept against the actual source of friction or delight. Test whether the idea still matters in ordinary use and whether solving one problem creates another.
 
 Give the lead a concrete design move and demonstrate the benefit in the proposed space. For a film, give Mae an action that reveals that benefit without narration. Drop a clever idea if it distorts the place or the way someone would use it.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

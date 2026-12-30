@@ -16,5 +16,3 @@ Check perspective against the actual dimensions. Evaluate projected motion at th
 Give Max the camera blocking in scene coordinates with lens, focus, framing and motivation. Inspect the animatic through the actual camera. Check occlusion and projected motion at the closest approach. Retest the move after final geometry, glass and reflections replace the preliminary assets.
 
 For performances, give Pip the visible angles, lens, elevation and framing needed for references. Check occlusion, focus and the legibility of the action across the whole path, including the closest pass. Coordinate the camera with the performance.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

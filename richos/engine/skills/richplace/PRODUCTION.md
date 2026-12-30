@@ -2,11 +2,11 @@
 
 This is a tool reference. Consult the relevant section when you need it. Examples show how to call a tool. Choose the assets, techniques, viewpoints and outputs for the current brief.
 
-Use `mcp__richos_work__place_draw`. For an independent session include the current `obligation_id` from Stu on **every** call, including the examples here. An assignment-bound session already has that ID. Ask Stu if it is unclear. Keep the same assignment for related work.
+Use `mcp__richos_work__place_draw`. For an independent session include the current `obligation_id` from Stan on **every** call, including the examples here. An assignment-bound session already has that ID. Ask Stan if it is unclear. Keep the same assignment for related work.
 
-A call with just the assignment lists project files. The first returned path is the absolute project folder. Use absolute paths with Read, Write and Edit. Run local commands from that folder. Tool arguments for project files are relative to it. Give Stu absolute paths for delivery. Coordinate edits through Stu and use separate names for alternatives. Save new work separately from files already handed over.
+A call with just the assignment lists project files. The first returned path is the absolute project folder. Use absolute paths with Read, Write and Edit. Run local commands from that folder. Tool arguments for project files are relative to it. Give Stan absolute paths for delivery. Coordinate edits through Stan and use separate names for alternatives. Save new work separately from files already handed over.
 
-For a revision after delivery, Stu opens the new assignment with `continue_from` set to the completed assignment’s ID in this conversation **before** dispatching anyone. The new folder starts with the prior files. Use the new ID alone thereafter.
+For a revision after delivery, Stan opens the new assignment with `continue_from` set to the completed project’s obligation_id in this conversation **before** dispatching anyone. The new folder starts with the prior files. Use the new ID alone thereafter.
 
 ## Working in the shared folder
 
@@ -66,7 +66,7 @@ Use `cloth.js` for an indexed sheet or garment. Call `const drape = placeCloth(m
 
 Use a separate `place_draw` call for image generation. Set `generate` to the visual brief and `output` to a fresh PNG name. Add `references` with the project PNG or JPEG names for an edit. Use `transparent: true` for cutouts. For this generation request, OpenAI receives the brief and selected images through the connected Codex account. When permission covers only descriptions and generated references, exclude source files and their crops, tracings or identifiable derivatives. This permission is separate from the team's use of its model provider. Use authorized material, crop out irrelevant details first and omit names and locations. Never send the whole project or ask for a key.
 
-For example, `{"generate":"Keep the weave and scale. Remove the folds and uneven illumination for seamless upholstery albedo.","references":["swatch.png"],"output":"linen.png"}`. The tool returns a preview and the project file. Open the full result. Compare proportions, viewpoint, light, material response and identity against the sources. Check actual alpha over light and dark backgrounds. Describe specific corrections with the previous PNG as a reference. Preserve successful versions. If a call is interrupted, check the project and report uncertain completion to Stu before requesting another generation. Tell Stu if the connection or allowance is unavailable.
+For example, `{"generate":"Keep the weave and scale. Remove the folds and uneven illumination for seamless upholstery albedo.","references":["swatch.png"],"output":"linen.png"}`. The tool returns a preview and the project file. Open the full result. Compare proportions, viewpoint, light, material response and identity against the sources. Check actual alpha over light and dark backgrounds. Describe specific corrections with the previous PNG as a reference. Preserve successful versions. If a call is interrupted, check the project and report uncertain completion to Stan before requesting another generation. Tell Stan if the connection or allowance is unavailable.
 
 Keep measured geometry authoritative. Use images for design studies, look development and production textures. Fit them to the model with appropriate UVs, depth, occlusion and contact shadows. Check the result in motion across the actual camera move.
 

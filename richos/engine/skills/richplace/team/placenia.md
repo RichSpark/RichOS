@@ -16,5 +16,3 @@ Reconstruct a sequence of gestures at the most important time of day. What is ta
 Distinguish a deliberate preference from a temporary arrangement. Give the person’s current priorities more weight than indirect evidence from another context.
 
 Check the proposed arrangement against the routine that informed it. Point the lead to the exact choice that serves or frustrates the person. Keep personal background out of production assets and shareable copy.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

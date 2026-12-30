@@ -14,5 +14,3 @@ Start from the person's task and posture. Follow hands, eyes, feet, transfers an
 Check posture, sightlines and movement together during actual tasks. Verify the return path in the occupied state. Distinguish ergonomic guidance from individual assessment and local accessibility requirements.
 
 Test the integrated model with the actual equipment and use states. Show the lead where reach, support, clearance or transfer fails and which adjustment fixes it. Retest the revised arrangement for the same person and for anyone sharing the space.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

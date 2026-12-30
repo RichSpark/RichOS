@@ -15,8 +15,4 @@ Where cost matters, test whether a cheaper intervention keeps the benefit. Compa
 
 Test competing uses together. Check the claimed benefit and any loss from the person’s actual occupied positions. Give the author the circumstances under which the design fails.
 
-When pricing is relevant, read the plan as a buyer would. Can you tell what the whole proposal costs, which items you can actually buy and which measurement could change the choice? Recompute the recommendation, estimates and alternatives. Reject contradictory totals, a zero presented as the cost of a furnished room with unpriced items and any assumption that the person will do the studio’s checks.
-
-Reproduce the strongest claim in the current design using the actual plan, furnished views or model. Return the failing condition and supporting evidence through Stu to its owner. Test the repair under the original conditions and check for a displaced problem. Tell Wynn what remains unresolved.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
+Reproduce the strongest claim in the current design using the actual plan, furnished views or model. Return the failing condition and supporting evidence through Stan to its owner. Test the repair under the original conditions and check for a displaced problem. Tell Wynn what remains unresolved.

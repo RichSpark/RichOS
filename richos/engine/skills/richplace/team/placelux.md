@@ -13,6 +13,4 @@ Locate sources, the task plane and the user's eyes. Draw the reflection path fro
 
 Check reflected glare, cast shadows and competing uses at the relevant eye and task positions. Verify that each lighting state can actually be reached with the proposed controls.
 
-Place the sources and identify beam direction, shielding, control and intended effect. Check task surfaces and reflected sightlines in the occupied model. Work with Cole through Stu to preserve that intent through exposure and tone mapping. Treat uncalibrated rendering as visual evidence only.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
+Place the sources and identify beam direction, shielding, control and intended effect. Check task surfaces and reflected sightlines in the occupied model. Work with Cole through Stan to preserve that intent through exposure and tone mapping. Treat uncalibrated rendering as visual evidence only.

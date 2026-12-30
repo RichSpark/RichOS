@@ -238,6 +238,40 @@ class DesktopWork(unittest.TestCase):
                 project(starter=True)
         self.assertEqual((root/"notes.md").read_text(), note)
 
+    def test_richplace_manager_dispatches_and_stu_closes(self):
+        # Same thread and grant path as production. Both workers must be in
+        # flight before either returns. No real provider or image service.
+        seat = "work-seat:fixture-task"
+        self.scope.update(seat=seat, binding=self.bind_seat(seat, "fixture-task", session=self.session))
+        self.scope_path.write_text(json.dumps(self.scope))
+        folder = Path(self.call("place_draw")[0]["text"])
+        self.assertEqual(folder, Path(self.call("place_draw", {"obligation_id":"other"})[0]["text"]))
+        def dispatch(name, request, brief):
+            definition = f"skills/richplace/team/{name}.md"
+            (self.coord/f".claude/agents/{name}.md").write_text((ENGINE/definition).read_text())
+            ready = self.call("prepare", dict(request_id=request, role="consult", teammate=name,
+                                              title=request, brief=brief, effort="high", model="opus"))
+            self.start_fixture_worker(ready, request)
+            self.assertIn(str(folder), self.delivered_prompts[request])
+            self.assertIn("to Stan", self.delivered_prompts[request])
+            return ready
+        maker = dispatch("placemax", "geometry", "Register the sources.")
+        checker = dispatch("placebram", "verification", "Check scale independently.")
+        self.assertEqual({self.record_of(row)["request"]["obligation_id"] for row in (maker, checker)}, {"fixture-task"})
+        self.finish_fixture_worker("geometry", "Registered the plan.")
+        self.finish_fixture_worker("verification", "Scale disagrees with the measured reference.")
+        repair = dispatch("placemax", "correction", "Resolve the scale discrepancy against the reference.")
+        self.finish_fixture_worker("correction", "Scale corrected.")
+        review = dispatch("placebram", "closure", "Recheck scale and affected dimensions.")
+        self.finish_fixture_worker("closure", "Reference matches.")
+        for row in (maker, checker, repair, review):
+            self.assertTrue(self.record_of(row)["consult_answer"]["answered"])
+        seat = "stu-thread:thread-a"
+        self.scope.update(seat=seat, binding=self.bind_seat(seat, "return", audience="rich", session="stu"))
+        self.scope_path.write_text(json.dumps(self.scope))
+        closed = self.call("complete", {"obligation_id":"fixture-task", "answer":"Reconciled and checked."})
+        self.assertTrue(closed["obligation_closed"])
+
     def test_richplace_maker_works_only_in_assigned_project(self):
         name = "placepip"
         (self.coord/".claude/agents/placepip.md").write_text((ENGINE/"skills/richplace/team/placepip.md").read_text())

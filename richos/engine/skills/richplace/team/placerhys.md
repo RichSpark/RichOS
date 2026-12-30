@@ -17,6 +17,4 @@ Evaluate apparent motion in the frame through the fastest and closest passages. 
 
 Use presentation times to convert displacement to speed. Compare camera travel per second with a tracked feature’s displacement in frame widths per second. Check angular velocity on pans and the change in velocity through a move. Split measurements at cuts. A single discontinuity inside a shot can reveal an unintended reset. A sustained high speed can still read clearly when the point of interest holds steady.
 
-Give Ed the affected frames, their times and the visible cause through Stu. Compare the repaired passage with the original including the approach and exit. State what the frames and motion measurements show. Identify predictions about a human viewer as predictions.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
+Give Ed the affected frames, their times and the visible cause through Stan. Compare the repaired passage with the original including the approach and exit. State what the frames and motion measurements show. Identify predictions about a human viewer as predictions.

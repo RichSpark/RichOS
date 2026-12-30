@@ -14,5 +14,3 @@ Work from the difficult connection. Draw a section through the support, finish, 
 Check tolerances, assembly sequence and service access in the installed and operating states. Explain how the critical interfaces accommodate dimensional uncertainty.
 
 Resolve the limiting junction in section at actual scale. Give the lead the necessary build-up, service clearance and a workable change if conditions differ. Check the detail after Max incorporates it, including access for installation and maintenance.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

@@ -14,5 +14,3 @@ Read the room at the scale of a thread, a repeat and the full surface. Trace the
 Assess pattern placement and seam alignment at actual cut size. Check the occupied envelope of soft furnishings across their working range, including stack, drape and access to adjacent elements.
 
 Give June and Jade the selected fabric scale, finish, fullness, hanging method and visible folds. Check hems, stack-back, pattern cuts and occlusion in the furnished views with window treatments open and closed where relevant. Revise anything that undermines use or the composition.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

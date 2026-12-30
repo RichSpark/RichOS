@@ -14,5 +14,3 @@ Map where sound starts, how it travels and who needs to concentrate, rest or spe
 Distinguish reverberation within a space from sound transmission between spaces. Check reflected and indirect sightlines as well as direct exposure. Avoid isolation ratings from illustrations.
 
 Show the critical line of sight or sound path on the proposed arrangement. Trace bypasses around the intervention and check that the remedy preserves light, access and the intended activity. Give the lead the residual exposure and any need for an on-site measurement.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

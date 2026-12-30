@@ -259,7 +259,7 @@ DRAW = {"name":"place_draw",
         "description":"Shared RichPlace folder. Generate or edit a PNG with Codex using authorized references. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
         "inputSchema":{"type":"object", "properties":{
             "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
-            "continue_from":{"type":"string", "description":"Stu only. Copy a settled project in this conversation into a new assignment before dispatch."},
+            "continue_from":{"type":"string", "description":"For Stan. Copy a settled project in this conversation into a new assignment before dispatch."},
             "generate":{"type":"string", "description":"Visual brief sent to OpenAI through Codex. Give a fresh PNG output."},
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,

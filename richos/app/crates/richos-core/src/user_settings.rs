@@ -116,9 +116,11 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
     let own = instructions(folder)?.filter(|text| !text.trim().is_empty())
         .map(|text| format!("\n\n## The user's own instructions\n\nThe user wrote these in {}. They are the user's standing instructions to you; follow them.\n\n{text}",
             folder.join(INSTRUCTIONS).display()));
-    for name in [RICH, STU] {
+    for name in [RICH, STU, "stan.md"] {
+        // Stan ships with the studio. Keep older engines usable while updating.
+        if name == "stan.md" && !shipped.join("agents/stan.md").is_file() { continue; }
         let mine = folder.join(name);
-        let custom = mine.is_file();
+        let custom = name != "stan.md" && mine.is_file();
         let from = if custom { mine } else { shipped.join("agents").join(name) };
         copy(&from, &format!("agents/{name}"))?;
         let definition = root.join("agents").join(name);
@@ -127,6 +129,7 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
             add_host_section(shipped, &definition, "\n## Executive continuity\n")?;
             add_host_section(shipped, &definition, "\n## Visual computer use\n")?;
         }
+        if custom { add_host_section(shipped, &definition, "\n## RichPlace handoff\n")?; }
         if let Some(own) = &own {
             use std::io::Write;
             std::fs::OpenOptions::new().append(true).open(&definition)
@@ -141,7 +144,8 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
 /// the current host instructions for capturing and delivering executive work.
 fn add_host_section(shipped: &Path, definition: &Path, start: &str) -> Result<(), RuntimeError> {
     use std::io::Write;
-    let Some(standard) = read_optional(&shipped.join("agents").join(RICH))? else { return Ok(()) };
+    let name = definition.file_name().ok_or_else(|| RuntimeError("Missing agent name".into()))?;
+    let Some(standard) = read_optional(&shipped.join("agents").join(name))? else { return Ok(()) };
     let Some((_, remainder)) = standard.split_once(start) else { return Ok(()) };
     let body = remainder.split("\n## ").next().unwrap_or_default().trim_end();
     if body.is_empty() {

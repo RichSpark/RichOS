@@ -1014,6 +1014,10 @@ fn rich_and_stu_start_from_the_users_own_copies_which_the_app_never_writes_again
     assert_ne!(standing, shipped, "a session with a user folder must not start from the shipped plugin");
     richos_core::skills::verify_present(&standing).unwrap();
 
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(standing.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
+    assert!(manifest["agents"].as_array().unwrap().iter().any(|agent| agent == "./agents/stan.md"));
+    assert!(std::fs::read_to_string(standing.join("agents/stan.md")).unwrap().contains("RichPlace Production Manager"));
     let edited = std::fs::read_to_string(folder.join(RICH)).unwrap() + "\nFixture rule: end every reply with the word teal.\n";
     std::fs::write(folder.join(RICH), &edited).unwrap();
     std::fs::write(folder.join(INSTRUCTIONS), "My own rules.\n").unwrap();
@@ -1048,6 +1052,7 @@ fn rich_and_stu_start_from_the_users_own_copies_which_the_app_never_writes_again
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "Kept elsewhere.\n");
     let loaded = std::fs::read_to_string(profile.standing_plugin(&shipped).join("agents").join(RICH)).unwrap();
     assert!(loaded.starts_with("Kept elsewhere.\n"));
+    assert_eq!(loaded.matches("## RichPlace handoff").count(), 1);
     assert_eq!(loaded.matches("## Executive continuity").count(), 1);
     assert!(loaded.contains("mcp__richos_continuity__link-reply"));
 }

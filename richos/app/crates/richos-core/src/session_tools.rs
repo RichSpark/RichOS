@@ -26,6 +26,37 @@ fn component(text: &str) -> bool {
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// One RichPlace production uses the existing assignment's work seat. Only
+/// the host derives its inbox from the app's assignment UUID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Production {
+    pub role: String,
+    pub obligation: String,
+    pub seat: String,
+}
+
+pub(crate) fn production_id(role: &str) -> Option<&str> {
+    let id = role.strip_prefix("stan-")?;
+    (uuid::Uuid::parse_str(id).ok()?.to_string() == id).then_some(id)
+}
+
+impl Production {
+    pub(crate) fn open(scope: &StatusToolScope, id: &str) -> Result<Option<Self>, String> {
+        let role = format!("stan-{id}");
+        production_id(&role).ok_or("Use the assignment_id on the existing handoff to Stu")?;
+        let row = crate::assignment::read(&scope.state_root, &scope.entity_id, &scope.thread_id, id)
+            .map_err(|error| error.to_string())?;
+        if row.id != id || crate::assignment::chart::owns(&row) {
+            return Err("This assignment cannot be given to Stan".into());
+        }
+        Ok(row.accepts_input().then_some(Self { role, obligation: row.obligation_id, seat: row.seat }))
+    }
+}
+
+fn valid_role(role: &str) -> bool {
+    matches!(role, "rich" | "stu") || production_id(role).is_some()
+}
+
 pub fn bind(scope_path: &Path, scope: &StatusToolScope, session: &str, role: &str, instruction: Option<crate::ecs::UserInstruction>) -> Result<(), String> {
     bind_with_assignments(scope_path,scope,session,role,instruction,None,None)
 }
@@ -33,10 +64,10 @@ pub fn bind(scope_path: &Path, scope: &StatusToolScope, session: &str, role: &st
 pub(crate) fn bind_with_assignments(scope_path: &Path, scope: &StatusToolScope, session: &str, role: &str,
     instruction: Option<crate::ecs::UserInstruction>, assignments: Option<&Path>,
     waiting_notice: Option<&Message>) -> Result<(), String> {
-    if !component(session) || !matches!(role, "rich" | "stu") {
+    if !component(session) || !valid_role(role) {
         return Err("Invalid native session binding".into());
     }
-    let instruction=if role == "stu" {None} else if waiting_notice.is_some() {instruction}
+    let instruction=if role != "rich" {None} else if waiting_notice.is_some() {instruction}
         else {instruction.or_else(||std::fs::read(scope_path.with_extension("session.json")).ok()
         .and_then(|bytes|serde_json::from_slice::<Session>(&bytes).ok())
         .filter(|old|old.session_id==session && old.role==role && old.entity_id==scope.entity_id && old.thread_id==scope.thread_id)
@@ -157,7 +188,7 @@ pub struct Message {#[serde(default,skip_serializing_if="Option::is_none")] pub 
     #[serde(default,skip_serializing_if="Option::is_none")] pub work:Option<WorkReference>}
 
 pub fn inbox(scope: &StatusToolScope, role: &str) -> Result<PathBuf,String> {
-    if !component(&scope.entity_id) || !component(&scope.thread_id) || !matches!(role,"rich"|"stu") {
+    if !component(&scope.entity_id) || !component(&scope.thread_id) || !valid_role(role) {
         return Err("Invalid conversation message scope".into())
     }
     Ok(scope.state_root.join("messages").join(&scope.entity_id).join(&scope.thread_id).join(format!("{role}.jsonl")))
@@ -176,11 +207,43 @@ pub fn terminal_handover_active(scope: &StatusToolScope) -> bool {
 pub fn send(scope_path: &Path, scope: &StatusToolScope, args:Value) -> Result<Value,String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct SendArgs {text:String}
+    struct SendArgs {
+        text: String,
+        place_assignment: Option<String>,
+        #[serde(default)] follow_up: bool,
+        #[serde(default)] result: bool,
+    }
     let args:SendArgs=serde_json::from_value(args).map_err(|e|e.to_string())?;
     if args.text.trim().is_empty() || args.text.len()>128*1024 {return Err("Message must contain 1–131072 bytes".into())}
     let sender:Session=serde_json::from_slice(&std::fs::read(scope_path.with_extension("session.json")).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     if sender.entity_id!=scope.entity_id || sender.thread_id!=scope.thread_id {return Err("Message scope changed".into())}
+    if args.place_assignment.is_some() || production_id(&sender.role).is_some() {
+        let (id, from, returning) = match (sender.role.as_str(), args.place_assignment.as_deref()) {
+            ("stu", Some(id)) if !args.result => (id, if args.follow_up { "stu-update" } else { "stu" }, false),
+            (role, None) if !args.follow_up => (
+                production_id(role).ok_or("Only Stan can return production work")?,
+                if args.result { "stan-result" } else { "stan" }, true,
+            ),
+            _ => return Err("Only Stu can give an existing assignment to Stan. Stan replies to Stu.".into()),
+        };
+        let production = Production::open(scope, id)?.ok_or("That assignment is closed")?;
+        if returning || args.follow_up {
+            let path = inbox(scope, &production.role)?;
+            if !path.is_file() || path.metadata().map_err(|e| e.to_string())?.len() == 0 {
+                return Err("Stan needs the initial handoff first".into());
+            }
+        }
+        let peer = if returning { "stu" } else { &production.role };
+        let work = WorkReference { assignment_id: id.into(), obligation_id: production.obligation };
+        let mut message = Message {
+            bridge: None, handoff: false, from: from.into(), text: args.text,
+            instruction: None, work: Some(work),
+        };
+        let (_, duplicate) = append_record(scope, peer, &mut message, false, None)?;
+        return Ok(json!({"saved":true, "already_saved":duplicate, "assignment_id":id,
+            "to":if returning { "stu" } else { "stan" }}));
+    }
+    if args.follow_up || args.result {return Err("That option requires a RichPlace assignment".into())}
     let peer=match sender.role.as_str() {"rich"=>"stu","stu"=>"rich",_=>return Err("Invalid sender role".into())};
     append(scope,peer,&Message {bridge:None,handoff:false,from:sender.role,text:args.text,instruction:sender.instruction,work:None})?;
     Ok(json!({"saved":true,"to":peer}))
@@ -216,8 +279,8 @@ pub fn observe_waiting(scope: &StatusToolScope, facts: Value, instruction: Optio
 /// One of Stu's workers, or an automatic turn of his own, met an overload: its wait is over, or
 /// its retries are used up (`work_host.rs` observe_worker, observe_automatic_turn). A host
 /// observation, like the stall watch's.
-pub(crate) fn observe_overload_retry(scope:&StatusToolScope,facts:&Value)->Result<(),String> {
-    append(scope,"stu",&Message {bridge:None,handoff:false,from:"overload-retry".into(),text:facts.to_string(),instruction:None,work:None})
+pub(crate) fn observe_overload_retry(role: &str, scope:&StatusToolScope,facts:&Value)->Result<(),String> {
+    append(scope,role,&Message {bridge:None,handoff:false,from:"overload-retry".into(),text:facts.to_string(),instruction:None,work:None})
 }
 
 /// Source identity is part of the existing synced inbox, including acknowledged history.
@@ -275,12 +338,12 @@ pub(crate) fn inactive_codex_input(scope: &StatusToolScope, message: &Message) -
 /// Stu's Claude account is being switched (`account_switch`: something of his still runs on the
 /// account being left) or he has been moved to it (`account_moved`) (`work_host.rs`
 /// move_to_account_in_use). A host observation, like the overload retry's.
-pub(crate) fn observe_account_switch(scope:&StatusToolScope,facts:&Value)->Result<(),String> {
-    append(scope,"stu",&Message {bridge:None,handoff:false,from:"account-switch".into(),text:facts.to_string(),instruction:None,work:None})
+pub(crate) fn observe_account_switch(role: &str, scope:&StatusToolScope,facts:&Value)->Result<(),String> {
+    append(scope,role,&Message {bridge:None,handoff:false,from:"account-switch".into(),text:facts.to_string(),instruction:None,work:None})
 }
 
-pub(crate) fn observe_fable_switch(scope: &StatusToolScope, facts: &Value) -> Result<(), String> {
-    append(scope, "stu", &Message {
+pub(crate) fn observe_fable_switch(role: &str, scope: &StatusToolScope, facts: &Value) -> Result<(), String> {
+    append(scope, role, &Message {
         bridge: None, handoff: false, from: "fable-quota".into(),
         text: facts.to_string(), instruction: None, work: None,
     })
@@ -288,10 +351,10 @@ pub(crate) fn observe_fable_switch(scope: &StatusToolScope, facts: &Value) -> Re
 
 /// The reload after Stu's turn registered a changed team (`work_host.rs` run_message): one
 /// more turn for him, so the work he left for it goes on. A host observation, like the others.
-pub(crate) fn observe_team_reloaded(scope: &StatusToolScope) -> Result<u64, String> {
+pub(crate) fn observe_team_reloaded(role: &str, scope: &StatusToolScope) -> Result<u64, String> {
     let mut message = Message { bridge: None, handoff: false, from: "team-reload".into(),
         text: json!({"event":"team_reloaded"}).to_string(), instruction: None, work: None };
-    append_record(scope, "stu", &mut message, false, None).map(|(through, _)| through)
+    append_record(scope, role, &mut message, false, None).map(|(through, _)| through)
 }
 
 pub(crate) fn observe_user_stop(scope:&StatusToolScope,assignment:&str,obligation:&str,at:u64)->Result<(),String> {
@@ -484,6 +547,18 @@ fn append_record(scope:&StatusToolScope,role:&str,message:&mut Message,unique:bo
             let complete=tail.iter().rposition(|b|*b==b'\n').map(|n|start+n as u64+1).unwrap_or(0);
             if complete==0 && start>0 {return Err("Incomplete message exceeds the frame limit".into())}
             file.set_len(complete).map_err(|e|e.to_string())?;
+        }
+    }
+    // Retrying a commission or a final return after a lost response cannot
+    // create a second job or delivery. Intervening questions are ordinary mail.
+    if message.work.is_some() && (production_id(role).is_some() && message.from == "stu"
+        || role == "stu" && message.from == "stan-result") {
+        file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+        if let Some((_, through)) = find_record(&mut BufReader::new(&mut file), |saved| {
+            Ok(saved.from == message.from && saved.work == message.work)
+        })? {
+            file.sync_all().map_err(|e|e.to_string())?;
+            return Ok((through, true));
         }
     }
     if let Some(reference)=message.bridge.as_ref() {

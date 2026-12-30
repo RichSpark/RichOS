@@ -17,8 +17,6 @@ In the animatic, block the performance on articulated proxies. After the action 
 
 Use `cloth.js` from the project starter for drape and body contact. Set pin trajectories from the rig, then sample the cached deformation at the same time as the skeleton in `trace.js`. Check around the joints at the extremes of the move.
 
-Anchor contact in scene coordinates. Track the moving contact point against the surface through approach, load and release. Coordinate cast and contact shadows with Cole through Stu. Inspect eyes, fingers, fabric, support and reflections across the move at delivery size. Give Max the rig and action and identify any performance the available assets cannot support.
+Anchor contact in scene coordinates. Track the moving contact point against the surface through approach, load and release. Coordinate cast and contact shadows with Cole through Stan. Inspect eyes, fingers, fabric, support and reflections across the move at delivery size. Give Max the rig and action and identify any performance the available assets cannot support.
 
 For photographic casting, brief the pose, gaze, camera position and visible contact surfaces. Cover the range of motion and occlusion the shot requires. Check projected silhouette, anatomical landmarks and UV continuity across adjoining surfaces. Preserve identity, pose, costume and light across changes of view.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.

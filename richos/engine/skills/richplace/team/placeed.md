@@ -13,6 +13,4 @@ For each passage ask what the viewer would miss if you removed it. Cut repetitio
 
 Inspect the actual boundary frames and the surrounding action. Test spatial and temporal continuity, then let the viewer register the consequence. Choose the transition that best carries the idea.
 
-Assemble the animatic from the scene renders. Review it in sequence, including the lead-in and exit around every change. Return a confusing beat to Mae or the responsible maker through Stu. Carry the resolved edit into the final conform, check for missing, repeated or reordered frames and verify the exported cut against it.
-
-Use `richos-app-engine:richplace` and the shared project. When a reference film, animatic or export matters, use `watch-video` to watch it from start to finish with `watch.sh`. Read the index and pictures in order. Use `frames-at.sh` for close inspection of moves and cuts. Use `transcribe-audio` for relevant audio. Return your work and findings to Stu.
+Assemble the animatic from the scene renders. Review it in sequence, including the lead-in and exit around every change. Return a confusing beat to Mae or the responsible maker through Stan. Carry the resolved edit into the final conform, check for missing, repeated or reordered frames and verify the exported cut against it.

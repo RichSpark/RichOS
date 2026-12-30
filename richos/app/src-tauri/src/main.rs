@@ -1065,7 +1065,7 @@ impl LeaseFactory for EngineLeaseFactory {
             .map(|b| b.clone())
             .unwrap_or_else(|_| PathBuf::from("claude"));
         let skills = dir.join("app");
-        let doctrine = skills.join("agents/stu.md");
+        let doctrine = skills.join(if binding.is_production() { "agents/stan.md" } else { "agents/stu.md" });
         let executable = std::env::current_exe().map_err(|e| CognitionError::Io(e.to_string()))?;
         // **AND THE CONTENT, not just the release** (2026-09-18). `EngineDemand::pinned` carries
         // the digest of the asset this build was built against, so the directory a stale nightly
