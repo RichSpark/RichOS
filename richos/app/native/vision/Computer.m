@@ -344,7 +344,7 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     card.rows=@[@[@"Company",card.company],@[@"The job",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
     card.foot=extra ? @"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything." :
-        @"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending what you told me to send. I’ll always ask before paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+        @"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     panel.authorizing=extra;
     NSInteger reply=extra ? [panel ask:@"Let Rich use this app too?" text:@"Move the mouse or press Esc to take it back."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current] :
@@ -364,19 +364,20 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     return YES;
 }
 
-// The entry of what the person asked to be sent that this message is: it goes to
+// The entry of what the person asked to be sent that this email is: it goes to
 // exactly those, the job wrote all of it and nobody has got it yet. FIELDS are the
 // ones it wrote. nil when a card has to ask, also when any of that cannot be read. The
 // list came with the job from Rich.
 - (NSDictionary *)askedFor:(NSDictionary *)step fields:(NSArray **)fields {
     if (!_free || !self.stillAsked || ![@[@"mail",@"send"] containsObject:step[@"kind"]] || ![step[@"asked"] isKindOfClass:NSArray.class]) return nil;
-    BOOL chat=chatApp(_owner.bundleIdentifier);
+    // A chat shows a name, not who is in it. A group can carry anyone's.
+    if (chatApp(_owner.bundleIdentifier)) return nil;
     NSArray *to=nil;
     for (NSDictionary *one in step[@"asked"]) {
         if (!one[@"id"] || [_used containsObject:one[@"id"]] || !self.stillAsked(one[@"id"])) continue;
-        if (!to) to=chat ? rvConversation(attr(_window,kAXTitleAttribute)) : rvRecipients(_window,_hitItem);
+        if (!to) to=rvRecipients(_window,_hitItem);
         if (!rvExactly(to,[step[@"effects"] firstObject][@"target"],one[@"to"])) continue;
-        NSArray *mine=rvWritten(_window,_hitItem,chat,_wrote);
+        NSArray *mine=rvWritten(_window,_hitItem,_wrote);
         if (fields) *fields=mine;
         return mine ? one : nil;
     }

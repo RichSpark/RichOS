@@ -84,23 +84,26 @@ static BOOL gather(id field, NSArray *all, NSMutableArray *into) {
 }
 
 // The draft is the smallest part of the window that holds both the button and a To
-// field, in a chat app a field to write in. nil when that is not certain.
-static NSArray *draftOf(id window, id pressed, BOOL chat) {
+// field. nil when that is not certain.
+static NSArray *draftOf(id window, id pressed) {
     id draft=pressed;
     for (int i=0;draft && i<40;i++) {
         NSArray *all=below(draft);
         if (!all) return nil;
         for (id item in all)
-            if (chat ? [@[@"AXTextArea",@"AXTextField",@"AXComboBox"] containsObject:attr(item,kAXRoleAttribute) ?: @""] :
-                isField(item) && primary(nameOf(item))) return all;
+            if (isField(item) && primary(nameOf(item))) return all;
         draft=[draft isEqual:window] ? nil : attr(draft,kAXParentAttribute);
     }
     return nil;
 }
 
 NSArray<NSString *> *rvRecipients(id window, id pressed) {
-    NSArray *all=draftOf(window,pressed,NO);
+    NSArray *all=draftOf(window,pressed);
     if (!all) return nil;
+    BOOL email=NO;
+    for (id item in all)
+        if ([attr(item,kAXRoleAttribute) isEqual:@"AXTextField"] && whole(nameOf(item),@"(add a )?subject ?:?")) email=YES;
+    if (!email) return nil;
     NSMutableArray *to=[NSMutableArray array];
     int drafts=0;
     for (id item in all) {
@@ -115,17 +118,6 @@ NSArray<NSString *> *rvRecipients(id window, id pressed) {
         if ([all containsObject:item] || !isField(item) || primary(nameOf(item))) continue;
         if (!gather(item,@[],to)) return nil;
     }
-    return to.count ? to : nil;
-}
-
-NSArray<NSString *> *rvConversation(NSString *title) {
-    if (![title isKindOfClass:NSString.class]) return nil;
-    // "Dana Reed (DM) - Acme - Slack", "Dana and Kim".
-    NSTextCheckingResult *end=[pattern(@" [-\u2013\u2014|\u00b7(]") firstMatchInString:title options:0 range:NSMakeRange(0,title.length)];
-    if (end) title=[title substringToIndex:end.range.location];
-    title=[pattern(@" (and|&) ") stringByReplacingMatchesInString:title options:0 range:NSMakeRange(0,title.length) withTemplate:@","];
-    NSMutableArray *to=[NSMutableArray array];
-    split(title,to);
     return to.count ? to : nil;
 }
 
@@ -204,11 +196,11 @@ NSString *rvWords(id field) {
     return [value length] ? value : [words componentsJoinedByString:@"\n"];
 }
 
-NSArray *rvWritten(id window, id pressed, BOOL chat, NSMapTable *wrote) {
-    NSArray *all=draftOf(window,pressed,chat);
+NSArray *rvWritten(id window, id pressed, NSMapTable *wrote) {
+    NSArray *all=draftOf(window,pressed);
     if (!all) return nil;
     NSMutableSet *to=[NSMutableSet set];
-    if (!chat) for (id item in all) if (isField(item)) [to addObjectsFromArray:below(item) ?: @[]];
+    for (id item in all) if (isField(item)) [to addObjectsFromArray:below(item) ?: @[]];
     NSMutableArray *fields=[NSMutableArray array];
     NSMutableSet *seen=[to mutableCopy];
     for (id item in all) {
@@ -222,8 +214,10 @@ NSArray *rvWritten(id window, id pressed, BOOL chat, NSMapTable *wrote) {
             field=![to intersectsSet:[NSSet setWithArray:inside]] && ![inside containsObject:pressed];
         }
         if (!field) {
-            // A file that hangs on the message stands there by its name.
-            if (![role isEqual:@"AXWindow"] && [pattern(@"[^ ]\\.(pdf|docx?|xlsx?|pptx?|pages|numbers|key|csv|txt|rtf|zip|png|jpe?g|gif|heic|tiff?|webp|mov|mp4|mp3|m4a|wav|ics|vcf|eml)\\b")
+            // Anything that could be a file on the message: a name with an ending,
+            // whatever ending it is, or a size.
+            text=[pattern(@"<?[^\\s<>]+@[^\\s<>]+>?") stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0,text.length) withTemplate:@""];
+            if (![role isEqual:@"AXWindow"] && [pattern(@"[^\\s.]\\.[a-z0-9_-]{1,12}(?![\\w.])|\\d ?(bytes?|[kmg]i?b|k)\\b")
                     firstMatchInString:text options:0 range:NSMakeRange(0,text.length)]) return nil;
             continue;
         }

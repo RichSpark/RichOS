@@ -391,7 +391,7 @@ static void to(Node *window, NSString *to, NSString *cc) {
     Node *send=node(@"AXButton",CGRectMake(20,500,80,24),@{@"AXTitle":@"Send"},nil);
     NSMutableArray *parts=[NSMutableArray array];
     int y=80;
-    for (NSArray *line in @[@[@"To:",to],@[@"Cc",cc]]) {
+    for (NSArray *line in @[@[@"To:",to],@[@"Cc",cc],@[@"Subject",@""]]) {
         [parts addObject:node(@"AXStaticText",CGRectMake(20,y,40,19),@{@"AXValue":line[0]},nil)];
         [parts addObject:node(@"AXTextField",CGRectMake(80,y,400,19),@{@"AXTitle":line[0],@"AXValue":line[1]},nil)];
         y+=30;
@@ -399,6 +399,8 @@ static void to(Node *window, NSString *to, NSString *cc) {
     Node *text=node(@"AXTextArea",CGRectMake(20,160,400,200),@{@"AXTitle":@"Message",@"AXValue":@"For Dana Reed, dana@testco.example: the plan"},nil);
     written=@[text];
     [parts addObject:text];
+    // Apple Mail has this button in every draft.
+    [parts addObject:node(@"AXButton",CGRectMake(120,500,80,24),@{@"AXDescription":@"Include Attachments"},nil)];
     [parts addObject:send];
     Node *form=node(@"AXGroup",CGRectMake(10,70,600,500),nil,parts);
     send.a[@"AXParent"]=form;
@@ -925,7 +927,7 @@ int main(void) { @autoreleasepool {
 
     // Only a message the job wrote itself from an empty one. What stood there before, a
     // text it only added to, an attachment or a picture has a card.
-    for (NSArray *one in @[@[@"",@"",@0],@[@"The payroll",@"",@1],@[@"",@"and more",@1],@[@"",@"plan.pdf",@1],@[@"",@"picture",@1]]) {
+    for (NSArray *one in @[@[@"",@"",@0],@[@"The payroll",@"",@1],@[@"",@"and more",@1],@[@"",@"plan.pdf",@1],@[@"",@"internal-notes.md",@1],@[@"",@"Notes 14 KB",@1],@[@"",@"picture",@1]]) {
         c=draft(dana,@"");
         [c setValue:@YES forKey:@"_free"];
         @try { [c setValue:nil forKey:@"_wrote"]; } @catch (NSException *e) { (void)e; }
@@ -940,7 +942,7 @@ int main(void) { @autoreleasepool {
         // A mail program writes its own quotes.
         box.a[@"AXValue"]=[box.a[@"AXValue"] stringByReplacingOccurrencesOfString:@"'" withString:@"\u2019"];
         if ([one[1] isEqual:@"and more"]) box.a[@"AXValue"]=[box.a[@"AXValue"] stringByAppendingString:one[1]];
-        if ([one[1] isEqual:@"plan.pdf"]) form.a[@"AXChildren"]=[form.a[@"AXChildren"] arrayByAddingObject:node(@"AXStaticText",CGRectMake(20,400,100,19),@{@"AXValue":@"plan.pdf (12 KB)"},nil)];
+        if ([one[1] containsString:@"plan"] || [one[1] containsString:@"otes"]) form.a[@"AXChildren"]=[form.a[@"AXChildren"] arrayByAddingObject:node(@"AXButton",CGRectMake(20,400,100,19),@{@"AXTitle":one[1]},nil)];
         if ([one[1] isEqual:@"picture"]) box.a[@"AXChildren"]=@[node(@"AXImage",CGRectMake(20,200,100,100),nil,nil)];
         go(c,@{@"action":@"screenshot"});
         list=[sending(@"mail",dana,@[dana]) mutableCopy];
@@ -1013,21 +1015,26 @@ int main(void) { @autoreleasepool {
     returning=nil;
     under=nil;
     written=nil;
-    // The open conversation of a chat app, never a name in its list.
-    for (NSArray *one in @[@[@"Dana Reed",@0],@[@"Dana Reed (DM) - Acme - Slack",@0],@[@"Kim Osei",@1],@[@"Dana Reed & Kim Osei",@1],@[@"Messages",@1]]) {
-        c=make(@"com.apple.MobileSMS",@"Messages",node(@"AXStaticText",CGRectMake(20,120,200,19),@{@"AXValue":@"Dana Reed"},nil));
-        Node *win=theApp.a[@"AXFocusedWindow"], *line=node(@"AXTextArea",CGRectMake(20,480,300,24),@{@"AXTitle":@"Message",@"AXValue":@"The boxes arrived"},nil);
-        win.a[@"AXTitle"]=one[0];
-        under=node(@"AXButton",CGRectMake(20,500,80,24),@{@"AXTitle":@"Send",@"AXParent":win},nil);
-        win.a[@"AXChildren"]=[win.a[@"AXChildren"] arrayByAddingObjectsFromArray:@[line,under]];
-        written=@[line];
+    // In a chat nobody can read who is in it: a group can carry one person's name. Every
+    // message has its card, in a chat app and on a web page with a To and no subject.
+    for (NSArray *one in @[@[@"com.apple.MobileSMS",@"Messages"],@[@"com.tinyspeck.slackmacgap",@"Slack"],chrome]) {
+        c=make(one[0],one[1],nil);
+        Node *win=theApp.a[@"AXFocusedWindow"];
+        to(win,@"Dana Reed",@"");
+        win.a[@"AXTitle"]=@"Dana Reed";
+        Node *form=win.a[@"AXChildren"][0];
+        form.a[@"AXChildren"]=[form.a[@"AXChildren"] filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(Node *n, NSDictionary *b) {
+            (void)b; return ![n.a[@"AXTitle"] isEqual:@"Subject"]; }]];
         wrote(c);
         [c setValue:@YES forKey:@"_free"];
         cards=clicks=0;
+        answer=-1;
         go(c,@{@"action":@"screenshot"});
-        go(c,sending(@"send",@"Dana Reed",@[@"Dana"]));
-        check(cards==[one[1] intValue] && clicks==!cards,[@"the open conversation: " stringByAppendingString:one[0]]);
+        go(c,sending(@"send",@"Dana Reed",@[@"Dana Reed"]));
+        check(cards==1 && !clicks,[@"a chat always asks: " stringByAppendingString:one[1]]);
     }
+    under=nil;
+    written=nil;
 
     // A hand on the mouse between the look and the act: nothing is done on the old
     // view, nothing is uncertain and the job hears that it goes on by itself.
