@@ -626,6 +626,11 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
     for name in studio {
         let shipped = std::fs::read_to_string(engine().join(format!("skills/richplace/team/{name}.md"))).unwrap();
         assert!(shipped.lines().any(|line| line == format!("name: {name}")));
+        let tools = shipped.lines().find_map(|line| line.strip_prefix("tools: ")).unwrap();
+        for tool in ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch", "Skill",
+                     "mcp__richos_work__place_draw"] {
+            assert!(tools.split(',').any(|item| item.trim() == tool), "{name} lacks {tool}");
+        }
         let loaded = richos_core::engine_profile::with_resource_access(&shipped);
         assert_eq!(std::fs::read_to_string(first.plugin.join(format!("agents/{name}.md"))).unwrap(), loaded);
         assert_eq!(std::fs::read_to_string(roster.join(format!("{name}.md"))).unwrap(), loaded);
