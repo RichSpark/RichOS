@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -215,7 +216,28 @@ class Base(unittest.TestCase):
             f.write(json.dumps({"at": watch.now(), "event": "requested", "id": f"r{time.time_ns()}", "main": main}) + "\n")
 
     def run_round(self, env=None):
-        p = self.watch("run", "--repo", str(self.repo), env=env)
+        env = dict(env or self.env)
+        lab = self.base / "lab.json"
+        for platform in ("ANDROID", "IOS"):
+            env.setdefault(f"RICHOS_PHONE_WATCH_{platform}_LAB", str(lab))
+        # The real lab refreshes its signed-stream status even while the phone is busy.
+        stop = threading.Event()
+        def refresh():
+            tmp = lab.with_suffix(".next")
+            tmp.write_text(json.dumps(dict(deviceId="p", pairedDevices=1, activeStreams=1,
+                                           connectedAt=int(time.time() * 1000), chats=20)))
+            tmp.replace(lab)
+        def stream():
+            while not stop.wait(0.5):
+                refresh()
+        refresh()
+        writer = threading.Thread(target=stream)
+        writer.start()
+        try:
+            p = self.watch("run", "--repo", str(self.repo), env=env)
+        finally:
+            stop.set()
+            writer.join()
         self.assertEqual(p.returncode, 0, p.stderr)
         return [r for r in self.ledger() if r["event"] == "outcome"]
 
@@ -284,6 +306,24 @@ class Trigger(Base):
 
 
 class Run(Base):
+    def test_W24_missing_lab_refuses_before_any_phone_command(self):
+        self.request()
+        env = dict(self.env, RICHOS_PHONE_WATCH_ANDROID_LAB="", RICHOS_PHONE_WATCH_IOS_LAB=str(self.base / "absent"))
+        outcomes = self.run_round(env=env)
+        self.assertEqual(self.tools(), "")
+        self.assertEqual({o["platform"]: o["verdict"] for o in outcomes}, {"android": "refused", "ios": "refused"})
+        self.assertTrue(all("paired lab" in o["why"] for o in outcomes))
+
+    def test_W25_lost_or_stale_lab_refuses_before_device_discovery(self):
+        self.request()
+        for platform, streams, at in [("android", 0, int(time.time()*1000)), ("ios", 1, 1)]:
+            path = self.base / platform
+            path.write_text(json.dumps(dict(deviceId="p", pairedDevices=1, activeStreams=streams, connectedAt=at, chats=20)))
+            self.env[f"RICHOS_PHONE_WATCH_{platform.upper()}_LAB"] = str(path)
+        outcomes = self.run_round()
+        self.assertEqual(self.tools(), "")
+        self.assertEqual([o["verdict"] for o in outcomes], ["refused", "refused"])
+
     def test_W5_a_good_run_is_recorded_and_raises_nothing(self):
         head = self.git("rev-parse", "HEAD")
         self.request()
@@ -299,6 +339,10 @@ class Run(Base):
         self.assertIn(f"cli-android device install --serial {SERIAL} --expect-commit {head}", calls)
         self.assertIn(f"cli-ios device perf --device {IDENT} --expect-commit {head} --cold 0 --launches 20 --warm 20", calls)
         self.assertIn(f"cli-android device perf --serial {SERIAL} --expect-commit {head} --cold 20 --warm 20", calls)
+        for platform in ("ios", "android"):
+            perf = [line for line in calls.splitlines() if line.startswith(f"cli-{platform} device perf ")]
+            self.assertEqual(len(perf), 1)
+            self.assertIn(f"--mac reachable --lab {self.base / 'lab.json'}", perf[0])
         self.assertIn("cold PASS", [o for o in outcomes if o["platform"] == "ios"][0]["standard"])
         self.assertNotIn("real-adb install", calls, "the phone is reached only through the platform verbs")
         finished = [r for r in self.ledger() if r["event"] == "finished"]

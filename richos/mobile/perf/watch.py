@@ -26,6 +26,8 @@ its own clone of main's tip on the external SSD (never a worktree of the reposit
     that phone's app (is_app_code: its native-* directory minus tests, tooling, the headless CLI and
     notes) changed since its last measurement, that measurement's samples are judged AGAIN against the
     current limits and the phone is not touched (`unchanged`; a newly failing verdict is escalated).
+  - refuses before device discovery unless a paired lab was explicitly supplied for that
+    platform. It never starts a lab or pairs a phone. Recheck before each command after a wait.
   - measures the phone as soon as one sample shows it free (CEO 2026-10-04: the phone is for
     testing; there is no quiet period): no process outside this run's own tree names the phone's
     serial or identifier or runs a phone tool (phone-android.py, phone-ios.py,
@@ -36,8 +38,7 @@ its own clone of main's tip on the external SSD (never a worktree of the reposit
     CLI-first mobile development): `randroid device install` and `randroid device perf` on
     Android, `rios device install` and `rios device perf` on the iPhone (VERBS below). They build
     the RELEASE build of the clone, install it over the existing app with its data kept (never an
-    uninstall), seed the fixed made-up conversation the benchmarks were taken with, measure TRIALS
-    (100) cold starts and TRIALS returns from the background (the protocol of the benchmark series),
+    uninstall), use the paired chat fixture, measure up to 20 cold starts and 20 returns,
     put the app's own saved state back and write one perf.py record. The phone is left on that
     release build. (The verbs came with zach-opus-releaseonly1 and andy-sonnet-twin1; a checkout
     without them reports COULD NOT MEASURE naming the missing verb.) The perf verb is perf.py's
@@ -613,8 +614,24 @@ def iphones(work):
     return found
 
 
+def paired_lab(platform):
+    """The watch has no lab of its own. Check the signed stream before touching a phone."""
+    path = setting(platform.upper() + "_LAB", "")
+    try:
+        with open(path, "rb") as stream:
+            lab = json.load(stream)
+        if (isinstance(lab, dict) and lab.get("deviceId") and lab.get("pairedDevices") == 1
+                and lab.get("activeStreams") == 1 and lab.get("chats") == 20
+                and isinstance(lab.get("connectedAt"), int) and 0 <= time.time() * 1000 - lab["connectedAt"] <= 5000):
+            return os.path.abspath(path)
+    except (OSError, ValueError):
+        pass
+    raise Refused("A connected test app and its paired lab are required.")
+
+
 def find_phone(platform, work):
     """(the identifier the verbs are given, every identifier a process may name the phone by)."""
+    paired_lab(platform)
     if platform == "android":
         phones = android_phones()
         if not phones:
@@ -730,6 +747,9 @@ def verb(platform, name, checkout, phone, extra, guard, log_path, record_out=Non
     """One platform verb against the phone, through the guard. Raises Refused when the guard stopped
     it, Unmeasured when it failed or does not exist in this checkout yet. With `record_out`, an exit
     in MEASURED_EXITS that wrote the record there is a measurement, returned for judging."""
+    lab = paired_lab(platform)
+    if name == "perf":
+        extra = [*extra, "--mac", "reachable", "--lab", lab]
     spec = VERBS[platform]
     argv = [*cli(platform, checkout), *spec[name], spec["phone"], phone, *extra]
     if platform == "android":
