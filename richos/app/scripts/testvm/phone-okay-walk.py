@@ -69,7 +69,7 @@ class PhoneOkayWalk(jobs.JobWalk):
         entities['entities'].append({'id': SECOND[0], 'display_name': SECOND[1], 'status': 'active', 'roots': [root]})
         guest(self.vm, 'mkdir -p %s && printf %%s %s > %s' % (shlex.quote(root), shlex.quote(json.dumps(entities, indent=1)), shlex.quote(path)))
         self.start()
-        time.sleep(15)
+        print(self.after_relaunch(), flush=True)  # past the home screen, as a person enters
         self.wait_for('Message to Rich', role='AXTextArea')
 
     # --- the phone ----------------------------------------------------------------------------
@@ -178,14 +178,15 @@ class PhoneOkayWalk(jobs.JobWalk):
         hello = self.hello('thread_id=' + made)
         entry = [c for c in hello.get('chats') or [] if c['id'] == made]
         row['entry'], row['answered_after_s'] = entry, answered
-        row['mac_still_shows_its_chat'] = text not in self.pairing.window_text()
+        shown = self.pairing.window_text()
+        row['mac_still_shows_its_chat'] = text not in shown and (SECOND[1] + ' /') not in shown and (SECOND[1] + '\n/') not in shown
         self.shot('new-chat-mac.png')
         times = len([r for r in self.ledger() if r.get('event') == 'PromptReceived' and r.get('text') == text])
         row['times_received'] = times
         return wrong + [w for w in (not (entry and entry[0].get('company_id') == SECOND[0]) and 'the new chat is not in the second company',
                                     answered is None and 'Rich did not answer in the new chat',
                                     times != 1 and 'the first message was received %d times' % times,
-                                    text in self.pairing.window_text() and 'the Mac opened the chat the phone started') if w]
+                                    not row['mac_still_shows_its_chat'] and 'the Mac opened the chat the phone started') if w]
 
     def okay(self, row, city, answer, card=True):
         """One job asked from the phone and allowed there with ANSWER."""
@@ -218,9 +219,11 @@ class PhoneOkayWalk(jobs.JobWalk):
                             not done and 'the job did not come to its end: %s' % states) if w]
 
     def allowed(self):
-        """What RichOS has written down as allowed."""
-        return guest(self.vm, 'grep -rhoE %s %s 2>/dev/null | tail -1 || true' % (
-            shlex.quote('"richvision" *: *\\{[^}]*\\}'), shlex.quote(self.app_data()))).strip()
+        """What RichOS has written down as allowed (config.json, `richvision`), as one line of JSON."""
+        read = ('import glob, json, sys\nfor path in glob.glob(sys.argv[1] + "/**/config.json", recursive=True):\n'
+                '    kept = json.load(open(path)).get("richvision")\n    if kept is not None:\n        print(json.dumps(kept, sort_keys=True))')
+        return guest(self.vm, '/usr/bin/python3 -c %s %s 2>/dev/null | tail -1 || true' % (
+            shlex.quote(read), shlex.quote(self.home + '/Library/Application Support'))).strip()
 
     def once(self, row):
         wrong = self.okay(row, 'the Eiffel Tower', {'answer': 'once'})
@@ -237,7 +240,7 @@ class PhoneOkayWalk(jobs.JobWalk):
         time.sleep(max(0, 75 - (time.monotonic() - getattr(self, 'given', 0))))  # the minute is over
         wrong = self.okay(row, 'Porto', {'answer': 'always'})
         row['allowed_afterwards'] = self.allowed()
-        return wrong + ([] if '"always":true' in row['allowed_afterwards'].replace(' ', '') else ['always was not written down'])
+        return wrong + ([] if '"always": true' in row['allowed_afterwards'] else ['always was not written down'])
 
     def stop(self, row):
         self.say(LONG)
