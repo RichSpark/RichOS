@@ -27,6 +27,15 @@ class Design(unittest.TestCase):
                     media.library(scene, lambda: None, fetch=True)
                 self.assertEqual(list((Path(temp) / "place-library").iterdir()), [])
 
+    def test_detailed_scene_notes_fit_within_the_existing_source_bound(self):
+        scene = dict(view=dict(eye=[0,1,3], at=[0,1,0]), evidence="Measured.\n" * 650,
+                     objects=[dict(id="frame", shape="box", size=[1,1,1],
+                                   position=[0,.5,0], color="#123456")])
+        self.assertEqual(media.validate(dict(scene=scene, mode="preview")), 0)
+        for bad in (" ", [], "bad\x00text"):
+            with self.assertRaisesRegex(ValueError, "scene evidence"):
+                media.validate(dict(scene=dict(scene,evidence=bad), mode="preview"))
+
     def test_shopping_limits_and_evidence(self):
         item = dict(action="Buy", what="Shade", quantity=2, price="9.95", fits=True,
                     currency="EUR", available=True, dimensions="15 cm", source="Store", checked="Today")

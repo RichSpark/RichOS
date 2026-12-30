@@ -170,7 +170,12 @@ def shot_frames(shot):
 def validate(inputs):
     scene = inputs["scene"]
     camera(scene["view"])
-    words(scene, "evidence", 4000)
+    # Evidence stays in the size-bounded source file. It never reaches the
+    # renderer. Longer descriptions and paragraph breaks preserve uncertainties.
+    evidence = scene.get("evidence")
+    require(isinstance(evidence, str) and evidence.strip() and
+            all(c.isprintable() or c in "\r\n\t" for c in evidence),
+            "scene evidence must be nonempty text without control characters")
     seen = set()
     require(0 < len(scene["objects"]) <= 900, "invalid scene complexity")
     for obj in scene["objects"]:
