@@ -13200,8 +13200,8 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
-          "evidence": "Fixed source for the standalone Rust developer tool and its Cargo/cache transport; only generation/check or Cargo summary RPC is invoked."
+          "sha256": "9ad08823f6ab06c301c5621f0352758b9d4712c2778d8084c12ede18799ec1ec",
+          "evidence": "Fixed source for the standalone Rust developer tool and its Cargo/cache transport; only generation/check or Cargo summary RPC is invoked. The owned_command import and build timer apply only to cargo test in a monitored app commit suite, outside this path."
         },
         {
           "root": "repository",
@@ -13314,8 +13314,8 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
-          "evidence": "Fixed source for the standalone Rust developer tool and its Cargo/cache transport; only generation/check or Cargo summary RPC is invoked."
+          "sha256": "9ad08823f6ab06c301c5621f0352758b9d4712c2778d8084c12ede18799ec1ec",
+          "evidence": "Fixed source for the standalone Rust developer tool and its Cargo/cache transport; only generation/check or Cargo summary RPC is invoked. The owned_command import and build timer apply only to cargo test in a monitored app commit suite, outside this path."
         },
         {
           "root": "repository",
@@ -15547,8 +15547,8 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
-          "evidence": "Private-output dispatcher used by the bound app runner. Reads Cargo manifests only for its selected workspace or private fixture; fixture imports that do not enter main execute no Cargo command."
+          "sha256": "9ad08823f6ab06c301c5621f0352758b9d4712c2778d8084c12ede18799ec1ec",
+          "evidence": "Private-output dispatcher used by the bound app runner. Reads Cargo manifests only for its selected workspace or private fixture; fixture imports that do not enter main execute no Cargo command. The owned_command import and build timer apply only to cargo test in a monitored app commit suite, outside this path."
         },
         {
           "root": "repository",
@@ -15730,8 +15730,8 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
-          "evidence": "Private-output dispatcher used by the bound app runner. Reads Cargo manifests only for its selected workspace or private fixture; fixture imports that do not enter main execute no Cargo command."
+          "sha256": "9ad08823f6ab06c301c5621f0352758b9d4712c2778d8084c12ede18799ec1ec",
+          "evidence": "Private-output dispatcher used by the bound app runner. Reads Cargo manifests only for its selected workspace or private fixture; fixture imports that do not enter main execute no Cargo command. The owned_command import and build timer apply only to cargo test in a monitored app commit suite, outside this path."
         },
         {
           "root": "repository",
