@@ -71,6 +71,67 @@ class DesktopWork(unittest.TestCase):
         self.assertEqual(replies[1]["content"], [{"type":"text","text":"film"}])
         self.assertFalse(replies[2]["isError"])
 
+    def test_richplace_codex_images(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        bridge = self.app.PLACE.place_image
+        state = self.root / "engine-state/place-image.json"
+        brief = "private visual brief"
+        png = b"\x89PNG\r\n\x1a\nfixture"
+        (root/"one.png").write_bytes(png)
+        (root/"escape.png").symlink_to(self.root/"outside.png")
+        with patch.object(bridge, "generate", return_value=png) as make, \
+                patch.object(self.app.MEDIA, "project_pixels", return_value=png) as pixels:
+            for args in (dict(output="one.png"), dict(output="../bad.png"), dict(output="new.jpg"),
+                         dict(output="new.png", scripts=["a.js"]), dict(output="new.png", references=["escape.png"]),
+                         dict(output="new.png", references=["../outside.png"])):
+                with self.assertRaises(ValueError):
+                    draw(generate=brief, **args)
+            make.assert_not_called()
+            blocks = draw(generate=brief, references=["one.png"], transparent=True, output="new.png")
+            self.assertEqual(make.call_args.args[:3], (brief, [(".png", png)], True))
+            self.assertEqual(pixels.call_args_list[0].args[0], root/"one.png")
+            self.assertEqual(blocks[-1]["mimeType"], "image/png")
+            self.assertEqual((root/"new.png").read_bytes(), png)
+            self.assertEqual(json.loads(state.read_text())["outcome"], "ok")
+            self.assertNotIn(brief, state.read_text())
+            make.side_effect = ValueError("the user stopped this assignment")
+            with self.assertRaisesRegex(ValueError, "stopped"):
+                draw(generate=brief, output="stopped.png")
+            self.assertFalse((root/"stopped.png").exists())
+            self.assertEqual(json.loads(state.read_text())["outcome"], "stopped")
+        with patch.object(bridge, "find_codex", return_value=""):
+            with self.assertRaisesRegex(ValueError, "Sign in"):
+                draw(generate=brief, output="absent.png")
+            self.assertEqual(json.loads(state.read_text())["outcome"], "refused")
+
+    def test_richplace_image_protocol(self):
+        bridge = self.app.PLACE.place_image
+        with patch.object(bridge, "find_codex", return_value="fixture"), patch.object(bridge.server, "client") as client:
+            rpc = client.return_value.__enter__.return_value
+            def run(account, *events):
+                rpc.request.side_effect = [{"account":account}, {"thread":{"id":"thread"}}, {"turn":{"id":"turn"}}]
+                rpc.receive.side_effect = events
+                return bridge.generate("brief", [], False, lambda: None)
+            with self.assertRaisesRegex(ValueError, "Sign in"):
+                run({"type":"apiKey"})
+            self.assertEqual(rpc.request.call_count, 1)
+            self.assertNotIn("OPENAI_API_KEY", client.call_args.kwargs["env"])
+            def item(thread="thread", turn="turn", **values):
+                return dict(method="item/completed", params=dict(threadId=thread, turnId=turn, item=values))
+            account = {"type":"chatgpt"}
+            value = run(account, item("other"), item(turn="old"), item(type="agentMessage", text="done"),
+                        item(type="imageGeneration", status="completed", result="YWJj"))
+            self.assertEqual(value, b"abc")
+            self.assertTrue(rpc.request.call_args_list[-2].args[1]["ephemeral"])
+            with self.assertRaisesRegex(ValueError, "without creating"):
+                run(account, {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}})
+            with self.assertRaisesRegex(ValueError, "usage limit"):
+                run(account, item(type="imageGeneration", failure={"type":"usageLimitExceeded"}))
+            with self.assertRaisesRegex(ValueError, "no image data"):
+                run(account, item(type="imageGeneration", status="completed", savedPath="/untrusted"))
+
     def test_richplace_shared_files(self):
         def project(job="fixture-task", **args):
             return self.call("place_draw", dict(obligation_id=job, **args))

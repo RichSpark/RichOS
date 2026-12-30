@@ -80,6 +80,16 @@ def run(command, active):
         stop(process)
 
 
+def project_pixels(source, active, *, preview=False):
+    """Only pass decoded pixels, without source names, EXIF or trailing data."""
+    codec = "png" if source.suffix.lower() == ".png" else "mjpeg"
+    scale = ["-vf", "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease"] if preview else []
+    data = run([*FFMPEG, "-f", "image2", "-pattern_type", "none", "-c:v", codec, "-i", str(source),
+                "-map_metadata", "-1", "-frames:v", "1", *scale, "-c:v", "png", "-f", "image2pipe", "-"], active)
+    require(data.startswith(b"\x89PNG\r\n\x1a\n"), "expected an image")
+    return data
+
+
 def photo_pixels(source, active):
     with tempfile.TemporaryDirectory(dir=os.environ["RICHOS_APP_STATE"]) as directory:
         scaled = Path(directory) / "image.jpg"

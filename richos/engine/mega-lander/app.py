@@ -20,6 +20,7 @@ import time
 import uuid
 
 ENGINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ENGINE / "scripts/lib"))
 sys.path.insert(0, str(ENGINE / "ecs/core"))
 sys.path.insert(0, str(ENGINE / "ecs/adapters"))
 from ecs_core import work_unit_identity

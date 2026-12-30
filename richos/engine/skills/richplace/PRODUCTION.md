@@ -10,6 +10,14 @@ Use `mcp__richos_work__place_draw`. The app provides a shared folder per assignm
 - `join` lists compatible MP4 clips in order for FFmpeg. Give `output` a fresh MP4 name. `look` names the actual file to inspect. On video, use `frame` to see a decoded frame or add `frames` to inspect a sequence in reading order.
 - Rich or Stu can hand over an existing file with `richos_files.attach_file` and its full path. Keep the originals private. Open the exported results and check that they agree. Save new work separately from files already handed over.
 
+## Generating and editing images
+
+Use the same `place_draw` tool. Set `generate` to the visual brief and `output` to a fresh PNG name. Add `references` with the project PNG or JPEG names for an edit. Use `transparent: true` for cutouts. Only the brief and those selected images go to OpenAI through the connected Codex account. Use authorized material, crop out irrelevant details first and omit names and locations. Never send the whole project or ask for a key.
+
+For example, `{"generate":"Keep the weave and scale. Remove the folds and uneven illumination for seamless upholstery albedo.","references":["swatch.png"],"output":"linen.png"}`. The tool returns a preview and the project file. Open the full result. Compare proportions, viewpoint, light, material response and identity against the sources. Check actual alpha over light and dark backgrounds. Describe specific corrections with the previous PNG as a reference. Preserve successful versions. Tell Stu if the connection or allowance is unavailable.
+
+Keep measured geometry authoritative. Use images for design studies, look development and production textures. Fit them to the model with appropriate UVs, depth, occlusion and contact shadows. Check the result in motion across the actual camera move.
+
 ## Reviewing motion
 
 Use the installed `watch-video` skill for a reference film, the animatic and the actual final export. In Bash set `tools="$RICHOS_ENGINE_ROOT/skills/watch-video"` and `work="$(mktemp -d "$PWD/video-XXXXXX")"`. Run `"$tools/watch.sh" "$film" "$work" --every 1` with the absolute local film path. Read `watched.md` and the indexed images from start to finish. Silence needs no transcription. For a closer view use `"$tools/frames-at.sh" "$film" "$work/detail" --at "$times"` with comma-separated presentation times. Follow the skill’s cleanup instructions. Use `look` for exact frame indices and contact sheets when needed. Read consecutive frames across each camera move, transition, hold and loop seam. For contact sheets, start with 12 consecutive frames per picture. Overlap ranges to keep the lead-in and exit visible. For a close inspection, request one frame at a time. A partial final row of a contact sheet may contain blank cells.

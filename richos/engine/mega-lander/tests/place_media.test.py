@@ -18,6 +18,24 @@ def active():
 
 
 class Media(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+    def test_image_references_are_only_pixels_and_preview_keeps_alpha(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "image.png"
+            rgba = bytes([22, 111, 233, 0, 192, 18, 12, 255])
+            data = subprocess.check_output([*media.FFMPEG, "-f", "rawvideo", "-pix_fmt", "rgba",
+                "-s", "2x1", "-i", "pipe:0", "-c:v", "png", "-f", "image2pipe", "-"], input=rgba)
+            path.write_bytes(data + b"private trailing data")
+            for preview in (False, True):
+                clean = media.project_pixels(path, active, preview=preview)
+                self.assertNotIn(b"private trailing data", clean)
+                pixels = subprocess.check_output([*media.FFMPEG, "-i", "pipe:0", "-pix_fmt", "rgba",
+                    "-f", "rawvideo", "-"], input=clean)
+                self.assertEqual(pixels, rgba)
+            path.write_bytes(b"not an image")
+            with self.assertRaises(ValueError):
+                media.project_pixels(path, active)
+
     def test_stock_does_not_send_arbitrary_requests(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RICHOS_APP_STATE=temp):
             with patch("urllib.request.build_opener") as net:

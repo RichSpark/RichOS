@@ -8,6 +8,8 @@ import shutil
 import tempfile
 import time
 
+import place_image
+
 
 def job(carried, args):
     key = carried or args.get("obligation_id")
@@ -92,12 +94,47 @@ def continue_project(folder, previous, current, active):
         os.rename(temp, target)
 
 
+def generate(root, args, media, active):
+    prompt = args["generate"]
+    transparent = args.get("transparent", False)
+    names = args.get("references", [])
+    if (not isinstance(prompt, str) or not prompt.strip() or not isinstance(transparent, bool)
+            or not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+            or set(args) - {"obligation_id", "generate", "references", "transparent", "output"}):
+        raise ValueError("give the image brief, optional project references and a new PNG output")
+    out = local(root, args.get("output", ""))
+    if out.suffix.lower() != ".png" or out.exists():
+        raise ValueError("use a new PNG name for this image")
+    refs = []
+    for name in names:
+        source = local(root, name)
+        if source.suffix.lower() not in (".jpg", ".jpeg", ".png") or not source.is_file():
+            raise ValueError("use PNG or JPEG references from this project")
+        refs.append((".png", media.project_pixels(source, active)))
+    data = place_image.generate(prompt, refs, transparent, active)
+    active()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Codex returned no PNG")
+    out = local(root, args["output"])
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=out.parent, suffix=".png") as temp:
+        temp.write(data)
+        temp.flush()
+        preview = media.project_pixels(Path(temp.name), active, preview=True)
+        active()
+        # A concurrent maker may have chosen this name while Codex was working.
+        os.link(temp.name, local(root, args["output"]))
+    return [{"type":"text", "text":str(out)}, image(preview)]
+
+
 def work(root, state, thread, args, media, active):
     active()
     if root.is_symlink():
         raise ValueError("redirected project")
     root.mkdir(mode=0o700, exist_ok=True)
     blocks = [{"type":"text", "text":str(root)}]
+    if "generate" in args:
+        return blocks + generate(root, args, media, active)
     if args.get("starter"):
         source = Path(media.__file__).parent / "starter"
         for file in source.glob("*.js"):
@@ -147,11 +184,16 @@ def image(data, kind="png"):
 def draw(folder, state, thread, obligation, args, media, active, save):
     start = time.monotonic()
     stage = "produce" if args.get("join") or args.get("scripts") else "draw"
+    if "generate" in args:
+        stage = "image"
     outcome = "failed"
     try:
         result = work(folder / ("place-" + digest(obligation)), state, thread, args, media, active)
         outcome = "ok"
         return result
+    except place_image.ImageError as error:
+        outcome = error.outcome
+        raise
     except ValueError as error:
         if "stopped" in str(error):
             outcome = "stopped"
@@ -168,10 +210,12 @@ def draw(folder, state, thread, obligation, args, media, active, save):
 FILES = {"type":"object", "additionalProperties":{"type":"string"}}
 NAMES = {"type":"array", "items":{"type":"string"}}
 DRAW = {"name":"place_draw",
-        "description":"Shared RichPlace folder. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
+        "description":"Shared RichPlace folder. Generate or edit a PNG with Codex using authorized references. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
         "inputSchema":{"type":"object", "properties":{
             "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
             "continue_from":{"type":"string", "description":"Stu only. Copy a settled project in this conversation into a new assignment before dispatch."},
+            "generate":{"type":"string", "description":"Visual brief sent to OpenAI through Codex. Give a fresh PNG output."},
+            "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
