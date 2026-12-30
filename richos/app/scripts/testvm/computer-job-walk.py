@@ -326,6 +326,7 @@ class JobWalk(card.CardWalk):
             self.page('chart.html')
         if step == 'windowless':
             self.no_window()
+        seen = self.visited() if step.startswith('private') else []
         if step in ('private-closed', 'lookup-closed'):
             guest(self.vm, "osascript -e 'tell application \"Google Chrome\" to quit'", 60)
             time.sleep(4)
@@ -388,7 +389,7 @@ class JobWalk(card.CardWalk):
             wrong.append('left open: ' + ', '.join(left) if left else None)
         if step.startswith('private'):
             time.sleep(10)  # Chrome writes its history a moment later
-            row['visited'] = self.visited()
+            row['visited'] = [url for url in self.visited() if url not in seen]
             wrong += ['in the ordinary history: ' + url for url in row['visited']]
             wrong += ['no private window: ' + t for t in row['front'] if t.startswith('Google Chrome|') and 'Incognito' not in t and t.split('|')[1]
                       and not any(o in t for o in PERSONS)]
