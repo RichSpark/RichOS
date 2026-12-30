@@ -101,10 +101,23 @@ assert len(request["files"]["data"])>24*1024*1024
                     media.draw([], {}, 0, 5401, root/"long.mp4",active,fps=30)
             self.assertEqual(str(media.frame_rate("30000/1001")), "30000/1001")
 
+    def test_cast_expands_only_known_stock_files(self):
+        assets = list(media.asset_names(["human", "props", "specific.png"]))
+        self.assertIn("human/base.obj", assets)
+        self.assertIn("human/default.mhskel", assets)
+        self.assertIn("human/default_weights.mhw", assets)
+        self.assertEqual(assets[-2:], ["props", "specific.png"])
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RICHOS_APP_STATE=temp):
+            with patch("urllib.request.build_opener") as net:
+                net.return_value.open.return_value.__enter__.return_value.read.return_value = b"invalid"
+                with self.assertRaisesRegex(ValueError, "invalid downloaded"):
+                    media.library(["human"], active)
+                self.assertEqual(list((Path(temp) / "place-library").iterdir()), [])
+
     def test_stock_does_not_send_arbitrary_requests(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RICHOS_APP_STATE=temp):
             with patch("urllib.request.build_opener") as net:
-                with self.assertRaisesRegex(ValueError, "unknown Poly Haven"):
+                with self.assertRaisesRegex(ValueError, "unknown model"):
                     media.library(["https://example.invalid"], active)
                 net.assert_not_called()
                 net.return_value.open.return_value.__enter__.return_value.read.return_value = b"invalid"

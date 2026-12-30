@@ -208,7 +208,8 @@ def work(root, state, thread, args, media, active):
                     media.join([local(root, n) for n in args["join"]], result, active)
                 else:
                     source = [local(root, n).read_text() for n in args["scripts"]]
-                    files = {n:base64.b64encode(local(root, n).read_bytes()).decode() for n in args.get("assets", [])}
+                    names = media.asset_names(args.get("assets", []))
+                    files = {n:base64.b64encode(local(root, n).read_bytes()).decode() for n in dict.fromkeys(names)}
                     options = {"fps": args["fps"]} if "fps" in args else {}
                     if "trace" in args:
                         trace = args["trace"].copy()

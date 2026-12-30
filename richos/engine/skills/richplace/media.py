@@ -14,12 +14,27 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def catalog():
+    return json.loads(Path(__file__).with_name("sources.json").read_text())
+
+
+def asset_names(names):
+    """Expand a catalog group into its known files without walking arbitrary folders."""
+    groups = catalog()
+    for name in names:
+        if name in groups:
+            for member in groups[name]:
+                yield name + "/" + member
+        else:
+            yield name
+
+
 def library(names, active):
     import hashlib
     from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-    catalog = json.loads(Path(__file__).with_name("sources.json").read_text())
-    require(set(names) <= catalog.keys(), "unknown Poly Haven model")
+    groups = catalog()
+    require(set(names) <= groups.keys(), "unknown model in catalog")
     root = Path(os.environ["RICHOS_APP_STATE"]) / "place-library"
     require(root.is_absolute() and not root.is_symlink(), "invalid model library")
     root.mkdir(mode=0o700, exist_ok=True)
@@ -30,10 +45,13 @@ def library(names, active):
     assets = {}
     for name in sorted(names):
         group = {}
-        for file, (source, size, sha) in catalog[name].items():
+        for file, (source, size, sha) in groups[name].items():
             active()
-            require(source.startswith("https://dl.polyhaven.org/file/ph-assets/") and
-                    re.fullmatch("[0-9a-f]{64}", sha) and 0 < size < 8000000, "invalid library entry")
+            origins = ("https://dl.polyhaven.org/file/ph-assets/",
+                       "https://raw.githubusercontent.com/makehumancommunity/makehuman/"
+                       "a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/")
+            require(source.startswith(origins) and re.fullmatch("[0-9a-f]{64}", sha)
+                    and size > 0, "invalid library entry")
             path = root / sha
             require(not path.is_symlink(), "redirected model")
             if not path.exists():
