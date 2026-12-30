@@ -3,14 +3,14 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { generateKeyPairSync, sign, createHash } = require('node:crypto');
-const { rmSync, existsSync } = require('node:fs');
+const { readFileSync, rmSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { createScratch } = require('./storage.cjs');
 
-test('isolated lab verifies real signatures, deduplicates a send and shuts down its CLI session', { timeout: 15000 }, async t => {
+for (const chats of [false, true]) test(`isolated lab (chat seed ${chats}) verifies signed requests and closes its session`, { timeout: 15000 }, async t => {
   const dir = createScratch('native-lab');
   const child = spawn(process.execPath, [join(__dirname, '../cli/mobile.mjs'), 'lab', 'serve'], {
-    env: { ...process.env, RICHOS_MOBILE_CACHE: dir, RICHOS_LAB_PORT: '0', TMPDIR: dir + '/' },
+    env: { ...process.env, RICHOS_MOBILE_CACHE: dir, RICHOS_LAB_PORT: '0', RICHOS_LAB_CHATS: chats ? '1' : '0', RICHOS_MOBILE_MAC_ORIGIN: 'https://lab.example', TMPDIR: dir + '/' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   const stopped = once(child, 'close');
@@ -38,6 +38,38 @@ test('isolated lab verifies real signatures, deduplicates a send and shuts down 
     return response;
   }
   assert((await request('/api/pair', { ca_verified: true })).ok);
+  if (chats) {
+    assert.equal(first.state.messages.length, 100);
+    assert.equal(first.state.messages.at(-1).id, 'row-00099');
+    assert.equal(paired.thread_id, 'perf-thread');
+    const path = '/api/events?since=0';
+    const signature = sign('sha256', Buffer.from(`${challenge}\nGET\n${path}\n`),
+      { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    const auth = encodeURIComponent(`RichOS-Device ${paired.device_id}.${challenge}.${signature}`);
+    const stream = await fetch(base + path + '&auth=' + auth, { headers: { Accept: 'text/event-stream' } });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+    let data = '';
+    while (!data.includes('row-00099')) {
+      const part = await reader.read();
+      assert(!part.done);
+      data += part.value;
+    }
+    const { wordsV2, pointFromJwk } = require('../../web/web-app/lib/fingerprint.js');
+    const words = await wordsV2(first.state.origin, paired.ca_fingerprint_sha256, pointFromJwk(publicKey.export({ format: 'jwk' })));
+    const status = () => JSON.parse(readFileSync(join(dir, 'lab.json')));
+    for (let i = 0; i < 50 && !status().activeStreams; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    const live = status();
+    assert.deepEqual(live.words, words);
+    assert.equal(live.deviceId, paired.device_id);
+    assert(live.connectedAt > 0);
+    await reader.cancel();
+    assert.equal(data.split('event: message').length - 1, 100);
+    const hello = JSON.parse(data.split('\n')[1].slice('data: '.length));
+    assert(hello.capabilities.includes('chats'));
+    assert.equal(hello.latest_cursor, 200);
+    assert.deepEqual({ companies: hello.companies, chats: hello.chats }, require('../perf/fixtures/chats.json'));
+  } else assert.equal(first.state.messages.length, 0);
   const message = { client_id: 'one-message', thread_id: paired.threads[0].id, kind: 'text', text: 'Signed lab proof', sent_at: new Date().toISOString() };
   assert.equal((await request('/api/messages', message, true)).status, 404);
   const accepted = await request('/api/messages', message); assert(accepted.ok);
