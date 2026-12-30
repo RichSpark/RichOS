@@ -19,6 +19,22 @@ import java.util.UUID
 class LocalSessionStoreTest {
     private fun dir() = File(ApplicationProvider.getApplicationContext<Application>().cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
 
+    @Test fun oldPairedInstallCanOpenSavedChatsBeforeTheFirstConnection() = runBlocking {
+        val dir = dir()
+        try {
+            val list = listOf(dev.richos.android.core.ConversationThread("t", "Trip"))
+            LocalSessionStore(dir).write(Session(paired = true, threads = list, selectedThreadId = "t",
+                draft = "My words", cache = mapOf("t" to listOf(Row("r", "t", 1, "rich", text = "Local")))))
+            val restored = LocalSessionStore(dir).read()
+            assertTrue(restored.chats.enabled)
+            assertFalse(restored.online)
+            assertFalse(restored.chats.list)
+            assertEquals("t", restored.selectedThreadId)
+            assertEquals("My words", restored.draft)
+            assertEquals("Local", restored.cache["t"]?.single()?.text)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun largeHistoryIsBoundedAndTypingOnlyWritesSmallUserWork() = runBlocking {
         val dir = dir()
         try {

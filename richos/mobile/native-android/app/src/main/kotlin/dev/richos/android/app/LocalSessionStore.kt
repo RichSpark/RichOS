@@ -17,8 +17,12 @@ class LocalSessionStore(dir: File, private val clock: Clock = Clock { System.cur
     private var historyUnreadable = false
 
     override suspend fun read(): Session {
-        val saved = user.read()
-        lastUser = saved
+        val original = user.read()
+        lastUser = original
+        // Upgrades already have a chat list on disk. Make it reachable on an offline first launch.
+        val saved = if (!original.paired || original.chats.enabled) original else original.copy(
+            chats = original.chats.copy(enabled = true, list = original.selectedThreadId == null),
+        )
         val cached = try { history.read() } catch (_: IOException) { historyUnreadable = true; null }
         lastHistory = cached
         // A legacy session carries its own history and cursor until its first successful new write.
