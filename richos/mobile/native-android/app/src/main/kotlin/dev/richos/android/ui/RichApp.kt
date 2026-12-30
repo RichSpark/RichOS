@@ -472,7 +472,8 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
                 ScrollPose.FOLLOWING -> Unit
             }
         }
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).onSizeChanged { headerPx = it.height }) {
+        // The thread scrolls behind the system bars too. Include their inset when positioning a tall card.
+        Column(Modifier.fillMaxWidth().onSizeChanged { headerPx = it.height }.windowInsetsPadding(WindowInsets.statusBars)) {
             if (app.chats.enabled) ChatHeader(model, onEvent) else Header(model.notice, onEvent)
             // Part of the header's measured block, so the thread starts below it and fades under it,
             // never over it (I02).
