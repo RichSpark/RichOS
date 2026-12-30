@@ -246,11 +246,45 @@ def verify(candidate):
             raise ValueError("a RichPlace file changed. Rebuild and review before delivery.")
 
 
+def check_objections(app, root, obligation, candidate):
+    # A hand-picked list of positive receipts cannot erase an observed failure.
+    # The same check runs at completion in case a late objection arrived.
+    for _, record in app.receipts(root):
+        if (record["request"]["obligation_id"] != obligation or
+                (record.get("place") or {}).get("candidate") != candidate["key"]):
+            continue
+        answer = record.get("consult_answer") or {}
+        if not answer.get("answered") or answer.get("truncated"):
+            continue
+        try:
+            review = json.loads(answer["message"])
+        except ValueError:
+            continue  # ordinary consultations can be prose
+        if (isinstance(review, dict) and review.get("key") == candidate["key"] and
+                (review.get("pass") is False or review.get("private") is False)):
+            raise ValueError("open RichPlace objection " + record["id"] +
+                             ". Correct the work or document the resolution in a revised source and recheck.")
+
+
+def check_playback(app, candidate, playback):
+    # A structured attestation is still a claim by the reviewer. Sample
+    # sheets and the presence of a file do not establish actual playback.
+    if not isinstance(playback, dict) or playback.get("watched") is not True:
+        raise ValueError("missing actual playback evidence")
+    app.text(playback, "method")
+    app.text(playback, "observation", 4000)
+    rows = app.bounded(Path(candidate["source"]).with_name("Motion.json"))
+    frame = playback.get("frame")
+    if type(frame) is not int or not 0 <= frame < rows[-1]["first_frame"] + rows[-1]["frames"]:
+        raise ValueError("playback observation must reference a frame in the delivered film")
+
+
 def accept(app, root, obligation, job, args):
     candidate = job.get("candidate")
     if not candidate or job["mode"] == "preview":
         raise ValueError("a preview cannot close the project")
     verify(candidate)
+    check_objections(app, root, obligation, candidate)
     required = {job["editor"]} if job["size"] == "edit" else {"placeruth", "placezane", "placewynn"}
     if job["mode"] == "film":
         required.update(("placeeve", "placerhys"))
@@ -260,8 +294,8 @@ def accept(app, root, obligation, job, args):
         if (review.get("key") != candidate["key"] or review.get("pass") is not True
                 or not app.text(review, "evidence", 8000)):
             raise ValueError("repair the named issue before delivery")
-        if who == "placerhys" and not review.get("playback"):
-            raise ValueError("missing actual playback evidence")
+        if who == "placerhys" and job["mode"] == "film":
+            check_playback(app, candidate, review.get("playback"))
         if who in ("placezane", job["editor"]) and review.get("private") is not True:
             raise ValueError("privacy inspection missing")
         reports[who] = identity
@@ -281,6 +315,7 @@ def check_completion(app, scope, root, obligation, answer):
             or result["key"] != job.get("candidate", {}).get("key")):
         raise ValueError("RichPlace results are still provisional")
     verify(result)
+    check_objections(app, root, obligation, result)
     if any(path not in answer for path in result["deliver"]):
         raise ValueError("return all checked files to Rich")
     # richos_files.attach_file records the job's obligation as the turn for

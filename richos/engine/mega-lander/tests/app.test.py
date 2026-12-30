@@ -92,6 +92,43 @@ class DesktopWork(unittest.TestCase):
         log.write_text(json.dumps(card) + "\n")
         self.call("complete", dict(ob, answer=path))
 
+    def test_richplace_review_cannot_skip_dissent_or_assert_playback_with_a_flag(self):
+        place = self.app.PLACE
+        host = self.app.place_host()
+        root = self.app.folder(self.scope)
+        key = "current-cut"
+        candidate = dict(key=key, revision=1, source=str(self.root/"Source.json"),
+                         files={}, deliver=["Film.mp4"])
+        self.app.save(self.root/"Motion.json", [dict(first_frame=0, frames=12), dict(first_frame=12, frames=14)])
+        job = dict(candidate=candidate, revision=1, size="room", mode="film", editor=None)
+        obligation = "fixture-task"
+        def report(who, suffix="", **fields):
+            identity = place.digest(who+suffix)
+            request = dict(obligation_id=obligation, teammate=who, role="consult")
+            message = json.dumps({"key":key, "pass":True, "private":True, "evidence":"Fixture", **fields})
+            answer = self.app.consult_answer(message, who, "SubagentStop")
+            self.app.save(root/(identity+".json"), dict(schema=1, id=identity, status="run-ended",
+                request=request, consult_answer=answer, place=dict(revision=1, candidate=key)))
+            return identity
+        required = [report(who) for who in ("placeeve","placewynn","placeruth","placezane")]
+        def accept(playback):
+            return place.accept(host, root, obligation, job,
+                                dict(reviews=required+[report("placerhys", playback=playback)]))
+        observed = dict(watched=True, method="Test player at 1x", observation="The frame settles.", frame=25)
+        for invalid in (True, "yes", {}, dict(observed, watched=False), dict(observed, frame=True),
+                        dict(observed, frame=26), dict(observed, frame=-1), dict(observed, method="")):
+            with self.assertRaises(ValueError):
+                accept(invalid)
+        accept(observed)
+        # A negative review for another key must not hold the corrected cut.
+        report("placeruth", "old", **{"key":"old-cut", "pass":False})
+        accept(observed)
+        late = report("placezane", "late", **{"pass":False, "private":False})
+        with self.assertRaisesRegex(ValueError, late):
+            place.check_completion(host, self.scope, root, obligation, "Film.mp4")
+        with self.assertRaisesRegex(ValueError, late):
+            accept(observed)
+
     def test_richplace_receipts_follow_the_assignment_across_a_change(self):
         # A real ECS obligation, roster lookup, consult, provider stop and read-only observer.
         ob = {"obligation_id": "fixture-task"}
