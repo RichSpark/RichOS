@@ -355,8 +355,16 @@ static RVComputer *make(NSString *bundle, NSString *name, id focus) {
     sent=[NSMutableArray array];
     return c;
 }
+// What a browser window shows of itself: its toolbar with SIGN on a button, or as what
+// the address field is, and the page by the name PAGE.
+static NSArray *showing(NSString *sign, BOOL field, NSString *page) {
+    Node *item=node(field ? @"AXTextField" : @"AXButton",CGRectMake(0,0,1,1),@{field ? @"AXDescription" : @"AXTitle":sign},nil);
+    NSMutableArray *parts=[NSMutableArray arrayWithObject:node(@"AXGroup",CGRectMake(0,0,1,1),nil,@[node(@"AXToolbar",CGRectMake(0,0,1,1),nil,@[item])])];
+    if (page.length) [parts addObject:node(@"AXGroup",CGRectMake(0,0,1,1),nil,@[node(@"AXWebArea",CGRectMake(0,0,1,1),@{field ? @"AXDescription" : @"AXTitle":page},nil)])];
+    return parts;
+}
 static void openWindow(NSString *title) {
-    Node *win=node(@"AXWindow",W,@{@"AXTitle":title},@[]);
+    Node *win=node(@"AXWindow",W,@{@"AXTitle":title},showing([title isEqual:@"Private"] ? @"smart search field in a private window" : @"smart search field",YES,nil));
     theApp.a[@"AXWindows"]=[@[win] arrayByAddingObjectsFromArray:theApp.a[@"AXWindows"] ?: @[]];
     theApp.a[@"AXFocusedWindow"]=theApp.a[@"AXMainWindow"]=win;
 }
@@ -421,8 +429,11 @@ static RVComputer *draft(NSString *whom, NSString *cc) {
     refuses=ended=NO;
     return c;
 }
-static NSDictionary *sending(NSString *kind, NSString *target, NSArray *asked) {
-    return @{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@60,@512],@"kind":kind,@"asked":asked.count ? @[@{@"id":@7,@"to":asked,@"what":@"the plan",@"words":@"send it"}] : @[],
+// ASKED: who gets it, or the entry with "to", "cc" and "bcc".
+static NSDictionary *sending(NSString *kind, NSString *target, id asked) {
+    NSMutableDictionary *entry=[@{@"id":@7,@"what":@"the plan",@"words":@"send it"} mutableCopy];
+    [entry addEntriesFromDictionary:[asked isKindOfClass:NSArray.class] ? @{@"to":asked} : asked];
+    return @{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@60,@512],@"kind":kind,@"asked":[asked count] ? @[entry] : @[],
         @"effects":@[@{@"target":target,@"details":@"The delivery plan"}]};
 }
 static void end(RVComputer *c) {
@@ -680,6 +691,66 @@ int main(void) { @autoreleasepool {
     }
     running=nil;
 
+    // Which windows a private job hears of, by what browsers showed in the test guest on
+    // macOS 15.7. Browser, its two commands, title, sign in the toolbar, page, whether offered.
+    NSString *how=@"How to browse incognito", *odd=@"Private Browsing, InPrivate and Privates Surfen";
+    NSString *plainField=@"smart search field", *privateField=@"smart search field in a private window";
+    NSArray *firefox=@[@"org.mozilla.firefox",@"Firefox"], *edge=@[@"com.microsoft.edgemac",@"Microsoft Edge"], *brave=@[@"com.brave.Browser",@"Brave Browser"];
+    NSArray *en=@[@"New Window",@"New Private Window"], *inc=@[@"New Window",@"New Incognito Window"], *inp=@[@"New Window",@"New InPrivate Window"];
+    NSArray *de=@[@"Neues Fenster",@"Neues Inkognitofenster"], *sde=@[@"Neues Fenster",@"Neues privates Fenster"], *ja=@[@"新規ウインドウ",@"新規シークレット ウインドウ"];
+    for (NSArray *one in @[
+        @[chrome,inc,@"Recipes - Google Chrome (Incognito)",@"Incognito",@"Recipes",@1],
+        @[chrome,inc,@"New Incognito Tab - Google Chrome (Incognito)",@"Incognito",@"",@1],
+        @[chrome,inc,@"How to browse incognito - Google Chrome (Incognito)",@"Incognito",how,@1],
+        @[chrome,inc,@"How to browse incognito - Google Chrome",@"You",how,@0],
+        @[chrome,inc,@"How to browse incognito - Google Chrome",@"You",@"",@0],
+        @[chrome,inc,@"Tips - incognito - Google Chrome \u2013 Work (new)",@"Work (new)",@"",@0],
+        @[chrome,de,@"Recipes - Google Chrome (anonym)",@"Inkognito",@"Recipes",@1],
+        @[chrome,de,@"Neuer Inkognitotab - Google Chrome (anonym)",@"Inkognito",@"",@1],
+        @[chrome,de,@"Der Inkognitomodus - Google Chrome",@"Ich",@"",@0],
+        @[chrome,de,@"Der Inkognitomodus - Google Chrome (Gast)",@"Gast",@"",@0],
+        @[chrome,ja,@"Recipes - Google Chrome（シークレット モード）",@"シークレット",@"",@1],
+        @[edge,inp,@"Recipes - Microsoft Edge (InPrivate)",@"InPrivate browsing",@"",@1],
+        @[edge,inp,[odd stringByAppendingString:@" - Microsoft Edge"],@"Profile",@"",@0],
+        @[brave,en,@"Recipes - Brave (Private)",@"You're Private",@"",@1],
+        @[brave,en,[odd stringByAppendingString:@" - Brave"],@"Brave Wallet",@"",@0],
+        @[firefox,en,@"Recipes \u2014 Private Browsing",@"",@"Recipes",@1],
+        // Without a page to compare it with, its title proves nothing.
+        @[firefox,en,@"Mozilla Firefox \u2014 Private Browsing",@"",@"",@0],
+        @[firefox,en,@"Tips \u2014 Private Browsing",@"",@"",@0],
+        @[firefox,en,odd,@"",odd,@0],
+        @[firefox,en,odd,@"",@"",@0],
+        @[firefox,en,@"Tips \u2014 Private Browsing",@"",@"Tips \u2014 Private Browsing",@0],
+        @[safari,en,@"Recipes, Private Browsing",privateField,@"Recipes",@1],
+        @[safari,en,@"Start Page, Private Browsing",privateField,@"",@1],
+        @[safari,en,odd,plainField,odd,@0],
+        @[safari,en,@"Recipes, Private Browsing",plainField,@"",@0],
+        @[safari,sde,@"Recipes, \u201ePrivates Surfen\u201c",@"intelligentes Suchfeld in einem privaten Fenster",@"Recipes",@1],
+        // A browser nobody looked at: its own words stand beside the page's name.
+        @[@[@"com.vivaldi.Vivaldi",@"Vivaldi"],en,@"Recipes | Private",@"",@"Recipes",@1],
+        @[@[@"com.vivaldi.Vivaldi",@"Vivaldi"],en,@"A private garden",@"",@"A private garden",@0]]) {
+        c=visit(one[0][0],one[0][1],@[]);
+        Node *menu=[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0];
+        BOOL letter=[one[0] isEqual:firefox];
+        menu.a[@"AXChildren"]=@[node(@"AXMenuItem",W,@{@"AXTitle":one[1][0],@"AXMenuItemCmdChar":@"N",@"AXMenuItemCmdModifiers":@0},nil),
+            node(@"AXMenuItem",W,@{@"AXTitle":one[1][1],@"AXMenuItemCmdChar":letter ? @"P" : @"N",@"AXMenuItemCmdModifiers":@1},nil)];
+        [c setValue:[NSMutableSet setWithObject:running.bundleURL.URLByResolvingSymlinksInPath] forKey:@"_privateIn"];
+        [c setValue:[NSMutableArray array] forKey:@"_private"];
+        Node *win=node(@"AXWindow",W,@{@"AXTitle":one[2]},showing(one[3],[one[0] isEqual:safari],one[4]));
+        SEL name=NSSelectorFromString(@"offers:of:");
+        BOOL offered=((BOOL (*)(id,SEL,id,id))[c methodForSelector:name])(c,name,win,running);
+        check(offered==[one[5] boolValue],[NSString stringWithFormat:@"%@ \"%@\" is %@",one[0][1],one[2],offered ? @"offered to a private job" : @"kept from a private job"]);
+    }
+    // The one the job has just opened there is its own all the same.
+    c=visit(firefox[0],firefox[1],@[]);
+    Node *commands=[[[theApp.a[@"AXMenuBar"] a][@"AXChildren"] firstObject] a][@"AXChildren"][0];
+    commands.a[@"AXChildren"]=@[[commands.a[@"AXChildren"] firstObject],node(@"AXMenuItem",W,@{@"AXTitle":@"New Private Window",@"AXMenuItemCmdChar":@"P",
+        @"AXMenuItemCmdModifiers":@1,@"opens":@"Mozilla Firefox \u2014 Private Browsing"},nil)];
+    go(c,@{@"action":@"open",@"frame":@0,@"text":@"Firefox"});
+    view=seen(go(c,@{@"action":@"new_private_window",@"frame":[c valueForKey:@"_frame"]}));
+    check([view[@"private_window"] boolValue] && [view[@"image"] boolValue],@"a private window the job opened in Firefox is its own");
+    running=nil;
+
     // A private job hears of no ordinary window, neither at the start nor later. One the
     // person named, which it was in before, stays.
     for (NSNumber *named in @[@NO,@YES]) {
@@ -830,7 +901,7 @@ int main(void) { @autoreleasepool {
         @[@YES,@"send",@"Dana Reed",@[@"Dana Reed"],@"Dana Reed",@"",@0],
         @[@YES,@"mail",dana,@[dana],@"Dana Reed <dana@testco.example>",@"",@0],
         @[@YES,@"mail",all3,@[dana,kim,@"Omar Haddad <omar@testco.example>"],all3,@"",@0],
-        @[@YES,@"mail",all3,@[@"omar@testco.example",dana,kim],dana,@"Kim@testco.example; omar@testco.example",@0],
+        @[@YES,@"mail",all3,@{@"to":@[dana],@"cc":@[@"omar@testco.example",kim]},dana,@"Kim@testco.example; omar@testco.example",@0],
         // They gave an address. It has to be there to read.
         @[@YES,@"mail",@"Dana Reed",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed",@"",@1],
         @[@YES,@"mail",@"Dana Reed",@[dana],@"Dana Reed",@"",@1],
@@ -873,6 +944,60 @@ int main(void) { @autoreleasepool {
         NSDictionary *last=[record(c)[@"steps"] lastObject];
         if (!cards) check([last[@"effect"][@"target"] isEqual:one[2]] && [last[@"asked"][@"words"] isEqual:@"send it"] && [last[@"did"] hasPrefix:@"sent"] && !last[@"uncertain"],
             @"the record says to whom and on which words");
+    }
+
+    // Each in the field they were meant for. Asked, To, Cc, what a third field is called and
+    // holds, whether a card comes.
+    NSString *both=[NSString stringWithFormat:@"%@, %@",dana,kim];
+    for (NSArray *one in @[
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,@"",@"Bcc",kim,@0],
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,kim,@"Bcc",@"",@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},both,@"",@"Bcc",@"",@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,kim,@"Bcc",kim,@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},kim,@"",@"Bcc",dana,@1],
+        @[@{@"to":@[dana]},dana,@"",@"Bcc",kim,@1],
+        @[@{@"to":@[dana],@"cc":@[kim]},dana,kim,@"Bcc",@"",@0],
+        @[@{@"to":@[dana],@"cc":@[kim]},dana,@"",@"Bcc",kim,@1],
+        @[@{@"to":@[dana,kim]},dana,kim,@"Bcc",@"",@1],
+        @[@{@"to":@[],@"bcc":@[dana,kim]},@"",@"",@"Bcc recipients",both,@0],
+        // Nobody can tell what the field is.
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,@"",@"Cc/Bcc",kim,@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,@"",@"",kim,@1],
+        @[@{@"to":@[dana]},dana,@"",@"Others",kim,@1]]) {
+        c=draft(one[1],one[2]);
+        [c setValue:@YES forKey:@"_free"];
+        Node *form=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXChildren"][0];
+        Node *third=node(@"AXTextField",CGRectMake(80,370,400,19),@{@"AXTitle":one[3],@"AXValue":one[4]},nil);
+        form.a[@"AXChildren"]=[form.a[@"AXChildren"] arrayByAddingObject:third];
+        // The job typed all of it.
+        written=[written arrayByAddingObject:third];
+        wrote(c);
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,sending(@"mail",both,one[0]));
+        check(cards==[one[5] intValue] && clicks==!cards,[NSString stringWithFormat:@"asked %@, To \"%@\", Cc \"%@\", %@ \"%@\" (%d cards)",
+            [[one[0] description] stringByReplacingOccurrencesOfString:@"\n" withString:@""],one[1],one[2],one[3],one[4],cards]);
+    }
+
+    // Two messages open side by side: only the one whose Send is pressed counts. A Bcc that
+    // stands with neither could be anyone's. Asked, whether the Bcc has a To beside it, cards.
+    for (NSArray *one in @[@[@{@"to":@[dana],@"bcc":@[kim]},@YES,@1],@[@{@"to":@[dana]},@YES,@0],@[@{@"to":@[dana],@"bcc":@[kim]},@NO,@1],@[@{@"to":@[dana]},@NO,@1]]) {
+        c=draft(dana,@"");
+        [c setValue:@YES forKey:@"_free"];
+        Node *win=theApp.a[@"AXFocusedWindow"];
+        Node *copy=node(@"AXTextField",CGRectMake(700,110,400,19),@{@"AXTitle":@"Bcc",@"AXValue":kim},nil);
+        Node *second=node(@"AXGroup",CGRectMake(690,70,480,500),nil,[one[1] boolValue] ?
+            @[node(@"AXTextField",CGRectMake(700,80,400,19),@{@"AXTitle":@"To:",@"AXValue":@"omar@testco.example"},nil),copy] : @[copy]);
+        copy.a[@"AXParent"]=second;
+        second.a[@"AXParent"]=win;
+        win.a[@"AXChildren"]=[win.a[@"AXChildren"] arrayByAddingObject:second];
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,sending(@"mail",both,one[0]));
+        check(cards==[one[2] intValue] && clicks==!cards,[NSString stringWithFormat:@"a Bcc outside the message, %@ To beside it, asked for %@ (%d cards)",
+            [one[1] boolValue] ? @"with a" : @"no",[[one[0] description] stringByReplacingOccurrencesOfString:@"\n" withString:@""],cards]);
     }
 
     // Apple Mail shows each address as a block below the field, with a mark in its text

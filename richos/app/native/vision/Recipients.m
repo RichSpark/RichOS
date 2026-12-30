@@ -14,6 +14,12 @@ static BOOL label(NSString *text) {
     return whole(text,@"(to|cc|bcc|cc ?[/,&]? ?bcc|add (to|cc|bcc))( ?(recipients?|field|address(es)?))? ?:?");
 }
 static BOOL primary(NSString *text) { return whole(text,@"to( ?(recipients?|field|address(es)?))? ?:?"); }
+// Which of the three it is, nil when one field stands for more than one.
+static NSString *which(NSString *text) {
+    for (NSString *one in @[@"to",@"cc",@"bcc"])
+        if (whole(text,[NSString stringWithFormat:@"(add )?%@( ?(recipients?|field|address(es)?))? ?:?",one])) return one;
+    return nil;
+}
 
 // Every element below ROOT, nil when there is more than can be read for certain.
 static NSArray *below(id root) {
@@ -36,6 +42,7 @@ static NSString *said(id item) {
         if ([text isKindOfClass:NSString.class] && [text length]) return text;
     return @"";
 }
+static NSString *const subject=@"(add a )?subject ?:?";
 static NSArray<NSString *> *addressesIn(NSString *text);
 // Whom a block names. The address can be beside the name it shows.
 static NSString *person(id item) {
@@ -83,7 +90,7 @@ static BOOL gather(id field, NSArray *all, NSMutableArray *into) {
     return YES;
 }
 
-// The draft is the smallest part of the window that holds both the button and a To
+// The draft PRESSED is in: the smallest part of the window that holds both it and a To
 // field. nil when that is not certain.
 static NSArray *draftOf(id window, id pressed) {
     id draft=pressed;
@@ -97,28 +104,39 @@ static NSArray *draftOf(id window, id pressed) {
     return nil;
 }
 
-NSArray<NSString *> *rvRecipients(id window, id pressed) {
+NSDictionary<NSString *, NSArray<NSString *> *> *rvRecipients(id window, id pressed) {
     NSArray *all=draftOf(window,pressed);
     if (!all) return nil;
     BOOL email=NO;
     for (id item in all)
-        if ([attr(item,kAXRoleAttribute) isEqual:@"AXTextField"] && whole(nameOf(item),@"(add a )?subject ?:?")) email=YES;
+        if ([attr(item,kAXRoleAttribute) isEqual:@"AXTextField"] && whole(nameOf(item),subject)) email=YES;
     if (!email) return nil;
-    NSMutableArray *to=[NSMutableArray array];
+    NSDictionary *to=@{@"to":[NSMutableArray array],@"cc":[NSMutableArray array],@"bcc":[NSMutableArray array]};
+    NSMutableArray *unclear=[NSMutableArray array];
     int drafts=0;
     for (id item in all) {
         if (!isField(item)) continue;
         if (primary(nameOf(item)) && ++drafts>1) return nil;
-        if (!gather(item,all,to)) return nil;
+        if (!gather(item,all,to[which(nameOf(item)) ?: @""] ?: unclear)) return nil;
     }
-    // A Cc or Bcc that is somewhere else in the window might belong to it.
+    // A Cc or Bcc somewhere else in the window belongs to another message when it stands
+    // with a To field apart from this one. Otherwise nobody can tell whose it is.
     NSArray *everything=below(window);
     if (!everything) return nil;
     for (id item in everything) {
         if ([all containsObject:item] || !isField(item) || primary(nameOf(item))) continue;
-        if (!gather(item,@[],to)) return nil;
+        NSArray *other=draftOf(window,item);
+        if (other && ![other containsObject:pressed]) continue;
+        if (!gather(item,@[],unclear)) return nil;
     }
-    return to.count ? to : nil;
+    // Nor can anyone tell what an address in a field without such a name is.
+    NSString *known=[[[to.allValues valueForKeyPath:@"@unionOfArrays.self"] componentsJoinedByString:@" "] lowercaseString];
+    for (id item in all) {
+        NSString *role=attr(item,kAXRoleAttribute);
+        if (![@[@"AXTextField",@"AXComboBox"] containsObject:role ?: @""] || isField(item) || whole(nameOf(item),subject)) continue;
+        for (NSString *address in addressesIn(said(item))) if (![known containsString:address]) return nil;
+    }
+    return unclear.count ? nil : to;
 }
 
 static NSArray<NSString *> *addressesIn(NSString *text) {
@@ -153,23 +171,26 @@ static BOOL means(NSString *one, NSString *who) {
     return words.count && words.count<=name.count && [[name subarrayWithRange:NSMakeRange(0,words.count)] isEqual:words];
 }
 
-BOOL rvExactly(NSArray<NSString *> *recipients, NSString *target, NSArray<NSString *> *asked) {
-    if (!recipients.count || ![target isKindOfClass:NSString.class] || ![asked isKindOfClass:NSArray.class] || recipients.count!=asked.count) return NO;
+BOOL rvExactly(NSDictionary<NSString *, NSArray<NSString *> *> *recipients, NSString *target, NSDictionary *asked) {
+    if (!recipients || ![target isKindOfClass:NSString.class] || ![asked isKindOfClass:NSDictionary.class]) return NO;
     NSMutableSet *taken=[NSMutableSet set];
-    for (NSString *one in recipients) {
-        if (![folded(target) containsString:folded(addressesIn(one).firstObject ?: one)]) return NO;
-        // Each is one they named and each they named is one of these. Where a name fits
-        // two, nobody can say which.
-        NSUInteger found=NSNotFound;
-        for (NSUInteger i=0;i<asked.count;i++) {
-            if (!means(one,asked[i])) continue;
-            if (found!=NSNotFound || [taken containsObject:@(i)]) return NO;
-            found=i;
+    for (NSString *field in recipients) {
+        if (recipients[field].count!=[asked[field] count]) return NO;
+        for (NSString *one in recipients[field]) {
+            if (![folded(target) containsString:folded(addressesIn(one).firstObject ?: one)]) return NO;
+            // Each is one they named for this field and each they named is one of these.
+            // Where a name fits two, nobody can say which.
+            NSString *found=nil;
+            for (NSString *meant in recipients) for (NSUInteger i=0;i<[asked[meant] count];i++) {
+                if (!means(one,asked[meant][i])) continue;
+                if (found || ![meant isEqual:field]) return NO;
+                found=[NSString stringWithFormat:@"%@ %lu",meant,(unsigned long)i];
+            }
+            if (!found || [taken containsObject:found]) return NO;
+            [taken addObject:found];
         }
-        if (found==NSNotFound) return NO;
-        [taken addObject:@(found)];
     }
-    return YES;
+    return taken.count>0;
 }
 
 BOOL rvSame(NSString *a, NSString *b) {

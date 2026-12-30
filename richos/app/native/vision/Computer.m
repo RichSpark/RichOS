@@ -60,6 +60,14 @@ static id newItem(id app, NSString *letter, int modifiers) {
     return nil;
 }
 
+// Everything below ROOT the time allows. VISIT says whether to look into an item too.
+static void walk(id root, BOOL (^visit)(id item, NSString *role)) {
+    NSMutableArray *line=[NSMutableArray arrayWithObject:root];
+    double until=NSProcessInfo.processInfo.systemUptime+.5;
+    for (NSUInteger i=0;i<line.count && i<800 && NSProcessInfo.processInfo.systemUptime<until;i++)
+        if (!i || visit(line[i],attr(line[i],kAXRoleAttribute) ?: @"")) [line addObjectsFromArray:attr(line[i],kAXChildrenAttribute) ?: @[]];
+}
+
 static BOOL allowedURL(NSURL *url) {
     return [url.scheme.lowercaseString isEqual:@"https"] && url.host.length &&
         !url.user && !url.password && (!url.port || url.port.integerValue==443);
@@ -366,18 +374,18 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 // The entry of what the person asked to be sent that this email is: it goes to
-// exactly those, the job wrote all of it and nobody has got it yet. FIELDS are the
+// exactly those, each in the field they were meant for, the job wrote all of it and nobody has got it yet. FIELDS are the
 // ones it wrote. nil when a card has to ask, also when any of that cannot be read. The
 // list came with the job from Rich.
 - (NSDictionary *)askedFor:(NSDictionary *)step fields:(NSArray **)fields {
     if (!_free || !self.stillAsked || ![@[@"mail",@"send"] containsObject:step[@"kind"]] || ![step[@"asked"] isKindOfClass:NSArray.class]) return nil;
     // A chat shows a name, not who is in it. A group can carry anyone's.
     if (chatApp(_owner.bundleIdentifier)) return nil;
-    NSArray *to=nil;
+    NSDictionary *to=nil;
     for (NSDictionary *one in step[@"asked"]) {
         if (!one[@"id"] || [_used containsObject:one[@"id"]] || !self.stillAsked(one[@"id"])) continue;
         if (!to) to=rvRecipients(_window,_hitItem);
-        if (!rvExactly(to,[step[@"effects"] firstObject][@"target"],one[@"to"])) continue;
+        if (!rvExactly(to,[step[@"effects"] firstObject][@"target"],one)) continue;
         NSArray *mine=rvWritten(_window,_hitItem,_wrote);
         if (fields) *fields=mine;
         return mine ? one : nil;
@@ -579,13 +587,52 @@ static double settle=14;
         [app.bundleURL isEqual:[NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.org/"]]];
 }
 
-// Whether WINDOW shows itself to be a private one. Its title then carries the word that
-// only the app's command for a private window has, in whatever language.
-- (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app {
-    id title=attr(window,kAXTitleAttribute);
+// Whether WINDOW is a private one, by the browser's own sign. What a page calls itself never
+// counts. In whatever language the sign has a word that only the app's command for a
+// private window has. Read in the test guest on macOS 15.7:
+// Safari     "Recipes, Private Browsing", address field "smart search field in a private window"
+// Chrome     "Recipes - Google Chrome (Incognito)", in German "(anonym)" beside a button "Inkognito"
+// Edge       "Recipes - Microsoft Edge (InPrivate)"    Brave "Recipes - Brave (Private)"
+// Firefox    "Recipes — Private Browsing"
+// An ordinary Safari or Firefox window has nothing but the page's title, so without a page
+// to compare it with a title proves nothing, except in a window the job has JUST opened.
+- (BOOL)showsPrivate:(id)window of:(NSRunningApplication *)app just:(BOOL)just {
+    NSString *title=attr(window,kAXTitleAttribute);
     if (![title isKindOfClass:NSString.class]) return NO;
-    for (NSString *part in [self privateWords:app]) if ([title localizedCaseInsensitiveContainsString:part]) return YES;
-    return NO;
+    NSArray *words=[self privateWords:app];
+    BOOL (^says)(id)=^BOOL(id text) {
+        if ([text isKindOfClass:NSString.class]) for (NSString *part in words) if ([text localizedCaseInsensitiveContainsString:part]) return YES;
+        return NO;
+    };
+    BOOL (^bracket)(NSString *)=^BOOL(NSString *text) { return [text hasSuffix:@")"] || [text hasSuffix:@"\uff09"]; };
+    if (!says(title) && !bracket(title)) return NO;
+    BOOL safari=[app.bundleIdentifier isEqual:@"com.apple.Safari"];
+    // These always end the title with their own name.
+    BOOL named=[@[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac"] containsObject:app.bundleIdentifier];
+    if (just && !safari && !named) return says(title);
+    __block BOOL bar=NO;
+    __block NSString *page=@"";
+    walk(window,^BOOL(id item, NSString *role) {
+        if ([role isEqual:@"AXWebArea"]) {
+            for (id name in @[attr(item,kAXTitleAttribute) ?: @"",attr(item,kAXDescriptionAttribute) ?: @""]) {
+                if (![name isKindOfClass:NSString.class] || [name length]<=page.length || ![title hasPrefix:name]) continue;
+                NSString *rest=[[title substringFromIndex:[name length]] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                if (!rest.length || ![NSCharacterSet.alphanumericCharacterSet characterIsMember:[rest characterAtIndex:0]]) page=name;
+            }
+            return NO;
+        }
+        if (![role isEqual:@"AXToolbar"]) return YES;
+        walk(item,^BOOL(id part, NSString *kind) {
+            BOOL field=[kind isEqual:@"AXTextField"];
+            if (field==safari && ![kind isEqual:@"AXRadioButton"] && says(safari ? attr(part,kAXDescriptionAttribute) : nameOf(part))) bar=YES;
+            return YES;
+        });
+        return NO;
+    });
+    if (safari) return bar;
+    NSRange dash=[title rangeOfString:@" - " options:NSBackwardsSearch];
+    NSString *own=page.length ? [title substringFromIndex:page.length] : named && dash.length ? [title substringFromIndex:NSMaxRange(dash)] : @"";
+    return says(own) || (bracket(own) && bar);
 }
 - (NSArray<NSString *> *)privateWords:(NSRunningApplication *)app {
     if (!_privateWords) _privateWords=[NSMutableDictionary dictionary];
@@ -610,7 +657,7 @@ static double settle=14;
 // Whether the job hears of WINDOW. One that works in private hears of private windows
 // only, and of an ordinary one it was in for the person before that.
 - (BOOL)offers:(id)window of:(NSRunningApplication *)app {
-    return ![self isPrivate:app] || [_private containsObject:window] || [_chosen containsObject:window] || [self showsPrivate:window of:app];
+    return ![self isPrivate:app] || [_private containsObject:window] || [_chosen containsObject:window] || [self showsPrivate:window of:app just:NO];
 }
 
 // Only for the window in front of an app. A new one belongs to the job when it
@@ -620,7 +667,7 @@ static double settle=14;
     if ([_ours containsObject:window] || [_chosen containsObject:window]) return YES;
     CGWindowID number=[self numberOf:window in:app];
     if (!number || [before containsObject:@(number)] || NSProcessInfo.processInfo.systemUptime-_acted>10) return NO;
-    if ([self isPrivate:app] && ![self showsPrivate:window of:app]) return NO;
+    if ([self isPrivate:app] && ![self showsPrivate:window of:app just:YES]) return NO;
     [_ours addObject:window];
     if ([self isPrivate:app]) [_private addObject:window];
     return YES;
