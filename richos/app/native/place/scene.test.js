@@ -1,6 +1,9 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {frameAt,photoCrop} = require("./scene.js");
+const {frameAt,photoCrop,frameSize} = require("./scene.js");
+assert.deepEqual(frameSize({frames:0, mode:"preview"}), [1280,720]);
+assert.deepEqual(frameSize({frames:48, mode:"animatic"}), [640,360]);
+assert.deepEqual(frameSize({frames:48, mode:"film"}), [1920,1080]);
 assert.deepEqual(photoCrop(1920,1080), [0,0,1920,1080]);
 assert.deepEqual(photoCrop(800,1200), [0,375,800,450]);
 assert.deepEqual(photoCrop(1600,720), [160,0,1280,720]);

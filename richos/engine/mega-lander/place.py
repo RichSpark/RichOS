@@ -226,12 +226,12 @@ TOOL = {"name": "place", "description": "RichPlace only. Begin or update one sco
                             "action": {"enum": ["begin", "inspect", "stock", "produce", "accept"], "type": "string"},
                             "revision": {"type": "integer", "minimum": 0},
                             "size": {"type": "string", "enum": list(LIMITS)},
-                            "mode": {"type": "string", "enum": ["preview", "design", "film", "still"]},
+                            "mode": {"type": "string", "enum": ["preview", "animatic", "design", "film", "still"]},
                             "models": {"type": "array", "maxItems": 8, "items": {"type": "string"},
                                        "description": "Stock only. Download the specified public Poly Haven files only when authorized. No project data."},
                             "reviews": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
                             **{key: {"type": "string"} for key in
-                               ("obligation_id", "brief", "editor", "lead", "plan", "scene", "cut")}}}}
+                               ("obligation_id", "brief", "editor", "lead", "plan", "scene", "cut", "finish")}}}}
 
 def inputs_for(app, root, obligation, job, args):
     def get(key, actor=None):
@@ -252,13 +252,29 @@ def inputs_for(app, root, obligation, job, args):
     # Producing it never changes the person's requested scope or revision.
     if job["mode"] == "preview" or args.get("mode") == "preview":
         return {"scene": get("scene", "placemax"), "mode": "preview"}
+    if args.get("mode") == "animatic":
+        if job["mode"] != "film":
+            raise ValueError("a timed draft needs a film brief")
+        return {"mode": "animatic", "scene": get("scene", "placemax"), "cut": get("cut", "placemae")}
     author = get("lead", "placewynn").get("author")
     if author not in LEADS:
         raise ValueError("Wynn must nominate a single design author")
     inputs = {"scene": get("scene", "placemax"), "mode": job["mode"], "author": author,
               "plan": get("plan", author)}
     if job["mode"] == "film":
+        draft = job.get("animatic")
+        if not draft:
+            raise ValueError("produce the timed cut with mode animatic, scene and cut first")
+        verify(draft)
         inputs["cut"] = get("cut", "placemae")
+        if app.bounded(Path(draft["source"]))["cut"] != inputs["cut"]:
+            raise ValueError("the edit changed. Produce a new animatic before finishing")
+        finish = get("finish", "placecole")
+        if (finish.get("key") != draft["key"] or finish.get("scene") != args["scene"]
+                or finish.get("pass") is not True):
+            raise ValueError("Cole must check this animatic and the current scene before export")
+        app.text(finish, "evidence", 8000)
+        inputs["finish"] = finish
     return inputs
 
 
@@ -434,8 +450,9 @@ def produce(app, scope, obligation, job, inputs):
     if inputs["mode"] == "film":
         design = {**inputs, "mode": "design"}
         del design["cut"]
+        design.pop("finish", None)
         base = produce(app, scope, obligation, job, design)
-    photo = comparison_photo(app, scope, inputs["scene"])
+    photo = comparison_photo(app, scope, inputs["scene"]) if inputs["mode"] != "animatic" else None
     key = digest(json.dumps([revision, inputs], allow_nan=False, sort_keys=True))
     target = directory / key
     media = app.load("place_media", STUDIO / "media.py")
@@ -453,6 +470,8 @@ def produce(app, scope, obligation, job, inputs):
             latest = current(app, root, obligation)
             if latest["revision"] != revision or (base and latest.get("design", {}).get("key") != base["key"]):
                 raise ValueError("revision superseded")
+            if inputs.get("finish") and latest.get("animatic", {}).get("key") != inputs["finish"]["key"]:
+                raise ValueError("the timed cut changed during finishing")
             if not remaining(job):
                 raise ValueError("RichPlace time limit reached")
 
@@ -492,6 +511,7 @@ def produce(app, scope, obligation, job, inputs):
                     fresh.pop("candidate", None)
                     if stage == "preview":
                         fresh.pop("design", None)
+                        fresh.pop("animatic", None)
                 fresh[stage] = candidate
             else:
                 fresh["candidate"] = candidate

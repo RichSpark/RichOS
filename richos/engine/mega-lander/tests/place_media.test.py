@@ -121,10 +121,18 @@ class Design(unittest.TestCase):
                 with (Path(folder) / "Film.mp4").open("wb") as film:
                     film.truncate(200_000_000 if count == 4320 else 18_000_000)
                 probe.return_value.stdout = json.dumps({"streams": [dict(nb_read_frames=count,
-                    width=1280, height=720, codec_name="h264", avg_frame_rate="24/1")]})
+                    width=1920, height=1080, codec_name="h264", avg_frame_rate="24/1")]})
                 self.assertEqual(media.frames(Path(folder), {"scene":{"objects":[]}}, count, lambda: None), "Film.mp4")
                 command = start.call_args.args[0]
-                self.assertEqual(command[command.index("-b:v") + 1], "9M")
+                self.assertEqual(command[command.index("-b:v") + 1], "18M")
+            draft = {"mode":"animatic", "scene":{"objects":[]}}
+            with self.assertRaisesRegex(ValueError, "wrong export"):
+                media.frames(Path(folder), draft, count, lambda: None)
+            probe.return_value.stdout = json.dumps({"streams": [dict(nb_read_frames=count,
+                width=640, height=360, codec_name="h264", avg_frame_rate="24/1")]})
+            self.assertEqual(media.frames(Path(folder), draft, count, lambda: None), "Animatic.mp4")
+            command = start.call_args.args[0]
+            self.assertEqual(command[command.index("-b:v") + 1], "2M")
 
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}

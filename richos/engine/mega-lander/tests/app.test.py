@@ -112,6 +112,8 @@ class DesktopWork(unittest.TestCase):
             if count and seen.count(("film", 24)) == 1:
                 raise ValueError("encode failed")
             name = "Film.mp4" if count else "Comparison.png"
+            if inputs["mode"] == "animatic":
+                name = "Animatic.mp4"
             (folder/name).write_bytes(b"fixture")
             return name
         with patch.object(host, "load", return_value=media), patch.object(media, "frames", side_effect=frame), \
@@ -122,7 +124,32 @@ class DesktopWork(unittest.TestCase):
             first = service.produce(host, self.scope, ob, job, preview)
             self.assertEqual(first["mode"], "preview")
             self.assertEqual(len(first["deliver"]), 1)
-            full = dict(scene=scene, plan=plan, cut=cut, mode="film", author="placeliv")
+            args = dict(scene="model", cut="edit", plan="plan", lead="lead", finish="finish")
+            replies = dict(model=scene, edit=cut, plan=plan, lead=dict(author="placeliv"))
+            def read(app, folder, task, job, identity, actor):
+                if identity == "finish":
+                    self.assertEqual(actor, "placecole")
+                return actor, replies[identity]
+            with patch.object(service, "contribution", side_effect=read):
+                with self.assertRaisesRegex(ValueError, "timed cut"):
+                    service.inputs_for(host, root, ob, job, args)
+                draft = service.inputs_for(host, root, ob, job, dict(mode="animatic", **args))
+                timed = service.produce(host, self.scope, ob, job, draft)
+                self.assertEqual([Path(p).name for p in timed["deliver"]], ["Animatic.mp4"])
+                job = service.current(host, root, ob)
+                with self.assertRaisesRegex(ValueError, "preview cannot close"):
+                    service.accept(host, root, ob, job, {})
+                finish = dict(key=timed["key"], scene="model", evidence="Lamp edge in the turn", **{"pass":True})
+                for change in (dict(key="old"), dict(scene="old"), {"pass":False}):
+                    replies["finish"] = {**finish, **change}
+                    with self.assertRaisesRegex(ValueError, "Cole"):
+                        service.inputs_for(host, root, ob, job, args)
+                replies["finish"] = finish
+                replies["edit"] = dict(shots=[dict(cut["shots"][0], seconds=2)])
+                with self.assertRaisesRegex(ValueError, "edit changed"):
+                    service.inputs_for(host, root, ob, job, args)
+                replies["edit"] = cut
+                full = service.inputs_for(host, root, ob, job, args)
             with self.assertRaisesRegex(ValueError, "encode failed"):
                 service.produce(host, self.scope, ob, job, full)
             recovered = service.current(host, root, ob)
@@ -133,7 +160,7 @@ class DesktopWork(unittest.TestCase):
                 service.accept(host, root, ob, recovered, {})
             final = service.produce(host, self.scope, ob, recovered, full)
             self.assertEqual([Path(p).name for p in final["deliver"]], ["Comparison.png","Film.mp4","Plan.txt"])
-            self.assertEqual(seen, [("preview",0), ("design",0), ("film",24), ("film",24)])
+            self.assertEqual(seen, [("preview",0), ("animatic",24), ("design",0), ("film",24), ("film",24)])
 
     def test_richplace_review_cannot_skip_dissent_or_assert_playback_with_a_flag(self):
         place = self.app.PLACE

@@ -4,6 +4,10 @@
 (() => {
   "use strict";
   const size = [1280, 720];
+  function frameSize(input) {
+    if (!input.frames) return size;
+    return input.mode === "animatic" ? [640, 360] : [1920, 1080];
+  }
   const interpolate = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
   function frameAt(shots, frame) {
     for (const shot of shots) {
@@ -33,7 +37,7 @@
     return [(w-width)/2, (h-height)/2, width, height];
   }
   if (typeof module === "object") {
-    module.exports = {frameAt,photoCrop};
+    module.exports = {frameAt,photoCrop,frameSize};
     return;
   }
 
@@ -79,9 +83,11 @@
       else if (files["Diffuse.jpg"]) finishes.set(name,await placeFinish(files,THREE));
       else models.set(name,await placeModel(files,THREE));
     }
-    const renderer = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
-    renderer.setSize(...size);
-    renderer.shadowMap.enabled = true;
+    const draft = input.mode === "animatic";
+    const [width, height] = frameSize(input);
+    const renderer = new THREE.WebGLRenderer({antialias: !draft, preserveDrawingBuffer: true});
+    renderer.setSize(width, height);
+    renderer.shadowMap.enabled = !draft;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
@@ -166,8 +172,9 @@
     sun.target.position.set(...input.scene.view.at);
     sun.position.copy(sun.target.position).add(new THREE.Vector3(-9, 14, 6));
     world.add(sun, sun.target);
-    const output = canvas(input.frames ? 1280 : 2560, 720);
+    const output = canvas(input.frames ? width : width * 2, height);
     const context = output.getContext("2d");
+    context.scale(width / size[0], height / size[1]);
     function draw(view, x) {
       for (const {node, o} of items) {
         node.visible = (!o.state || o.state === "both" || o.state === view.state) &&
@@ -183,7 +190,7 @@
       camera.projectionMatrix.elements[9] += view.shift || 0;
       renderer.render(world, camera);
       if (renderer.getContext().isContextLost()) throw Error("renderer unavailable");
-      context.drawImage(renderer.domElement, x, 0);
+      context.drawImage(renderer.domElement, x, 0, ...size);
       label(view.label, x);
     }
     function label(text, x) {
@@ -196,8 +203,16 @@
       }
     }
     window.placeFrame = index => {
-      if (input.frames) draw(frameAt(input.cut.shots, index), 0);
-      else {
+      if (input.frames) {
+        draw(frameAt(input.cut.shots, index), 0);
+        if (draft) {
+          context.fillStyle = "rgba(14,20,28,0.8)";
+          context.fillRect(32, 30, 210, 58);
+          context.fillStyle = "#fff";
+          context.font = "600 32px -apple-system, sans-serif";
+          context.fillText("ANIMATIC", 52, 70);
+        }
+      } else {
         if (original) {
           context.drawImage(original, ...photoCrop(original.naturalWidth, original.naturalHeight), 0, 0, ...size);
           label("Existing photo", 0);

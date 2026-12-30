@@ -220,7 +220,7 @@ def validate(inputs):
     for state in ("before", "after"):
         require(any(o.get("state", "both") in ("both", state) and o["shape"] != "light"
                     for o in scene["objects"]), "missing comparison geometry")
-    if inputs["mode"] != "film":
+    if inputs["mode"] not in ("animatic", "film"):
         return 0
     shots = inputs["cut"]["shots"]
     require(1 <= len(shots) <= 60, "invalid shot count")
@@ -340,7 +340,9 @@ def frames(build, inputs, count, active):
         data["original"] = photo_pixels(inputs["original"])
         active()
     process = encoder = None
-    output = build / ("Film.mp4" if count else "Comparison.png")
+    draft = inputs.get("mode") == "animatic"
+    film = "Animatic.mp4" if draft else "Film.mp4"
+    output = build / (film if count else "Comparison.png")
     try:
         process = subprocess.Popen([binary, "--render-richplace"], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -350,7 +352,7 @@ def frames(build, inputs, count, active):
                    "-threads", "2", "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
                    "-i", "pipe:0", "-map_metadata", "-1", "-an"]
         if count:
-            command.extend(["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "9M",
+            command.extend(["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "2M" if draft else "18M",
                             "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         else:
             command.extend(["-frames:v", "1", "-c:v", "copy", "-f", "image2"])
@@ -370,9 +372,10 @@ def frames(build, inputs, count, active):
     streams = json.loads(probe.stdout)["streams"]
     require(not probe.stderr and len(streams) == 1, "unexpected streams or decode errors")
     stream = streams[0]
+    dimensions = (640, 360) if draft else (1920, 1080)
     require(int(stream["nb_read_frames"]) == (count or 1) and
             stream["codec_name"] == ("h264" if count else "png") and
-            (stream["width"], stream["height"]) == ((1280, 720) if count else (2560, 720))
+            (stream["width"], stream["height"]) == (dimensions if count else (2560, 720))
             and (not count or stream["avg_frame_rate"] == "24/1"), "incomplete or wrong export")
     return output.name
 
@@ -478,14 +481,14 @@ def analyse(scene, shots):
     return rows
 
 
-def review_material(build, rows, active):
+def review_material(build, rows, active, movie="Film.mp4"):
     # Contact sheets cover every interval and consecutive frames on both
     # sides of the events detected in the model. Decode the delivered bytes.
     (build / "Motion.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
     events = sorted({int(i) for row in rows for i in row["inspect_frames"]})
     select = "not(mod(n\\,6))" + "".join(f"+between(n\\,{max(0, n-3)}\\,{n+3})" for n in events)
     command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
-               "-threads", "2", "-i", str(build / "Film.mp4"), "-an", "-vf",
+               "-threads", "2", "-i", str(build / movie), "-an", "-vf",
                f"select={select},scale=320:180,tile=4x5", "-fps_mode", "vfr", "-q:v", "3",
                str(build / "Review-%03d.jpg")]
     proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -508,7 +511,11 @@ def finish_film(build, inputs, active):
 
 
 def render(build, inputs, active):
-    validate(inputs)
+    count = validate(inputs)
+    if inputs["mode"] == "animatic":
+        movie = frames(build, inputs, count, active)
+        review_material(build, analyse(inputs["scene"], inputs["cut"]["shots"]), active, movie)
+        return [movie]
     full = inputs["mode"] in ("design", "film")
     checks = clearances(inputs["scene"])
     if checks:
