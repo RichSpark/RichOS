@@ -970,6 +970,26 @@ int main(void) { @autoreleasepool {
             [[one[0] description] stringByReplacingOccurrencesOfString:@"\n" withString:@""],one[1],one[2],one[3],one[4],cards]);
     }
 
+    // Two messages open side by side: only the one whose Send is pressed counts. A Bcc that
+    // stands with neither could be anyone's. Asked, whether the Bcc has a To beside it, cards.
+    for (NSArray *one in @[@[@{@"to":@[dana],@"bcc":@[kim]},@YES,@1],@[@{@"to":@[dana]},@YES,@0],@[@{@"to":@[dana],@"bcc":@[kim]},@NO,@1],@[@{@"to":@[dana]},@NO,@1]]) {
+        c=draft(dana,@"");
+        [c setValue:@YES forKey:@"_free"];
+        Node *win=theApp.a[@"AXFocusedWindow"];
+        Node *copy=node(@"AXTextField",CGRectMake(700,110,400,19),@{@"AXTitle":@"Bcc",@"AXValue":kim},nil);
+        Node *second=node(@"AXGroup",CGRectMake(690,70,480,500),nil,[one[1] boolValue] ?
+            @[node(@"AXTextField",CGRectMake(700,80,400,19),@{@"AXTitle":@"To:",@"AXValue":@"omar@testco.example"},nil),copy] : @[copy]);
+        copy.a[@"AXParent"]=second;
+        second.a[@"AXParent"]=win;
+        win.a[@"AXChildren"]=[win.a[@"AXChildren"] arrayByAddingObject:second];
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,sending(@"mail",both,one[0]));
+        check(cards==[one[2] intValue] && clicks==!cards,[NSString stringWithFormat:@"a Bcc outside the message, %@ To beside it, asked for %@ (%d cards)",
+            [one[1] boolValue] ? @"with a" : @"no",[[one[0] description] stringByReplacingOccurrencesOfString:@"\n" withString:@""],cards]);
+    }
+
     // Apple Mail shows each address as a block below the field, with a mark in its text
     // (read in the test guest on macOS 15.7).
     for (NSArray *blocks in @[@[dana],@[dana,kim]]) {

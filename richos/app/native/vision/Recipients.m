@@ -90,7 +90,7 @@ static BOOL gather(id field, NSArray *all, NSMutableArray *into) {
     return YES;
 }
 
-// The draft is the smallest part of the window that holds both the button and a To
+// The draft PRESSED is in: the smallest part of the window that holds both it and a To
 // field. nil when that is not certain.
 static NSArray *draftOf(id window, id pressed) {
     id draft=pressed;
@@ -119,12 +119,15 @@ NSDictionary<NSString *, NSArray<NSString *> *> *rvRecipients(id window, id pres
         if (primary(nameOf(item)) && ++drafts>1) return nil;
         if (!gather(item,all,to[which(nameOf(item)) ?: @""] ?: unclear)) return nil;
     }
-    // A Cc or Bcc that is somewhere else in the window might belong to it.
+    // A Cc or Bcc somewhere else in the window belongs to another message when it stands
+    // with a To field apart from this one. Otherwise nobody can tell whose it is.
     NSArray *everything=below(window);
     if (!everything) return nil;
     for (id item in everything) {
         if ([all containsObject:item] || !isField(item) || primary(nameOf(item))) continue;
-        if (!gather(item,@[],to[which(nameOf(item)) ?: @""] ?: unclear)) return nil;
+        NSArray *other=draftOf(window,item);
+        if (other && ![other containsObject:pressed]) continue;
+        if (!gather(item,@[],unclear)) return nil;
     }
     // Nor can anyone tell what an address in a field without such a name is.
     NSString *known=[[[to.allValues valueForKeyPath:@"@unionOfArrays.self"] componentsJoinedByString:@" "] lowercaseString];
