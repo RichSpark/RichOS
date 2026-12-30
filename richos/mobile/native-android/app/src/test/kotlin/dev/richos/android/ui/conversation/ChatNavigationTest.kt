@@ -57,6 +57,14 @@ class ChatNavigationTest {
         return core
     }
 
+    @Test fun reconnectingKeepsTheReassuranceTogetherBelowTheTitle() {
+        show()
+        compose.runOnIdle {
+            screen = screen!!.copy(connection = ConnectionState(notice = ConnectionReason.RECONNECTING))
+        }
+        compose.onNodeWithText("Reconnecting…\nYour messages are saved.", substring = true).assertIsDisplayed()
+    }
+
     @Test fun stopOnTheJobLineNamesTheShownJob() {
         val core = job("working")
         compose.onNodeWithText("Rich is working on your Mac").assertIsDisplayed()

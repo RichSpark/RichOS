@@ -39,7 +39,7 @@ private fun Connection(model: ScreenModel) {
         "This Mac needs a newer RichOS app." to "" else return
     NoticeLine(line, model.notice == ConnectionNotice.RECONNECTING,
         Modifier.padding(horizontal = 14.dp).padding(top = 8.dp).fillMaxWidth()
-            .plane(RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 8.dp))
+            .plane(RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 8.dp), centered = true)
 }
 
 @Composable
