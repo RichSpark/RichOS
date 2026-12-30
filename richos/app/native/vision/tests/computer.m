@@ -421,8 +421,11 @@ static RVComputer *draft(NSString *whom, NSString *cc) {
     refuses=ended=NO;
     return c;
 }
-static NSDictionary *sending(NSString *kind, NSString *target, NSArray *asked) {
-    return @{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@60,@512],@"kind":kind,@"asked":asked.count ? @[@{@"id":@7,@"to":asked,@"what":@"the plan",@"words":@"send it"}] : @[],
+// ASKED: who gets it, or the entry with "to", "cc" and "bcc".
+static NSDictionary *sending(NSString *kind, NSString *target, id asked) {
+    NSMutableDictionary *entry=[@{@"id":@7,@"what":@"the plan",@"words":@"send it"} mutableCopy];
+    [entry addEntriesFromDictionary:[asked isKindOfClass:NSArray.class] ? @{@"to":asked} : asked];
+    return @{@"action":@"confirm_click",@"frame":@1,@"coordinate":@[@60,@512],@"kind":kind,@"asked":[asked count] ? @[entry] : @[],
         @"effects":@[@{@"target":target,@"details":@"The delivery plan"}]};
 }
 static void end(RVComputer *c) {
@@ -830,7 +833,7 @@ int main(void) { @autoreleasepool {
         @[@YES,@"send",@"Dana Reed",@[@"Dana Reed"],@"Dana Reed",@"",@0],
         @[@YES,@"mail",dana,@[dana],@"Dana Reed <dana@testco.example>",@"",@0],
         @[@YES,@"mail",all3,@[dana,kim,@"Omar Haddad <omar@testco.example>"],all3,@"",@0],
-        @[@YES,@"mail",all3,@[@"omar@testco.example",dana,kim],dana,@"Kim@testco.example; omar@testco.example",@0],
+        @[@YES,@"mail",all3,@{@"to":@[dana],@"cc":@[@"omar@testco.example",kim]},dana,@"Kim@testco.example; omar@testco.example",@0],
         // They gave an address. It has to be there to read.
         @[@YES,@"mail",@"Dana Reed",@[@"Dana Reed <dana@testco.example>"],@"Dana Reed",@"",@1],
         @[@YES,@"mail",@"Dana Reed",@[dana],@"Dana Reed",@"",@1],
@@ -873,6 +876,40 @@ int main(void) { @autoreleasepool {
         NSDictionary *last=[record(c)[@"steps"] lastObject];
         if (!cards) check([last[@"effect"][@"target"] isEqual:one[2]] && [last[@"asked"][@"words"] isEqual:@"send it"] && [last[@"did"] hasPrefix:@"sent"] && !last[@"uncertain"],
             @"the record says to whom and on which words");
+    }
+
+    // Each in the field they were meant for. Asked, To, Cc, what a third field is called and
+    // holds, whether a card comes.
+    NSString *both=[NSString stringWithFormat:@"%@, %@",dana,kim];
+    for (NSArray *one in @[
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,@"",@"Bcc",kim,@0],
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,kim,@"Bcc",@"",@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},both,@"",@"Bcc",@"",@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,kim,@"Bcc",kim,@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},kim,@"",@"Bcc",dana,@1],
+        @[@{@"to":@[dana]},dana,@"",@"Bcc",kim,@1],
+        @[@{@"to":@[dana],@"cc":@[kim]},dana,kim,@"Bcc",@"",@0],
+        @[@{@"to":@[dana],@"cc":@[kim]},dana,@"",@"Bcc",kim,@1],
+        @[@{@"to":@[dana,kim]},dana,kim,@"Bcc",@"",@1],
+        @[@{@"to":@[],@"bcc":@[dana,kim]},@"",@"",@"Bcc recipients",both,@0],
+        // Nobody can tell what the field is.
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,@"",@"Cc/Bcc",kim,@1],
+        @[@{@"to":@[dana],@"bcc":@[kim]},dana,@"",@"",kim,@1],
+        @[@{@"to":@[dana]},dana,@"",@"Others",kim,@1]]) {
+        c=draft(one[1],one[2]);
+        [c setValue:@YES forKey:@"_free"];
+        Node *form=((Node *)theApp.a[@"AXFocusedWindow"]).a[@"AXChildren"][0];
+        Node *third=node(@"AXTextField",CGRectMake(80,370,400,19),@{@"AXTitle":one[3],@"AXValue":one[4]},nil);
+        form.a[@"AXChildren"]=[form.a[@"AXChildren"] arrayByAddingObject:third];
+        // The job typed all of it.
+        written=[written arrayByAddingObject:third];
+        wrote(c);
+        cards=clicks=0;
+        answer=-1;
+        go(c,@{@"action":@"screenshot"});
+        go(c,sending(@"mail",both,one[0]));
+        check(cards==[one[5] intValue] && clicks==!cards,[NSString stringWithFormat:@"asked %@, To \"%@\", Cc \"%@\", %@ \"%@\" (%d cards)",
+            [[one[0] description] stringByReplacingOccurrencesOfString:@"\n" withString:@""],one[1],one[2],one[3],one[4],cards]);
     }
 
     // Apple Mail shows each address as a block below the field, with a mark in its text

@@ -4,7 +4,7 @@ pub const SERVER: &str = "richos_vision";
 
 const BEGIN: &str = "Do a job on the Mac across apps and pages. Name all required apps as installed or Default browser. You can save requested window screenshots as PNGs in Pictures/RichVision and this chat’s Output. The Mac already has the original request. Add only essential context from this conversation. The person’s okay on the Mac starts it, given for this job or before for a time or always. A separate receipt arrives here. Never start another copy or use other tools to work around a stop.";
 
-const SENDINGS: &str = "Every message the person clearly asked to have sent, one entry for each message. to is everyone it goes to, as name <address> when you know both. what says in a few words what goes to them. words is what the person wrote or said that asks for it. The list is empty when they did not clearly ask for a sending: a draft, something they want to see first, an unclear wish, a word not to send and an order they took back. A message on this list may go without another question. Any other has one.";
+const SENDINGS: &str = "Every message the person clearly asked to have sent, one entry for each message. to, cc and bcc say who stands in which field, each as name <address> when you know both: cc whoever gets a copy, bcc whoever gets a blind copy that the others must not see, to everyone else. Leave cc and bcc out when nobody was meant for them. what says in a few words what goes to them. words is what the person wrote or said that asks for it. The list is empty when they did not clearly ask for a sending: a draft, something they want to see first, an unclear wish, a word not to send and an order they took back. A message on this list may go without another question. Any other has one.";
 
 pub(crate) fn conversation() -> Value {
     let mut list = tools();
@@ -34,8 +34,9 @@ pub fn tools() -> Value {
         json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}});
     let string = json!({"type":"string","minLength":1,"maxLength":2000});
     let names = json!({"type":"array","maxItems":6,"items":{"type":"string","maxLength":128}});
+    let whom = json!({"type":"array","maxItems":20,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":180}});
     let sendings = json!({"type":"array","maxItems":20,"description":SENDINGS,"items":{"type":"object","required":["to","what","words"],"additionalProperties":false,"properties":{
-        "to":{"type":"array","minItems":1,"maxItems":20,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":180}},
+        "to":whom,"cc":whom,"bcc":whom,
         "what":{"type":"string","minLength":1,"maxLength":300},"words":{"type":"string","minLength":1,"maxLength":600}}}});
     let mut list = vec![];
     let mut add = |name: &str, description: &str, mut fields: Value, needs_frame: bool| {
@@ -179,10 +180,14 @@ pub fn request(name: &str, mut args: Value) -> Result<Value, String> {
                 };
                 list.len() <= 20
                     && list.iter().all(|one| {
-                        one.as_object().is_some_and(|o| o.len() == 3)
-                            && one["to"].as_array().is_some_and(|to| {
-                                (1..=20).contains(&to.len()) && to.iter().all(|who| text(who, 180))
-                            })
+                        let whom = |v: &Value| {
+                            v.as_array().is_some_and(|all| all.len() <= 20 && all.iter().all(|who| text(who, 180)))
+                        };
+                        one.as_object().is_some_and(|o| {
+                            o.keys().all(|k| matches!(k.as_str(), "to" | "cc" | "bcc" | "what" | "words"))
+                        }) && whom(&one["to"])
+                            && ["cc", "bcc"].iter().all(|k| one.get(k).is_none_or(whom))
+                            && ["to", "cc", "bcc"].iter().any(|k| one[k].as_array().is_some_and(|all| !all.is_empty()))
                             && text(&one["what"], 300)
                             && text(&one["words"], 600)
                     })
@@ -304,6 +309,19 @@ mod tests {
             };
             assert_eq!(with(json!([one])).unwrap()["send"], json!([one]));
             assert!(with(json!([])).is_ok());
+            // Who gets a copy or a blind copy stands apart from the others.
+            for (key, value, fine) in [
+                ("cc", json!(["kim@acme.example"]), true),
+                ("bcc", json!(["kim@acme.example"]), true),
+                ("bcc", json!("kim@acme.example"), false),
+                ("bcc", json!([" "]), false),
+                ("reply_to", json!(["kim@acme.example"]), false),
+            ] {
+                let mut copied = one.clone();
+                copied[key] = value;
+                assert_eq!(with(json!([copied])).is_ok(), fine, "{copied}");
+            }
+            assert!(with(json!([{"to":[],"bcc":["kim@acme.example"],"what":"a","words":"b"}])).is_ok());
             for bad in [
                 json!("Dana"), json!([{"to":[],"what":"a","words":"b"}]), json!([{"to":["Dana"],"what":"a"}]),
                 json!([{"to":["Dana"],"what":" ","words":"b"}]), json!([{"to":["Dana"],"what":"a","words":""}]),

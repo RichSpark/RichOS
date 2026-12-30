@@ -366,18 +366,18 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
 }
 
 // The entry of what the person asked to be sent that this email is: it goes to
-// exactly those, the job wrote all of it and nobody has got it yet. FIELDS are the
+// exactly those, each in the field they were meant for, the job wrote all of it and nobody has got it yet. FIELDS are the
 // ones it wrote. nil when a card has to ask, also when any of that cannot be read. The
 // list came with the job from Rich.
 - (NSDictionary *)askedFor:(NSDictionary *)step fields:(NSArray **)fields {
     if (!_free || !self.stillAsked || ![@[@"mail",@"send"] containsObject:step[@"kind"]] || ![step[@"asked"] isKindOfClass:NSArray.class]) return nil;
     // A chat shows a name, not who is in it. A group can carry anyone's.
     if (chatApp(_owner.bundleIdentifier)) return nil;
-    NSArray *to=nil;
+    NSDictionary *to=nil;
     for (NSDictionary *one in step[@"asked"]) {
         if (!one[@"id"] || [_used containsObject:one[@"id"]] || !self.stillAsked(one[@"id"])) continue;
         if (!to) to=rvRecipients(_window,_hitItem);
-        if (!rvExactly(to,[step[@"effects"] firstObject][@"target"],one[@"to"])) continue;
+        if (!rvExactly(to,[step[@"effects"] firstObject][@"target"],one)) continue;
         NSArray *mine=rvWritten(_window,_hitItem,_wrote);
         if (fields) *fields=mine;
         return mine ? one : nil;
