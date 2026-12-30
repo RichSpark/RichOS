@@ -1264,20 +1264,32 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
     #[test]
     fn api_credits_parity_rich_and_team() {
         let mut differences = Vec::new();
-        // Each pair is (Rich, team). Default automatic pause is 93%.
-        for (used, expected) in [
-            //     no credits          working credits          empty credits
-            (90., [("plan", "plan"), ("plan", "plan"),       ("plan", "plan")]),
-            (94., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
-            (99., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
-            (100.,[("wait", "wait"), ("credits", "credits"), ("wait", "wait")]),
+        // Each pair is (Rich, team). Keep the other window well below its line.
+        for (five, week, expected) in [
+            // 5h   week   no credits        working credits         empty credits
+            // Default five-hour pause at 93%.
+            ( 90.,  10., [("plan", "plan"), ("plan", "plan"),       ("plan", "plan")]),
+            ( 94.,  10., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
+            ( 99.,  10., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
+            (100.,  10., [("wait", "wait"), ("credits", "credits"), ("wait", "wait")]),
+            // Weekly handoff at 99%.
+            ( 10.,  94., [("plan", "plan"), ("plan", "plan"),       ("plan", "plan")]),
+            ( 10.,  98., [("plan", "plan"), ("plan", "plan"),       ("plan", "plan")]),
+            ( 10.,  99., [("plan", "wait"), ("credits", "credits"), ("plan", "wait")]),
+            ( 10., 100., [("wait", "wait"), ("credits", "credits"), ("wait", "wait")]),
         ] {
             for (credits, want) in ["none", "working", "empty"].into_iter().zip(expected) {
                 let root = Scratch::new();
                 let s = Service::open(root.path()).unwrap();
                 let key = (credits != "none").then(|| fixture(&s, "1"));
                 let now = now_millis();
-                s.before_turn("1", Some((plan_window(used), now)));
+                let mut windows = plan_window(five);
+                windows.push(Window {
+                    id: "seven_day".into(), label: "Weekly".into(), used_percent: week,
+                    resets_at: Some(now + 86_400_000), duration_ms: 604_800_000,
+                });
+                let full = windows.iter().find(|w| w.used_percent == 100.).and_then(|w| w.resets_at);
+                s.before_turn("1", Some((windows, now)));
                 if credits == "empty" {
                     s.credit_failed(key.as_ref().unwrap(), Failure::Balance);
                 }
@@ -1285,12 +1297,12 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
                 let gate = gate::admission(&root.path().join("engine-state"), now + 1);
                 let team = if gate.allows_work() { route } else { "wait" };
                 // With no connection a full plan gets the ordinary provider refusal.
-                let rich = if s.balance_paused() || (credits == "none" && used == 100.
-                    && s.limit_reached("1", Some(now + 3_600_000)) == crate::claude_accounts::AfterLimit::NoRoom)
+                let rich = if s.balance_paused() || (credits == "none" && full.is_some()
+                    && s.limit_reached("1", full) == crate::claude_accounts::AfterLimit::NoRoom)
                 { "wait" } else { route };
-                eprintln!("{used}% {credits}: Rich {rich}, team {team}");
+                eprintln!("5h {five}% week {week}% {credits}: Rich {rich}, team {team}");
                 if (rich, team) != want || gate.allows_work() != s.view().admission.allows_work() {
-                    differences.push((used, credits, want, (rich, team)));
+                    differences.push((five, week, credits, want, (rich, team)));
                 }
             }
         }
