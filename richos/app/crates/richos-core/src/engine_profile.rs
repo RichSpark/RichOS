@@ -311,6 +311,13 @@ pub fn active_team(engine: &Path, data: &Path) -> Result<std::collections::BTree
         let body = std::fs::read_to_string(engine.join(format!("agents/{name}.md"))).map_err(|e| RuntimeError(e.to_string()))?;
         team.insert(name.to_string(), body);
     }
+    // The shipped skill brings its own studio. Older installed engines have no
+    // studio folder. Read it from the same engine as the rest of this lease.
+    for (name, body) in definitions_in(&engine.join("skills/richplace/team"))? {
+        if name.starts_with("place") {
+            team.insert(name, body);
+        }
+    }
     for (name, body) in user_definitions(data)? {
         team.insert(name, body);
     }
@@ -320,8 +327,11 @@ pub fn active_team(engine: &Path, data: &Path) -> Result<std::collections::BTree
 /// The user's own definition files, by name, as saved: the files [`active_team`] registers
 /// from [`USER_TEAM`], under the same rules.
 fn user_definitions(data: &Path) -> Result<Vec<(String, String)>, RuntimeError> {
-    let folder = data.join(USER_TEAM);
-    let entries = match std::fs::read_dir(&folder) {
+    definitions_in(&data.join(USER_TEAM))
+}
+
+fn definitions_in(folder: &Path) -> Result<Vec<(String, String)>, RuntimeError> {
+    let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(RuntimeError(format!("the team folder could not be read: {e}"))),

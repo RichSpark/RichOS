@@ -617,7 +617,19 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
     };
 
     let first = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
-    let expected = ["clark", "dean", "frank", "mark", "pierce", "reed"];
+    let studio = [
+        "placebea", "placeada", "placetheo", "placekit", "placejules", "placeowen", "placelux", "placenell", "placegus", "placefern", "placemae", "placehugo", "placevera", "placesol", "placeed", "placetess", "placemax", "placejade", "placepip", "placecole", "placeruth", "placezane", "placeeve", "placejune", "placerosa", "placebram", "placeliv", "placewynn", "placecleo", "placenia", "placerhys"
+    ];
+    let mut expected = vec!["clark", "dean", "frank", "mark", "pierce", "reed"];
+    expected.extend(studio);
+    expected.sort_unstable();
+    for name in studio {
+        let shipped = std::fs::read_to_string(engine().join(format!("skills/richplace/team/{name}.md"))).unwrap();
+        assert!(shipped.lines().any(|line| line == format!("name: {name}")));
+        let loaded = richos_core::engine_profile::with_resource_access(&shipped);
+        assert_eq!(std::fs::read_to_string(first.plugin.join(format!("agents/{name}.md"))).unwrap(), loaded);
+        assert_eq!(std::fs::read_to_string(roster.join(format!("{name}.md"))).unwrap(), loaded);
+    }
     assert_eq!(registered(&first), expected);
     assert_eq!(on_roster(), expected);
     for stock in ["clark", "reed", "frank", "pierce"] {
@@ -664,12 +676,12 @@ fn a_lease_registers_the_always_active_and_the_users_team_and_drops_what_is_no_l
     // The generic worker an install registered before slice 2 leaves the roster the same way.
     std::fs::write(roster.join("worker.md"), "---\nname: worker\n---\n").unwrap();
     let next = prepare_fixture(&engine(), &f.0, f.runtime()).unwrap();
-    let stock = ["clark", "dean", "frank", "pierce", "reed"];
+    let stock: Vec<_> = expected.into_iter().filter(|name| *name != "mark").collect();
     assert_eq!(registered(&next), stock);
     assert_eq!(on_roster(), stock);
     assert_eq!(std::fs::read_to_string(roster.join("dean.md")).unwrap(), richos_core::engine_profile::with_resource_access(&std::fs::read_to_string(engine().join("agents/dean.md")).unwrap()));
 
-    // A fresh install has no team folder at all and gets the stock five.
+    // A fresh install has no team folder at all and gets the whole shipped team.
     let fresh = Scratch::new();
     let profile = prepare_fixture(&engine(), &fresh.0, fresh.runtime()).unwrap();
     assert_eq!(registered(&profile), stock);
@@ -1642,6 +1654,7 @@ fn every_lease_loads_the_engine_s_shipped_skills_except_the_terminal_only_two() 
             loaded.push(name.clone());
         }
     }
+    assert!(loaded.iter().any(|name| name == "richplace"), "RichPlace did not reach the lease");
     assert!(loaded.contains(&"playwright-cli".to_string()), "playwright-cli did not reach the lease: {loaded:?}");
     // Nothing else is in the lease's skills folder.
     let mut present: Vec<String> = std::fs::read_dir(profile.plugin.join("skills")).unwrap()
