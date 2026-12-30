@@ -21,10 +21,11 @@ function placePortrait(sheet,width=sheet.width,height=sheet.height,edge) {
 // Trace closed sections in an orthographic reference. Each row gives the
 // station, lateral centre, low and high contour and transverse half width.
 // Supply point() to register the reference in local metres at the joint.
-function placeLoft({rows,parent,point,paint,vertical=true,sides=72,spacing=1,shape,material}) {
+function placeLoft({rows,parent,point,paint,uv,vertical=true,sides=72,spacing=1,shape,material}) {
   if (rows.length<2 || rows.some((r,i)=>r.length!==5 || r[4]<0 || (i && r[0]<=rows[i-1][0])) ||
       !Number.isInteger(sides) || sides<3 || !(spacing>0)) throw Error("Check section order, radii and sampling");
-  const ps=[],cs=[],ix=[];
+  if(!paint && !(uv && material?.map)) throw Error("Supply surface colours or UVs with a texture");
+  const ps=[],cs=[],ix=[],coords=[];
   const count=Math.ceil((rows.at(-1)[0]-rows[0][0])/spacing);
   // Cubic interpolation suppresses facets between measured cross sections.
   function section(i,t) {
@@ -48,8 +49,16 @@ function placeLoft({rows,parent,point,paint,vertical=true,sides=72,spacing=1,sha
       if (shape) shape(v,sn,co);
       const p=point(v.x,v.y,v.z);
       ps.push(p.x,p.y,p.z);
-      const col=paint(v.x,v.y,v.z,sn,co);
-      cs.push(col.r,col.g,col.b);
+      if (uv) {
+        // Bind before articulation. Keep fine photographic detail between vertices.
+        const [u,w]=uv(v.x,v.y,v.z,sn,co);
+        if (!Number.isFinite(u) || !Number.isFinite(w)) throw Error("Invalid texture coordinate");
+        coords.push(u,w);
+      }
+      if (paint) {
+        const col=paint(v.x,v.y,v.z,sn,co);
+        cs.push(col.r,col.g,col.b);
+      }
       if(i>0) {
         const l=i*sides+j,m=i*sides+(j+1)%sides;
         if(vertical) ix.push(l-sides,l,m,m,m-sides,l-sides);
@@ -59,7 +68,8 @@ function placeLoft({rows,parent,point,paint,vertical=true,sides=72,spacing=1,sha
   }
   const geo=new THREE.BufferGeometry();
   geo.setAttribute("position",new THREE.Float32BufferAttribute(ps,3));
-  geo.setAttribute("color",new THREE.Float32BufferAttribute(cs,3));
+  if (uv) geo.setAttribute("uv",new THREE.Float32BufferAttribute(coords,2));
+  if (paint) geo.setAttribute("color",new THREE.Float32BufferAttribute(cs,3));
   geo.setIndex(ix);
   geo.computeVertexNormals();
   const mesh=new THREE.Mesh(geo,material || new THREE.MeshStandardMaterial({vertexColors:true,roughness:.86}));

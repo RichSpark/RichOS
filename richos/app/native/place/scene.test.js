@@ -113,6 +113,14 @@ function production() {
   const root = new THREE.Scene();
   const surface = api.placeLoft({parent:root,rows:[[0,0,0,0,0],[.5,0,-.3,.3,.4],[1,0,0,0,0]],
     spacing:.04,point,paint:()=>new THREE.Color(0xbbaaff)});
+  const mapped=api.placeLoft({parent:root,rows:[[0,0,0,0,0],[1,0,0,1,1]],
+    point,uv:(x,y,z)=>[z,1-y],material:new THREE.MeshStandardMaterial({map:new THREE.Texture()})});
+  const {position,uv}=mapped.geometry.attributes;
+  assert.equal(uv.count,position.count);
+  assert.equal(uv.getY(0),1);
+  assert.equal(uv.getY(uv.count-1),0);
+  assert.equal(uv.getX(72),1);
+  assert.equal(mapped.geometry.attributes.color,undefined);
   const blink = api.placeExpression(surface,p=>point(0,-p.y*.001,0));
   blink(.5);
   assert.equal(surface.morphTargetInfluences[0],.5);
