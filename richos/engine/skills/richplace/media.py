@@ -1,6 +1,7 @@
 """Offline rendering and viewing for ordinary Three.js project files."""
 import json
 import math
+from fractions import Fraction
 import os
 from pathlib import Path
 import re
@@ -90,10 +91,17 @@ def project_pixels(source, active, *, preview=False):
     return data
 
 
+def pdf_page(source, page, dpi, active):
+    require(type(page) is int and page > 0 and type(dpi) is int and dpi > 0,
+            "use a page number starting at one and a positive resolution")
+    return run(["/usr/bin/osascript", "-l", "JavaScript", str(Path(__file__).with_name("pdf-page.js")),
+                str(source), str(page), "png", str(dpi)], active)
+
+
 def photo_pixels(source, active):
     with tempfile.TemporaryDirectory(dir=os.environ["RICHOS_APP_STATE"]) as directory:
         scaled = Path(directory) / "image.jpg"
-        run(["/usr/bin/sips", "--resampleHeightWidthMax", "1920", "--setProperty", "format", "jpeg",
+        run(["/usr/bin/sips", "--setProperty", "format", "jpeg",
              str(source), "--out", str(scaled)], active)
         return scaled.read_bytes()
 
@@ -157,25 +165,42 @@ def encode(renderer, source, output, count, active):
         stop(encoder)
 
 
-def draw(scripts, assets, first, count, output, active, *, trace=None, textures=None):
+def frame_rate(value):
+    if type(value) not in (int, float) and not (isinstance(value, str) and re.fullmatch(r"[0-9]+/[0-9]+", value)):
+        raise ValueError("expected a positive fps or a frame-rate fraction")
+    try:
+        rate = Fraction(str(value)).limit_denominator(2**31 - 1)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        raise ValueError("invalid frame rate") from None
+    # FFmpeg stores the frame rate as a pair of signed 32-bit integers.
+    require(0 < rate.numerator < 2**31, "frame rate outside the encoder range")
+    return rate
+
+
+def draw(scripts, assets, first, count, output, active, *, trace=None, textures=None, fps=24):
     binary = os.environ.get("RICHOS_RESOURCE_READER")
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
     still = output.suffix == ".png"
     require(still or output.suffix == ".mp4", "use PNG or MP4 output")
     count = 1 if still else count
-    require(0 < count <= 180 * 24, "render a positive stretch within three minutes")
+    rate = frame_rate(fps)
+    require(type(count) is int and count > 0 and (still or count <= 180 * rate),
+            "render a positive stretch within three minutes")
     settings = trace_settings(trace, assets, count, still) if trace is not None else None
     if settings and textures:
         # Material maps used only by Metal need no WebKit or ImageBitmap copy.
         settings["textures"].update(textures)
-    payload = json.dumps(dict(scripts=scripts, files=assets, first=first, frames=count, trace=bool(settings))).encode()
-    require(len(payload) <= 24 * 1024 * 1024, "oversized renderer input")
+    payload = dict(scripts=scripts, files=assets, first=first, frames=count, fps=float(rate), trace=bool(settings))
+    if settings:
+        settings["fps"] = float(rate)
     active()
     # Stop remains available during export, tracing and encoding. A caller publishes only the verified file.
     with (tempfile.TemporaryFile(dir=output.parent) as request,
           tempfile.TemporaryFile(dir=output.parent) as errors,
           tempfile.TemporaryDirectory(dir=output.parent) as scratch):
-        request.write(payload)
+        for part in json.JSONEncoder(allow_nan=False).iterencode(payload):
+            request.write(part.encode())
+        active()
         request.seek(0)
         scene = Path(scratch)/"scene.bin"
         renderer = None
@@ -196,11 +221,11 @@ def draw(scripts, assets, first, count, output, active, *, trace=None, textures=
                 renderer = subprocess.Popen([str(helper), str(scene), str(config)], stdin=subprocess.DEVNULL,
                                             stdout=subprocess.PIPE, stderr=errors)
                 size = f"{settings['width']}x{settings['height']}"
-                encode(renderer, ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", size, "-r", "24"], output, count, active)
+                encode(renderer, ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", size, "-r", str(rate)], output, count, active)
             elif not still:
                 renderer = subprocess.Popen([binary, "--render-richplace"], stdin=request, stdout=subprocess.PIPE,
                                             stderr=errors)
-                encode(renderer, ["-f", "image2pipe", "-framerate", "24", "-c:v", "png"], output, count, active)
+                encode(renderer, ["-f", "image2pipe", "-framerate", str(rate), "-c:v", "png"], output, count, active)
             if still:
                 with output.open("rb") as file:
                     require(file.read(8) == b"\x89PNG\r\n\x1a\n", "unreadable picture")
@@ -215,8 +240,11 @@ def draw(scripts, assets, first, count, output, active, *, trace=None, textures=
 
 
 def join(clips, output, active):
-    count = sum(inspect(clip, active) for clip in clips)
-    require(count <= 180 * 24, "film exceeds three minutes")
+    streams = [probe(clip, active)["streams"][0] for clip in clips]
+    rates = {frame_rate(stream["avg_frame_rate"]) for stream in streams}
+    require(len(rates) == 1, "use a common frame rate for a straight join")
+    count = sum(int(stream["nb_frames"]) for stream in streams)
+    require(count <= 180 * rates.pop(), "film exceeds three minutes")
     # Generated names only. No project-provided playlists, URLs or FFmpeg options.
     listing = output.parent / "clips.txt"
     names = []

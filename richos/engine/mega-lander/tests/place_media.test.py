@@ -77,6 +77,30 @@ sys.stdout.buffer.write(bytes([187,62,42,255])*options["width"]*options["height"
                     render("unsafe.png", shader="other")
                 self.assertEqual(set(root.iterdir()), {reader, helper, root/"view.png"})
 
+    def test_large_request_and_frame_rate_are_independent_of_duration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            reader = root/"desktop"
+            reader.write_text("""#!/usr/bin/env python3
+import json,sys
+request=json.load(sys.stdin)
+assert request["fps"]==30 and request["frames"]==5400
+assert len(request["files"]["data"])>24*1024*1024
+""")
+            reader.chmod(0o700)
+            def verify(renderer, options, output, count, check):
+                self.assertEqual(options[options.index("-framerate")+1], "30")
+                renderer.stdout.close()
+                self.assertEqual(renderer.wait(), 0)
+            with patch.dict(os.environ, RICHOS_RESOURCE_READER=str(reader)), patch.object(media,"encode",verify):
+                media.draw([], {"data":"A"*(24*1024*1024+4)}, 0, 5400, root/"clip.mp4",active,fps=30)
+                for rate in (0, -1, True, "1/0", "abc", float("inf"), 24):
+                    with self.assertRaises(ValueError):
+                        media.draw([], {}, 0, 5400, root/"clip.mp4",active,fps=rate)
+                with self.assertRaisesRegex(ValueError,"three minutes"):
+                    media.draw([], {}, 0, 5401, root/"long.mp4",active,fps=30)
+            self.assertEqual(str(media.frame_rate("30000/1001")), "30000/1001")
+
     def test_stock_does_not_send_arbitrary_requests(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RICHOS_APP_STATE=temp):
             with patch("urllib.request.build_opener") as net:

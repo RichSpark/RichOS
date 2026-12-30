@@ -54,20 +54,35 @@ def writing(root, name, active):
         yield local(root, name)
 
 
-def read(path):
-    if path.stat().st_size > 24 * 1024 * 1024:
-        raise ValueError("oversized project input")
-    return path.read_bytes()
-
-
-def photo(state, thread, name, media, active):
+def attachment(state, thread, name):
     segment = thread if re.fullmatch("[a-zA-Z0-9_-]{1,64}", thread) else "x." + digest(thread)[:32]
     path = Path(name)
     if (path.parent.parent != state.parent / "attachments" / segment or ".." in path.parts
             or path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1
             or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".pdf"}):
         raise ValueError("use a photo or PDF plan attached to this conversation")
-    return media.photo_pixels(path, active)
+    return path
+
+
+def import_photo(root, state, thread, name, source, media, active):
+    path = attachment(state, thread, source)
+    if path.suffix.lower() == ".pdf" and Path(name).suffix.lower() in (".jpg", ".jpeg"):
+        # Legacy callers requesting a preview must retain all pages too.
+        import_photo(root, state, thread, str(Path(name).with_suffix(".pdf")), source, media, active)
+    with writing(root, name, active) as dest:
+        if dest.suffix.lower() == path.suffix.lower():
+            # Preserve the original including every PDF page. Only decoded
+            # image pixels may be passed to a connected generation service.
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+                staged = Path(tmp) / "original"
+                shutil.copyfile(path, staged)
+                active()
+                os.replace(staged, dest)
+        elif dest.suffix.lower() in (".jpg", ".jpeg"):
+            write(dest, media.photo_pixels(path, active), active)
+        else:
+            raise ValueError("keep the source extension or use JPEG for a converted image")
 
 
 def write(path, data, active):
@@ -167,10 +182,9 @@ def work(root, state, thread, args, media, active):
         for file in source.glob("*.js"):
             with writing(root, file.name, active) as dest:
                 if not dest.exists():
-                    write(dest, read(file), active)
+                    write(dest, file.read_bytes(), active)
     for name, source in args.get("photos", {}).items():
-        with writing(root, name, active) as dest:
-            write(dest, photo(state, thread, source, media, active), active)
+        import_photo(root, state, thread, name, source, media, active)
     if args.get("stock"):
         for name, files in media.library(args["stock"], active).items():
             for filename, data in files.items():
@@ -184,9 +198,9 @@ def work(root, state, thread, args, media, active):
                 if args.get("join"):
                     media.join([local(root, n) for n in args["join"]], result, active)
                 else:
-                    source = [read(local(root, n)).decode() for n in args["scripts"]]
-                    files = {n:base64.b64encode(read(local(root, n))).decode() for n in args.get("assets", [])}
-                    options = {}
+                    source = [local(root, n).read_text() for n in args["scripts"]]
+                    files = {n:base64.b64encode(local(root, n).read_bytes()).decode() for n in args.get("assets", [])}
+                    options = {"fps": args["fps"]} if "fps" in args else {}
                     if "trace" in args:
                         trace = args["trace"].copy()
                         names = trace.pop("textures", [])
@@ -211,7 +225,16 @@ def work(root, state, thread, args, media, active):
             blocks.append(image(preview))
     if args.get("look"):
         path = local(root, args["look"])
-        if path.suffix.lower() == ".mp4":
+        if path.suffix.lower() == ".pdf":
+            pixels = media.pdf_page(path, args.get("page", 1), args.get("dpi", 144), active)
+            if "output" in args:
+                with writing(root, args["output"], active) as dest:
+                    if dest.suffix.lower() != ".png":
+                        raise ValueError("use PNG for a plan sheet")
+                    write(dest, pixels, active)
+                    pixels = media.project_pixels(dest, active, preview=True)
+            blocks.append(image(pixels))
+        elif path.suffix.lower() == ".mp4":
             pixels, detail = media.look(path, args.get("frame", 0), args.get("frames", 1), active)
             blocks.extend(({"type":"text", "text":detail}, image(pixels)))
         else:
@@ -264,6 +287,10 @@ DRAW = {"name":"place_draw",
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
+            "fps":{"description":"Frames per second as a positive number or fraction such as 30000/1001.",
+                   "anyOf":[{"type":"number"},{"type":"string"}]},
+            "page":{"type":"integer","description":"Page of the imported PDF, starting at 1."},
+            "dpi":{"type":"integer","description":"Resolution for rendering the selected PDF page."},
             "trace":{"type":"object", "description":"Metal path tracing with trace.js. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}

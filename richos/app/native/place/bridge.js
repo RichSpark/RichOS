@@ -1,7 +1,7 @@
 // This is the only code in the page. Project JavaScript runs in a separate
 // blob worker with no window, file URL, native handler or network access.
 function installPlaceWorker(library) {
-  window.placeSetup = async ({scripts, files, first, frames, trace = false}) => {
+  window.placeSetup = async ({scripts, files, first, frames, fps = 24, trace = false}) => {
     // WebKit cannot read image Blobs in this offline worker. Decode only
     // embedded raster images here, then transfer them with the first frame.
     const pictures = new Map();
@@ -18,7 +18,7 @@ function installPlaceWorker(library) {
     const script = [
       library,
       "\n;let drawFrame, shot;\nself.onmessage = async ({data}) => {\ntry {\n",
-      "if (data.files) bitmap.pictures = data.pictures;\n",
+      "if (data.files) { bitmap.pictures = data.pictures; self.placeFPS = data.fps; }\n",
       "if (data.files) drawFrame = await (async (files) => {\n",
       scripts.join("\n;\n"),
       "\n;return frame;\n})(data.files);\n",
@@ -68,7 +68,7 @@ function installPlaceWorker(library) {
         }
       };
       if (index === 0) {
-        worker.postMessage({index:first, files, pictures, trace, frames}, [...pictures.values()]);
+        worker.postMessage({index:first, files, pictures, trace, frames, fps}, [...pictures.values()]);
         pictures.clear();
       } else {
         worker.postMessage({index:first + index, trace});

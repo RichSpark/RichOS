@@ -52,7 +52,9 @@ let spp = number(settings["samples"], "samples")
 let warm = number(settings["warm"], "warmup")
 let total = number(settings["frames"], "frames")
 let sub = number(scene["sub"], "motion samples")
-check((1...4320).contains(total) && scene["frames"] as? Int == total, "wrong frame count")
+let fps = settings["fps"] as? Double ?? 24
+check(fps.isFinite && fps > 0 && total > 0 && (total == 1 || Double(total) / fps <= 180)
+  && scene["frames"] as? Int == total, "wrong frame count")
 check(
   spp > 0 && sub > 0 && sub <= spp && (32...16384).contains(W) && (32...16384).contains(H),
   "invalid frame size or sampling")

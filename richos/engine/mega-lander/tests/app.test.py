@@ -170,7 +170,7 @@ class DesktopWork(unittest.TestCase):
         note = "Keep the bench. Move it under the window."
         root = Path(project(starter=True)[0]["text"])
         self.assertIn("function studio", (root/"studio.js").read_text())
-        self.assertIn("function traceScene", (root/"trace.js").read_text())
+        self.assertEqual((root/"trace.js").read_bytes(), (ENGINE/"skills/richplace/starter/trace.js").read_bytes())
         with self.assertRaisesRegex(ValueError, "trace needs"):
             project(trace={}, join=["x.mp4"], output="x.mp4")
         (root/"studio.js").write_text("// personal changes")
@@ -231,6 +231,14 @@ class DesktopWork(unittest.TestCase):
             project(photos={"plan.jpg":str(pdf)})
             self.assertEqual((root/"plan.jpg").read_bytes(), b"page")
             self.assertEqual(render.call_args.args[0], pdf)
+            self.assertEqual((root/"plan.pdf").read_bytes(), pdf.read_bytes())
+            project(photos={"all.pdf":str(pdf)})
+            self.assertEqual((root/"all.pdf").read_bytes(), pdf.read_bytes())
+            with patch.object(self.app.MEDIA, "pdf_page", return_value=b"page two") as page, \
+                 patch.object(self.app.MEDIA, "project_pixels", return_value=b"preview"):
+                project(look="all.pdf", page=2, dpi=288, output="second.png")
+                self.assertEqual(page.call_args.args[:3], (root/"all.pdf", 2, 288))
+                self.assertEqual((root/"second.png").read_bytes(), b"page two")
             with self.assertRaisesRegex(ValueError, "attached"):
                 project(photos={"wrong.jpg":str(self.repo/"plan.PDF")})
         with patch.object(self.app, "require_not_stopped", side_effect=ValueError("stopped")):

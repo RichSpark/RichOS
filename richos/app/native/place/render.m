@@ -70,12 +70,13 @@ static void fail(NSError *error) {
 
 int richos_render_place(const char *program, size_t length) {
     @autoreleasepool {
-        NSData *input = [[NSFileHandle fileHandleWithStandardInput] readDataOfLength:24 * 1024 * 1024 + 1];
-        if (!input.length || input.length > 24 * 1024 * 1024) return 2;
+        NSData *input = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
+        if (!input.length) return 2;
         id data = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
         if (![data isKindOfClass:NSDictionary.class] || ![data[@"frames"] isKindOfClass:NSNumber.class]) return 2;
         NSInteger frames = [data[@"frames"] integerValue];
-        if (frames <= 0 || frames > 4320) return 2;
+        double fps = [data[@"fps"] ?: @24 doubleValue];
+        if (frames <= 0 || !isfinite(fps) || fps <= 0 || (frames > 1 && frames / fps > 180.0)) return 2;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];

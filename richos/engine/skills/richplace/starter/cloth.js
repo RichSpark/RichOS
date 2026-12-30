@@ -1,7 +1,7 @@
 // Bake indexed cloth once, then sample it in any order with at(frame).
 // All positions are in mesh-local metres. Pins and collision capsules can follow a rig.
 function placeCloth(mesh, {frames, pin = () => null, contacts = () => [], floor = -Infinity,
-                           fps = 24, steps = 6, iterations = 5, damping = 2, thickness = .003,
+                           fps = globalThis.placeFPS ?? 24, steps = 6, iterations = 5, damping = 2, thickness = .003,
                            stretch = 1e-7, bend = .0001, gravity = [0,-9.81,0], self = 0}) {
   const g = mesh.geometry, pos = g.attributes.position;
   if (!g.index || !Number.isInteger(frames) || frames < 1 || !(fps>0) ||
