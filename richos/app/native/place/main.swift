@@ -25,7 +25,7 @@ func dictionary(_ data: Data) -> J {
   return object
 }
 func file(_ path: String) -> Data {
-  guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+  guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
     fail("cannot read scene input")
   }
   return data
@@ -73,8 +73,9 @@ guard let materials = scene["materials"] as? [J], !materials.isEmpty,
 else { fail("missing objects or materials") }
 var lastVertex = 0
 var lastTriangle = 0
-// Optional point caches follow the shared triangles, object by object.
-var tailOffset = 8 + jl + nv * 32 + ni * 4
+// Optional point caches follow the shared triangles, sample by sample.
+let samplesStart = 8 + jl + nv * 32 + ni * 4
+var sampleStride = 0
 var sampleOffsets = [Int: Int]()
 for mesh in meshes {
   let v0 = number(mesh["v0"], "first vertex")
@@ -89,9 +90,8 @@ for mesh in meshes {
     "invalid material or object")
   if mesh["deform"] as? Bool == true {
     let stride = (v1 - v0) * 20
-    check((blob.count - tailOffset) / stride >= total * sub, "incomplete deformation samples")
-    sampleOffsets[v0] = tailOffset
-    tailOffset += stride * total * sub
+    sampleOffsets[v0] = samplesStart + sampleStride
+    sampleStride += stride
   }
   if let move = mesh["move"], !(move is NSNull) {
     let values = nums(move)
@@ -102,7 +102,9 @@ for mesh in meshes {
   lastVertex = v1
   lastTriangle = t1
 }
-check(tailOffset == blob.count, "unexpected trailing scene data")
+check(
+  sampleStride == (blob.count - samplesStart) / (total * sub)
+    && (blob.count - samplesStart) % (total * sub) == 0, "invalid deformation samples")
 check(lastVertex == nv && lastTriangle == nt, "incomplete object list")
 for lamp in scene["lamps"] as? [J] ?? [] {
   check(num(lamp["radius"], 0.03) > 0, "invalid light radius")
@@ -413,7 +415,7 @@ func pose(_ step: Int, _ w: Float = 1, first: Bool = true) {  // step = frame * 
     if let start = o.samples {
       let count = o.v1 - o.v0
       blob.withUnsafeBytes { bytes in
-        let offset = start + step * count * 20
+        let offset = start + step * sampleStride
         for j in 0..<count {
           let i = o.v0 + j
           func component(_ axis: Int) -> Float {

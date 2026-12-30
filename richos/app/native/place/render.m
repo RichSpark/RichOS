@@ -18,14 +18,18 @@ static void fail(NSError *error) {
 
 @implementation PlaceRenderer
 - (void)nextFrame {
-    if (self.index == self.count) {
+    if (self.count > 0 && self.index == self.count) {
         exit(fflush(stdout) == 0 ? 0 : 6);
     }
     [self.page callAsyncJavaScript:@"return window.placeFrame(index)"
                         arguments:@{@"index": @(self.index)}
                           inFrame:nil inContentWorld:WKContentWorld.pageWorld
                 completionHandler:^(id result, NSError *error) {
-        if (error || ![result isKindOfClass:NSString.class] || ![result length]) fail(error);
+        if (error || ![result isKindOfClass:NSString.class]) fail(error);
+        if (![result length]) {
+            if (self.count || !self.index) fail(nil);
+            exit(fflush(stdout) == 0 ? 0 : 6);
+        }
         // WebKit has already returned the full string. Decode in complete base64
         // groups so the next copy stays bounded even for a dense frame.
         NSString *encoded = result;
@@ -79,8 +83,8 @@ int richos_render_place(const char *program, size_t length) {
         PlaceRenderer *renderer = [PlaceRenderer new];
         renderer.page = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720) configuration:config];
         renderer.page.navigationDelegate = renderer;
-        // traceScene returns the entire shot as one geometry buffer.
-        renderer.count = [data[@"trace"] boolValue] ? 1 : frames;
+        // Pull the scene stream until the worker signals completion.
+        renderer.count = [data[@"trace"] boolValue] ? 0 : frames;
         renderer.data = data;
         renderer.program = [[NSString alloc] initWithBytes:program length:length encoding:NSUTF8StringEncoding];
         [renderer.page loadHTMLString:@"<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; worker-src blob:; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'\"><body>" baseURL:nil];

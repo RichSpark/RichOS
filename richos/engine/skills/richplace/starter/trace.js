@@ -1,6 +1,6 @@
 // Export one shot to the bundled Metal renderer. Metres, +Y up, vertical FOV in degrees.
 // pose(frame) sets absolute poses and returns {eye, target, fov, focus?, aperture?}.
-function traceScene({world, pose, first = 0, frames = 1, portals = [], shutter = .5,
+function* traceScene({world, pose, first = 0, frames = 1, portals = [], shutter = .5,
                      sub = frames === 1 ? 1 : 2}) {
   if (!Number.isInteger(sub) || sub < 1 || !Number.isInteger(frames) || frames < 1)
     throw Error("Use positive frame and motion sample counts");
@@ -12,7 +12,7 @@ function traceScene({world, pose, first = 0, frames = 1, portals = [], shutter =
     return camera;
   };
   at(first);
-  const bounds = new THREE.Box3();
+  const bounds = new THREE.Box3().setFromObject(world);
   let vertices = 0, indices = 0;
   world.traverseVisible(mesh => {
     if (mesh.userData.lookSkip) return;
@@ -37,7 +37,7 @@ function traceScene({world, pose, first = 0, frames = 1, portals = [], shutter =
     const material = materials.length;
     materials.push({name:m.name, color:m.color.toArray(), rough:m.roughness ?? .6, metal:m.metalness ?? 0, look});
     const deform = Boolean(mesh.userData.deform || mesh.isSkinnedMesh || mesh.morphTargetInfluences?.length);
-    entries.push({mesh, initial:mesh.matrixWorld.clone(), tracks:[], samples:[]});
+    entries.push({mesh, initial:mesh.matrixWorld.clone(), tracks:[]});
     objects.push({id:mesh.name, material, deform, v0:vertices, v1:vertices+v, t0:indices/3, t1:(indices+n)/3});
     vertices += v;
     indices += n;
@@ -46,22 +46,24 @@ function traceScene({world, pose, first = 0, frames = 1, portals = [], shutter =
   const positions = new Float32Array(vertices*3), normals = new Int16Array(vertices*4);
   const uv = new Float32Array(vertices*2), colors = new Uint8Array(vertices*4).fill(255);
   const triangles = new Uint32Array(indices);
-  function geometry(mesh, g, matrix, p, n, offset) {
+  function geometry(g, matrix, p, n, offset) {
     const nm = new THREE.Matrix3().getNormalMatrix(matrix), v = new V();
     if (!g.attributes.normal) g.computeVertexNormals();
     for (let k=0; k<g.attributes.position.count; k++) {
       v.fromBufferAttribute(g.attributes.position,k).applyMatrix4(matrix).toArray(p,(offset+k)*3);
-      bounds.expandByPoint(v);
       v.fromBufferAttribute(g.attributes.normal,k).applyMatrix3(nm).normalize().multiplyScalar(32000);
       v.toArray(n,(offset+k)*4);
     }
   }
-  for (let f=0; f<frames; f++) for (let k=0; k<sub; k++) {
-    const view = at(first + f + ((k+.5)/sub-.5)*shutter);
+  const times = [];
+  for (let f=0; f<frames; f++) for (let k=0; k<sub; k++)
+    times.push(first + f + ((k+.5)/sub-.5)*shutter);
+  for (const time of times) {
+    const view = at(time);
     const eye = vec(view.eye), target = vec(view.target);
     const focus = typeof view.focus === "number" ? view.focus : eye.distanceTo(vec(view.focus ?? target));
     cams.push([...eye.toArray(),...target.toArray(),view.fov,focus,view.aperture ?? 0]);
-    entries.forEach(({mesh,initial,tracks,samples}, i) => {
+    entries.forEach(({mesh,initial,tracks}, i) => {
       const obj = objects[i], matrix = mesh.matrixWorld;
       if (!obj.deform) {
         if (!tracks.length && matrix.equals(initial)) return;
@@ -70,24 +72,12 @@ function traceScene({world, pose, first = 0, frames = 1, portals = [], shutter =
         obj.move = tracks;
         return;
       }
-      // Capture skinned bodies, morph targets and simulated cloth at every shutter sample.
-      const g = mesh.geometry, count = obj.v1-obj.v0;
-      if (g.attributes.position.count !== count) throw Error("Keep deforming mesh topology fixed");
-      const sample = new THREE.BufferGeometry();
-      sample.setIndex(g.index);
-      const local = new THREE.BufferAttribute(new Float32Array(count*3),3);
-      const vertex = new V();
-      for (let j=0; j<count; j++) mesh.getVertexPosition(j,vertex).toArray(local.array,j*3);
-      sample.setAttribute("position",local);
-      const p = new Float32Array(count*3), n = new Int16Array(count*4);
-      geometry(mesh,sample,matrix,p,n,0);
-      samples.push(p,n);
     });
   }
   at(first);
   entries.forEach(({mesh,initial}, i) => {
     const obj = objects[i], g = mesh.geometry, {uv:tex,color} = g.attributes;
-    if (!obj.deform) geometry(mesh,g, obj.move ? new THREE.Matrix4() : initial,positions,normals,obj.v0);
+    if (!obj.deform) geometry(g, obj.move ? new THREE.Matrix4() : initial,positions,normals,obj.v0);
     for (let j=0; j<obj.v1-obj.v0; j++) {
       const k = j+obj.v0;
       if (tex) uv.set([tex.getX(j),tex.getY(j)],k*2);
@@ -104,13 +94,48 @@ function traceScene({world, pose, first = 0, frames = 1, portals = [], shutter =
     portals:portals.map(({p,u,v})=>({p:vec(p).toArray(),u:vec(u).toArray(),v:vec(v).toArray()})),
     bounds:[bounds.min.toArray(),bounds.max.toArray()]};
   const json = new TextEncoder().encode(JSON.stringify(header)), pad = (4-json.length%4)%4;
-  const parts = [new Uint32Array([0x4b4f4f4c,json.length+pad]),json,new Uint8Array(pad).fill(32),
-    positions,normals,uv,colors,triangles,...entries.flatMap(e=>e.samples)];
-  const bytes = new Uint8Array(parts.reduce((n,a)=>n+a.byteLength,0));
-  let offset = 0;
-  for (const part of parts) {
-    bytes.set(new Uint8Array(part.buffer,part.byteOffset,part.byteLength),offset);
-    offset += part.byteLength;
+  // Pull the scene in bounded pieces. The renderer indexes deforming surfaces
+  // by time, then by mesh. No copy of the full performance lives in WebKit.
+  function* buffers() {
+    yield new Uint32Array([0x4b4f4f4c,json.length+pad]);
+    yield json;
+    yield new Uint8Array(pad).fill(32);
+    yield* [positions,normals,uv,colors,triangles];
+    const animated = entries.map(({mesh},i)=>({mesh,obj:objects[i]})).filter(e=>e.obj.deform);
+    if (!animated.length) return;
+    for (const time of times) {
+      at(time);
+      for (const {mesh,obj} of animated) {
+        // Capture skinned bodies, morph targets and simulated cloth at every shutter sample.
+        const g = mesh.geometry, count = obj.v1-obj.v0;
+        if (g.attributes.position.count !== count) throw Error("Keep deforming mesh topology fixed");
+        const sample = new THREE.BufferGeometry();
+        sample.setIndex(g.index);
+        const local = new THREE.BufferAttribute(new Float32Array(count*3),3);
+        const vertex = new V();
+        for (let j=0; j<count; j++) mesh.getVertexPosition(j,vertex).toArray(local.array,j*3);
+        sample.setAttribute("position",local);
+        const p = new Float32Array(count*3), n = new Int16Array(count*4);
+        geometry(sample,mesh.matrixWorld,p,n,0);
+        yield p;
+        yield n;
+      }
+    }
   }
-  return bytes.buffer;
+  let chunk = new Uint8Array(1024*1024), used=0;
+  for (const part of buffers()) {
+    const bytes = new Uint8Array(part.buffer,part.byteOffset,part.byteLength);
+    for (let offset=0; offset<bytes.length;) {
+      const n = Math.min(bytes.length-offset,chunk.length-used);
+      chunk.set(bytes.subarray(offset,offset+n),used);
+      used+=n;
+      offset+=n;
+      if (used===chunk.length) {
+        yield chunk.buffer;
+        chunk = new Uint8Array(1024*1024);
+        used=0;
+      }
+    }
+  }
+  if (used) yield chunk.buffer.slice(0,used);
 }

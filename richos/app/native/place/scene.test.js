@@ -106,27 +106,41 @@ async function project() {
     scripts:[trace,`
       const world = new THREE.Scene(), mat = new THREE.MeshStandardMaterial();
       const block = new THREE.Mesh(new THREE.BoxGeometry(),mat);
-      const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1,1,18,18),mat);
+      const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1,1,128,128),mat);
       cloth.userData.deform = true;
-      world.add(block,cloth);
+      const second = new THREE.Mesh(new THREE.PlaneGeometry(),mat);
+      second.userData.deform = true;
+      world.add(block,cloth,second);
       function frame(first,frames) {
         return traceScene({world,first,frames,sub:1,pose(t){
           block.position.x=t;
+          second.position.z=t+8;
           cloth.geometry.attributes.position.setZ(0,t*.5);
           return {eye:[0,1,3],target:[0,1,0],fov:50};
         }});
       }`]
   });
-  const bytes = Buffer.from(await scope.window.placeFrame(0),"base64");
+  const parts = [];
+  for (;;) {
+    const block = await scope.window.placeFrame(parts.length);
+    if (!block) break;
+    parts.push(Buffer.from(block,"base64"));
+    assert.ok(parts.at(-1).length<=1024*1024);
+  }
+  assert.ok(parts.length>1);
+  const bytes = Buffer.concat(parts);
   assert.equal(bytes.toString("ascii",0,4),"LOOK");
   const start = bytes.readUInt32LE(4)+8;
   const header = JSON.parse(bytes.toString("utf8",8,start));
   assert.equal(header.cams.length,3);
   assert.equal(header.objects[0].move[44],6);
   const cache = start+header.counts.v*32+header.counts.i*4;
-  assert.equal(bytes.length,cache+19*19*20*3);
+  const stride = (129*129+4)*20;
+  assert.equal(bytes.length,cache+stride*3);
   assert.equal(bytes.readFloatLE(cache+8),2);
-  assert.equal(bytes.readFloatLE(cache+19*19*20*2+8),3);
+  assert.equal(bytes.readFloatLE(cache+129*129*20+8),12);
+  assert.equal(bytes.readFloatLE(cache+stride*2+8),3);
+  assert.equal(bytes.readFloatLE(cache+stride*2+129*129*20+8),14);
 }
 project().catch(error=>{ console.error(error); process.exitCode = 1; });
 

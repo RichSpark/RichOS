@@ -17,13 +17,18 @@ function installPlaceWorker(library) {
     }
     const script = [
       library,
-      "\n;let drawFrame;\nself.onmessage = async ({data}) => {\ntry {\n",
+      "\n;let drawFrame, shot;\nself.onmessage = async ({data}) => {\ntry {\n",
       "if (data.files) bitmap.pictures = data.pictures;\n",
       "if (data.files) drawFrame = await (async (files) => {\n",
       scripts.join("\n;\n"),
       "\n;return frame;\n})(data.files);\n",
-      "const surface = await drawFrame(data.index, data.frames);\n",
-      "if (data.trace) { postMessage({scene:surface}, [surface]); return; }\n",
+      "if (data.trace) {\n",
+      "  if (!shot) shot = await drawFrame(data.index, data.frames);\n",
+      "  const {done,value} = await shot.next();\n",
+      "  if (done) postMessage({done}); else postMessage({scene:value}, [value]);\n",
+      "  return;\n",
+      "}\n",
+      "const surface = await drawFrame(data.index);\n",
       "const picture = await createImageBitmap(surface.domElement || surface);\n",
       "postMessage({picture}, [picture]);\n",
       "} catch (e) { postMessage({error:String(e), stack:e.stack}); }\n};"
@@ -42,7 +47,8 @@ function installPlaceWorker(library) {
         try {
           if (data.error) throw Error(data.error + "\n" + (data.stack || ""));
           if (trace) {
-            if (!(data.scene instanceof ArrayBuffer)) throw Error("Expected traceScene output");
+            if (data.done) return resolve("");
+            if (!(data.scene instanceof ArrayBuffer) || !data.scene.byteLength) throw Error("Expected traceScene output");
             const bytes = new Uint8Array(data.scene), parts = [];
             // Full triples until the final chunk. Avoid spreading an entire scene on the stack.
             for (let i=0; i<bytes.length; i+=24576) {
@@ -65,7 +71,7 @@ function installPlaceWorker(library) {
         worker.postMessage({index:first, files, pictures, trace, frames}, [...pictures.values()]);
         pictures.clear();
       } else {
-        worker.postMessage({index:first + index});
+        worker.postMessage({index:first + index, trace});
       }
     });
   };
