@@ -263,6 +263,20 @@ def library(scene, active, fetch=False):
     return assets
 
 
+# The existing Rich Files phone transport refuses larger attachments. Leave
+# 10% headroom for rate control and container overhead, then check actual bytes.
+PHONE_LIMIT = 100_000_000
+
+
+def film_rate(count):
+    return min(9_000_000, (PHONE_LIMIT * 9 // 10) * 8 * 24 // count)
+
+
+def check_phone_file(output):
+    require(output.stat().st_size <= PHONE_LIMIT,
+            "film exceeds the phone download limit. Shorten the cut before delivery.")
+
+
 def frames(build, inputs, count, active):
     binary = os.environ.get("RICHOS_RESOURCE_READER")
     require(binary and os.path.isabs(binary), "installed RichPlace renderer unavailable")
@@ -281,7 +295,7 @@ def frames(build, inputs, count, active):
                    "-threads", "2", "-f", "image2pipe", "-framerate", "24", "-c:v", "png",
                    "-i", "pipe:0", "-map_metadata", "-1", "-an"]
         if count:
-            command.extend(["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "9M",
+            command.extend(["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", str(film_rate(count)),
                             "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         else:
             command.extend(["-frames:v", "1", "-c:v", "copy", "-f", "image2"])
@@ -293,6 +307,8 @@ def frames(build, inputs, count, active):
     finally:
         stop(encoder)
         stop(process)
+    if count:
+        check_phone_file(output)
     # Decode the actual file from start to finish. Timing and decode integrity
     # are separate from the specialists' review of content and perceived motion.
     probe = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",

@@ -59,6 +59,20 @@ class Design(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate use test"):
             media.clearances(scene)
 
+    def test_phone_delivery_budget(self):
+        self.assertEqual(media.film_rate(24 * 20), 9_000_000)
+        self.assertEqual(media.film_rate(24 * 180), 4_000_000)
+        for count in range(12, 4321):
+            self.assertLessEqual(media.film_rate(count) * count, 90_000_000 * 8 * 24)
+        # No large fixture files. Check the actual transport boundary.
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "stat") as stat:
+            target = Path(folder) / "Film.mp4"
+            stat.return_value.st_size = 100_000_000
+            media.check_phone_file(target)
+            stat.return_value.st_size += 1
+            with self.assertRaisesRegex(ValueError, "phone download"):
+                media.check_phone_file(target)
+
     def test_timeline_and_conservative_visibility(self):
         start = {"eye":[0, 1, 4], "at":[0, 1, 0]}
         end = {"eye":[1, 1, 4], "at":[0, 1, 0]}
