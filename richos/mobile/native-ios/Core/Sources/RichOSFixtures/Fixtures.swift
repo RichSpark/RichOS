@@ -17,10 +17,70 @@ public struct Fixture: Sendable {
     public var state: AppState
 
     public static func named(_ name: String?) throws -> Fixture {
+        if let name, ["chats-list", "chats-away", "chats-job", "chats-picture"].contains(name) {
+            return try chats(name)
+        }
         guard let name, let fixture = all.first(where: { $0.name == name }) else {
             throw CoreError("unknown fixture '\(name ?? "")'; known: \(all.map(\.name).joined(separator: ", "))")
         }
         return fixture
+    }
+
+
+    /// A directory, an older chat and a Mac job for taps against the Debug effect handler.
+    /// These use the production decoder and reducer, including the recent snapshot.
+    static func chats(_ name: String) throws -> Fixture {
+        var state = paired { s in
+            s.mac?.threadID = "lease"
+            s.messages = [me("m1", "What changed in the new lease for Dayton?", Conversation.at(14, 10)),
+                          rich("m2", "Three things changed. The rest is word for word the old lease.\n\n## The rent\n**$4,320** a month.\n\n1. The term is five years.\n2. The deposit stays the same.", Conversation.at(14, 12))]
+        }
+        let raw = """
+        {"companies":[{"id":"harbor","name":"Harbor & Pine"},{"id":"north","name":"Northgate Dental"},{"id":"keel","name":"Keel & Lantern"}],
+         "chats":[
+          {"id":"blankets","title":"Moving blankets for Dayton","company":"Harbor & Pine","company_id":"harbor","state":"needs_you","last_at":"2026-09-22T14:51:00.000Z"},
+          {"id":"menu","title":"Spring menu prices","company":"Keel & Lantern","company_id":"keel","state":"working","last_at":"2026-09-22T15:10:00.000Z"},
+          {"id":"insurer","title":"Answers to the insurer","company":"Northgate Dental","company_id":"north","state":"new","last_words":"The draft is ready.","last_at":"2026-09-22T14:40:00.000Z"},
+          {"id":"lease","title":"Dayton lease renewal","company":"Harbor & Pine","company_id":"harbor","last_at":"2026-09-22T14:12:00.000Z"},
+          {"id":"chairs","title":"New chairs for room 3","company":"Northgate Dental","company_id":"north","last_words":"The Harlan.","last_at":"2026-09-22T11:30:00.000Z"},
+          {"id":"brunch","title":"Sunday brunch bookings","company":"Keel & Lantern","company_id":"keel","last_at":"2026-09-22T10:05:00.000Z"},
+          {"id":"delivery","title":"Thursday’s delivery to Lena","company":"Harbor & Pine","company_id":"harbor","last_at":"2026-09-22T09:20:00.000Z"},
+          {"id":"inventory","title":"Year-end inventory","company":"Harbor & Pine","company_id":"harbor","pinned":true,"last_at":"2025-12-22T09:20:00.000Z"},
+          {"id":"forklift","title":"Forklift repair quote","company":"Harbor & Pine","company_id":"harbor","last_at":"2026-09-21T12:00:00.000Z"},
+          {"id":"archive","title":"Old lease","company":"Harbor & Pine","company_id":"harbor","archived":true}
+         ]}
+        """
+        let frame = try CoreJSON.decode(ChatFrame.self, from: Data(raw.utf8))
+        func act(_ action: ChatAction) { state = Reducer.reduce(state, .chat(action)).state }
+        act(.snapshot(["chats", "jobs", "file-previews"], frame, "lease", nil))
+        let page = #"{"thread_id":"insurer","messages":[{"id":"r","cursor":1,"thread_id":"insurer","role":"rich","text":"The draft is ready.","created_at":"2026-09-22T14:40:00.000Z"}],"more":false}"#
+        act(.recent(try CoreJSON.decode(RecentChat.self, from: Data(page.utf8))))
+        if name == "chats-away" {
+            state = Reducer.reduce(state, .networkChanged(online: false, at: 1)).state
+        } else if name == "chats-job" || name == "chats-picture" {
+            act(.open("lease"))
+            state.messages = [me("ask", "On my Mac, get a satellite picture of our Dayton warehouse in Google Maps and email it to Lena.", Conversation.at(15, 12))]
+            if name == "chats-job" {
+                let job = """
+                {"id":"job","thread_id":"lease","state":"waiting","changed_at":"2026-09-22T15:12:00.000Z",
+                 "okay":{"id":"permission","kind":"first","title":"Let Rich use your Mac for this job?",
+                  "rows":[["Company","Harbor & Pine"],["Your request","Get a satellite picture of our Dayton warehouse and email it to Lena."],["Apps","Safari, Mail"],["Goes to","Lena"]],
+                  "foot":"You handle sign-in. Move the pointer or press Esc to interrupt.",
+                  "choices":[{"id":"once","label":"Allow once","covers":"This job only"},
+                    {"id":"time","label":"Allow all for the next 2 hours","length":2,"unit":"hours","minutes":{"min":1,"max":99},"hours":{"min":1,"max":24}},
+                    {"id":"always","label":"Always allow","covers":"Every job, until you end it in Settings"},{"id":"cancel","label":"Cancel"}]}}
+                """
+                act(.job(try CoreJSON.decode(MacJob.self, from: Data(job.utf8))))
+            } else {
+                state.messages.append(rich("report", "Here is the Dayton warehouse from straight above. The email with this picture went to Lena at 3:16 PM. The picture is also in Pictures on your Mac.", Conversation.at(15, 16)))
+                var file = RichFile(id: "warehouse", name: "Dayton warehouse.png", ext: "PNG", meta: "Image · 2.4 MB")
+                file.preview = true
+                var row = rich("picture", "", Conversation.at(15, 16))
+                row.richFile = file
+                state = Reducer.reduce(state, .messagesArrived([row])).state
+            }
+        }
+        return Fixture(name: name, state: state)
     }
 
     public static let all: [Fixture] = pairing + conversation + composer + voiceHold + voiceLock + recovery

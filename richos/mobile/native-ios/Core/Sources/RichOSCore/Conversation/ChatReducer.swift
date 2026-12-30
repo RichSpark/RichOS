@@ -50,6 +50,13 @@ extension ConversationReducer {
             s.book?.trim()
         case .list:
             leave(&s, &effects)
+            if s.creating, !s.window.hasWork, let id = s.book?.localID {
+                s.book?.local.removeAll { $0.id == id }
+                s.book?.localID = nil
+                if let thread = s.mac?.threadID {
+                    s.window = s.book?.windows.removeValue(forKey: thread) ?? ChatWindow()
+                }
+            }
             s.book?.showingList = true
         case .filter(let company):
             s.book?.filter = company

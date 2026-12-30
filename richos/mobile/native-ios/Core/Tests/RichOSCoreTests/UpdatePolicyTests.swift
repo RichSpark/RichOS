@@ -236,6 +236,7 @@ import Testing
     static func paired() -> AppState {
         var s = AppState()
         s.pairing = .paired
+        s.mac = MacLink(origin: "https://example.test", route: .tailnet, threadID: "lease")
         s.consentGiven = true
         s.linkOpen = true
         s.microphone = .granted

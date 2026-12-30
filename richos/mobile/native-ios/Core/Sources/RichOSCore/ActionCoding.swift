@@ -17,7 +17,7 @@ import Foundation
 /// Time and idempotency stamps (`at`, `clientId` on `send`) are optional on the wire: omitted, they
 /// are stamped from the clock when the command arrives; given, a scenario replays exactly.
 extension Action: Codable {
-    private struct Wire: Codable {
+    private final class Wire: Codable {
         var type: String
         var chat: ChatAction?
         var nested: Action?
@@ -79,7 +79,7 @@ extension Action: Codable {
     }
 
     public static let knownTypes = [
-        "chat", "in-thread", "compose", "set-appearance",
+        "compose", "set-appearance", "chat", "in-thread",
         "scan-pair", "close-scanner", "scanned", "pair", "camera-permission", "pairing-answered", "pairing-refused", "pairing-unreachable",
         "pairing-needs-mac-update", "confirm-pair", "mac-confirmation", "accept-consent", "dismiss-pairing-problem", "discard-and-pair", "open-sheet", "close-sheet",
         "send", "answer-question", "question-answered", "delivery-accepted", "delivery-failed", "tick", "retry", "discard", "messages-arrived",
@@ -230,7 +230,7 @@ extension Action: Codable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        var w: Wire
+        let w: Wire
         switch self {
         case .chat(let action): w = Wire("chat"); w.chat = action
         case .inThread(let id, let event): w = Wire("in-thread"); w.id = id; w.nested = event

@@ -170,3 +170,74 @@ extension PhoneChatsTests {
         #expect(Reducer.reduce(s, .chat(.stop(job: job.id, client: "stale", at: 4))).state.outbox == s.outbox)
     }
 }
+
+extension PhoneChatsTests {
+    @Test func lateFramesAndApprovalBelongToTheVisibleChat() throws {
+        var state = try Fixture.named("chats-job").state
+        let card = try #require(state.currentJob?.okay)
+        let previous = state.messages
+        state = Reducer.reduce(state, .chat(.open("insurer"))).state
+        let visible = state.messages
+        state = Reducer.reduce(state, .inThread("lease", .messagesArrived(previous))).state
+        #expect(state.messages == visible)
+        #expect(state.currentJob == nil)
+        let action = Action.chat(.okay(id: card.id, answer: "once", length: nil, unit: nil, client: "tap", at: 1))
+        #expect(Reducer.reduce(state, action).state.outbox.isEmpty)
+        state = Reducer.reduce(state, .chat(.open("lease"))).state
+        var next = try #require(state.currentJob)
+        next.okay?.id = "updated"
+        state = Reducer.reduce(state, .chat(.job(next))).state
+        #expect(Reducer.reduce(state, action).state.outbox.isEmpty)
+    }
+
+    @Test func picturesSurviveOfflineLaunchAndLegacyMacHasNoNewChat() async throws {
+        var state = try Fixture.named("chats-picture").state
+        #expect(state.requestedPreviews.contains("warehouse"))
+        let bytes = Data([7, 8, 9])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let runner = EffectRunner(storage: FileStorage(directory: directory))
+        try await runner.run([.persist], state: state)
+        let got = Reducer.reduce(state, .chat(.preview(id: "warehouse", thread: "lease", data: bytes)))
+        #expect(got.effects.contains(.persist))
+        try await runner.run(got.effects, state: got.state)
+        state = try #require(await runner.load())
+        #expect(state.previews["warehouse"] == bytes)
+        let threads: ChatFrame = try decode(["chats": [["id": "lease", "title": "Lease"]]])
+        state = Reducer.reduce(state, .chat(.snapshot(["text"], threads, "lease", nil))).state
+        #expect(state.currentChat?.companyName == "No company")
+        #expect(state.book?.canCreate == false)
+        #expect(Reducer.reduce(state, .chat(.new(id: "ignored", company: nil))).state.chatID == "lease")
+    }
+
+    @Test func emptyUnsentChatIsNotAConversationOnTheMac() throws {
+        var state = try paired()
+        state = Reducer.reduce(state, .chat(.new(id: "draft", company: nil))).state
+        state = Reducer.reduce(state, .chat(.list)).state
+        #expect(state.book?.list().contains { $0.id == "draft" } == false)
+        #expect(state.outbox.isEmpty)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func firstVoiceAndFileUseTheCompanyInTheSharedExamples() throws {
+        let cases = try Corpus.cases(vectors["new_chat"] as! Object, "requests")
+        let target = (cases[3]["request"] as! Object)["target"] as! String
+        let files = try JSONSerialization.jsonObject(with: Corpus.body(cases[4]["request"] as! Object)!) as! Object
+        var initial = try paired()
+        initial = Reducer.reduce(initial, .chat(.new(id: "pending", company: "lumen"))).state
+        let note = "01JCHATS0000000000000000N4"
+        var voice = initial
+        voice.keptRecordings = [KeptRecording(id: note, durationMs: 2000, levels: [], reason: .interrupted, recordedAt: 1)]
+        voice = Reducer.reduce(voice, .sendKept(id: note, at: 1798557120000)).state
+        #expect(voice.outbox.first?.target == target)
+
+        var file = initial
+        file.pendingAttachments = [OutboxFile(id: "f1", name: "Lease.pdf", mediaType: "application/pdf",
+                                              byteCount: 187, sha256: String(repeating: "ab", count: 32), path: "f1")]
+        file.draft = "The signed lease"
+        file = Reducer.reduce(file, .sendDraft(clientID: files["client_id"] as! String, at: 1798557120000)).state
+        let body = try #require(file.outbox.first?.body)
+        #expect(try JSONSerialization.jsonObject(with: Data(body.utf8)) as! NSDictionary == files as NSDictionary)
+    }
+}
