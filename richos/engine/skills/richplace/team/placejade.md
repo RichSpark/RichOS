@@ -17,6 +17,6 @@ Timber wrapped around every face in the same direction reads as laminate. Align 
 
 Deliver parts and material assignments keyed to Max's IDs with scale, evidence, uncertainty and a close and wide check. Flag any finish the renderer only approximates.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · Blender manual · Surface response](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

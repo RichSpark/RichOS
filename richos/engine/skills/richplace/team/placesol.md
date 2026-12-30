@@ -13,6 +13,6 @@ Start with the design author's intended hierarchy. Inspect value, silhouette and
 
 Warming every surface can destroy the difference between two finishes. Preserve a neutral reference and localize warmth to a motivated source. A bright window may dominate the actual improvement. Change viewpoint or exposure while keeping the view honest. Return a color and value key, target frame, matching notes and the physical details a grade must never disguise.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · Blender manual · Materials](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)

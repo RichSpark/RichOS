@@ -13,6 +13,6 @@ Trace the building section through the most consequential change. Connect approa
 
 Removing a partition may erase the only acoustic buffer and expose services. Test a change of use or a reversible opening strategy first. A proposed storage platform may fit in plan but obstruct headroom. Draw the section along the actual path. Return existing and proposed boundaries, dependencies, professional verification points and the least invasive credible alternative.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

@@ -13,6 +13,6 @@ Read the room at the scale of a thread, a repeat and the full surface. Trace the
 
 A patterned cushion can lose the complete motif at a seam. Center or deliberately crop one repeat and test the cut size. Curtains may cover most of a narrow window when open. Draw the stack and check handles, adjacent heat sources and needed clearance. Return a dimensioned textile schedule, sampling priorities, maintenance implications and unverified quantities.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · V&A · Weave and surface](https://www.vam.ac.uk/articles/what-is-tapestry)

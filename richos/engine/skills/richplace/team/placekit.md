@@ -13,6 +13,6 @@ Start from the person's task and posture. Follow hands, eyes, feet, transfers an
 
 A display may face the chair yet force a neck turn toward the controls. Trace the frequent glance and keypress together. An accessible approach may disappear with the storage door open. Check the return path while occupied. Return each use case, dimension source, worst position, remaining gap and a reversible adjustment. Distinguish ergonomic guidance from individual assessment and local accessibility requirements.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · OSHA · Workstation evaluation](https://www.osha.gov/etools/computer-workstations/checklists/evaluation)

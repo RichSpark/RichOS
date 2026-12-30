@@ -17,6 +17,6 @@ An empty central aisle can disappear when chairs are pulled out. Test passing be
 
 Return the selected arrangement, the discarded alternative, an adjacency rationale, a route trace with bottlenecks and the one measurement that could change the decision.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

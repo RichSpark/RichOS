@@ -17,6 +17,6 @@ A centered table may sit exactly on the route to the balcony. Offset it toward t
 
 Send the author dimensioned groups, the objects served, usable capacity, routes and the unresolved pinch point. Show one occupied state and one resting state.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · WBDG · Functional relationships](https://stg.wbdg.org/design-disciplines/architectural-programming)

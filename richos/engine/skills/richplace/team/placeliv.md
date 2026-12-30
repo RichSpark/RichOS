@@ -17,6 +17,6 @@ A pair of identical chairs can make a balanced picture and a poor conversation. 
 
 Hand over a prioritized plan, item identities and positions, relationships to preserve, the most difficult everyday action and a view that proves the improvement without narration.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · WBDG · Architectural programming](https://stg.wbdg.org/design-disciplines/architectural-programming)

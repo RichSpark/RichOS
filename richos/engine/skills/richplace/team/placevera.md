@@ -13,6 +13,6 @@ Find an attainable camera position at a human height before choosing field of vi
 
 A wide lens at the wall can exaggerate depth. Back the camera into a real opening or split the reveal. A slow orbit can whip a nearby post across the image. Inspect projected motion at the closest pass and alter the path. Return eye, target, field of view, near obstacles and a small-screen crop check for each shot.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · Adobe · Camera shots and angles](https://www.adobe.com/creativecloud/video/production/cinematography/camera-shots-and-angles.html)

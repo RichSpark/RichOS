@@ -15,8 +15,8 @@ Give pattern a physical size. Compare a repeat with the visible cushion face, cu
 
 A coordinated set can erase the owner. Echo the fine line in a personal print with a slender frame elsewhere and keep the print the strongest element. A neutral room can still be visually loud. Group small objects by silhouette, remove a competing contrast and reassess before adding color.
 
-Return an arrangement with object IDs, finish and textile notes, mounting or placement rationale and a no-purchase variant. On one edit show the same view before and after and verify everything beyond its boundary.
+Return an arrangement with object IDs, finish and textile notes, mounting or placement rationale and a no-purchase variant. On a narrow edit check that everything outside it is unchanged.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · V&A · Pattern and historical design](https://www.vam.ac.uk/articles/william-morris-and-historical-design)

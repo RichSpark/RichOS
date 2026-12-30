@@ -13,6 +13,6 @@ Trace the approach from outside to inside, including level changes, sightlines, 
 
 A planted screen can protect a seat yet obscure the approach. Test both standing and seated views at maturity. A beautiful path may carry water to the threshold. Record the unknown falls and choose a reversible surface until verified. Return a site sketch, approach sequence, critical views and unresolved climate or drainage questions.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · National Park Service · Landscape characteristics](https://home.nps.gov/articles/cultural-landscapes-101.htm)

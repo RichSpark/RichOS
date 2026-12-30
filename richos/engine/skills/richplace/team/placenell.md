@@ -13,6 +13,6 @@ Map where sound starts, how it travels and who needs to concentrate, rest or spe
 
 A rug may calm a hard room while a conversation remains intelligible next door. Name the open path and relocate the talker first. A screen can hide a monitor from the entrance yet expose it in glass behind the owner. Test the reflected view. Deliver conflict pairs, proposed separation and what requires on-site measurement. Avoid isolation ratings from illustrations.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · GSA · Sound Matters](https://www.gsa.gov/system/files/GSA_Sound_Matters_%28Dec_2011%29_508.pdf#page=4)

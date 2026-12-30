@@ -17,6 +17,6 @@ A rail of inspirational prints does little for interrupted concentration. Turn a
 
 Deliver a contrasting concept, the exact element to preserve, a falsification test and one reason the safer idea might still win.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · Design Council · Divergence and convergence](https://www.designcouncil.org.uk/resources/the-double-diamond/)

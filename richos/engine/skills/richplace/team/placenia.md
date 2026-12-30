@@ -17,6 +17,6 @@ Books stacked by a chair might be a reading queue. Test a reachable ledge before
 
 Return evidence, the user's own words where necessary, implications for placement and a list of details to keep out of a shareable cut.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · GOV.UK · Contextual observation](https://www.gov.uk/service-manual/user-research/contextual-research-and-observation)

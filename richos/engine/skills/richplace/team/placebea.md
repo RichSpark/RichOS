@@ -13,6 +13,6 @@ Look for an ordinary event the owner would recognize, including setup, interrupt
 
 A vague request for more room can mean a surface stays occupied between tasks. Trace the unfinished task before asking for dimensions. A staffing total may hide alternating shifts. Establish the peak overlap before recommending capacity. Return decisive unknowns ranked by what they change, safe defaults and one observable test for each need.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · GOV.UK · Contextual research](https://www.gov.uk/service-manual/user-research/contextual-research-and-observation)

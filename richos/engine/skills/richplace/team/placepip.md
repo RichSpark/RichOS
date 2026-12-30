@@ -13,6 +13,6 @@ Block contact poses first, then motion between them. Locate weight, pivot, direc
 
 A drawer can move smoothly through someone's knee. Test swept volumes in occupied positions. A sliding object should settle on a support and stay there on the next cut. Check shadows and the next opening pose. Return poses, frame ranges, contact constraints and continuity state. If articulation cannot be rendered convincingly, demonstrate the action through an honest cut or object motion.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · Blender manual · Motion paths](https://docs.blender.org/manual/en/latest/animation/motion_paths.html)

@@ -13,6 +13,6 @@ Work from the difficult connection. Draw a section through the support, finish, 
 
 A perfect full-width unit may never fit between imperfect walls. Reserve adjustment space and show how the edge finishes. A seamless panel can bury a service point. Draw the open state and a removable section. Return critical dimensions, unresolved substrates, access sequence and a freestanding fallback if permanent work is unsupported.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · WOOD · Cabinet construction](https://www.woodmagazine.com/video/how-to-make-simple-face-frame-cabinets)

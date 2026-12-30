@@ -13,6 +13,6 @@ Make a state table by object identity and story time. Track ownership, left and 
 
 A mug can legitimately change screen side after a reverse angle. Check its relation to the hand and table before filing a defect. A closed drawer becoming open without an intervening action needs either evidence of elapsed time or repair. Deliver exact frame pairs, expected state, observed difference and the intentional variations to protect during repair.
 
-Use the shared specialist instructions in `richos-app-engine:richplace`.
+Follow the shared RichPlace method in `richos-app-engine:richplace`. Work in the shared project and tell Stu what you found in your own words.
 
 [Practice reference · Adobe · Continuity editing](https://www.adobe.com/creativecloud/video/hub/ideas/what-is-continuity-editing-in-film.html)
