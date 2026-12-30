@@ -7,6 +7,12 @@
 @property(nonatomic,strong) RVControl *control;
 @property(nonatomic,strong) RVCard *content;
 @property(atomic) BOOL authorizing;
+// The next card is also told to the phone, as this kind: @"first", @"app" or
+// @"second". nil keeps a card on the Mac alone.
+@property(atomic,copy) NSString *shared;
+// The paired phone's answer to the card that is open: @"once", @"time", @"always",
+// @"yes" or @"cancel". NO when that card is closed, answered or another one.
++ (BOOL)answer:(NSString *)card with:(NSString *)answer length:(NSInteger)length hours:(BOOL)hours;
 @property(nonatomic,readonly) CGRect region;
 @property(nonatomic,readonly) pid_t pid;
 - (NSInteger)ask:(NSString *)title text:(NSString *)text preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons
@@ -25,3 +31,6 @@
 + (BOOL)asking;
 - (void)close;
 @end
+
+// Told when a shared card opens and when it closes, as JSON. Set once.
+extern void (*rvCardTold)(const char *);

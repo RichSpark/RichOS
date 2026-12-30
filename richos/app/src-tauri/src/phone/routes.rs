@@ -182,6 +182,32 @@ pub trait Bridge: Send + Sync {
 
     /// Every thread, for the phone's picker and share sheet.
     fn threads(&self) -> Vec<PhoneThread>;
+
+    /// **The companies and every chat as the Mac's sidebar holds them** (`chats` in the
+    /// capabilities; [`super::chats`]): `{"companies":[…],"chats":[…]}`. `None` where the shell
+    /// has no sidebar to read, and then nothing of round 174 is offered.
+    fn chat_list(&self) -> Option<Value> { None }
+    fn chats_available(&self) -> bool { false }
+    /// Whether this id names a company on this Mac. Asked before a chat is started, so an
+    /// unknown company is refused and never replaced by another.
+    fn company_known(&self, _company_id: &str) -> bool { false }
+    /// Start a chat in this company and answer with its id. What the Mac shows does not change.
+    fn start_chat(&self, _company_id: &str) -> Result<String, String> { Err("New chats are unavailable.".into()) }
+
+    /// **The job Rich has on this Mac, or the last one** (`jobs` in the capabilities;
+    /// [`super::jobs`]). `None` where the shell runs no such jobs.
+    fn job(&self) -> Option<Value> { None }
+    fn jobs_available(&self) -> bool { false }
+    /// The phone's answer to an okay that is open on the Mac. The first answer counts.
+    fn answer_okay(&self, _thread: &str, _okay: &str, _answer: &super::jobs::Answer) -> Result<Value, super::jobs::Refused> {
+        Err(super::jobs::Refused::Gone)
+    }
+    /// The Mac's own Stop for the job of this chat: `true` once the Mac has let go.
+    fn stop_job(&self, _thread: &str) -> Result<bool, String> { Err("No job from this chat is running on the Mac.".into()) }
+    /// A small picture of a file Rich attached, when the file is a picture.
+    fn file_preview(&self, _thread: &str, _id: &str) -> Result<Vec<u8>, richos_core::rich_files::Fetch> {
+        Err(richos_core::rich_files::Fetch::NotAttached)
+    }
 }
 
 /// **THE HANDLE A REQUEST HANDLER DOES NOT OTHERWISE HAVE — the one that ends the channel it is
@@ -661,7 +687,25 @@ fn channel_capabilities(channel:&Channel)->Vec<&'static str> {
     if channel.bridge.questions_available(){caps.push("questions");}
     // `files`: a file Rich attached comes over on a signed `GET /api/messages?kind=file`.
     if channel.bridge.files_available(){caps.push("files");}
+    // `chats`: the companies and every chat's state ride the `hello` and the `chats` frame, a
+    // chat is started with `kind:"new_chat"` and `recent=` asks for the newest chats' messages.
+    if channel.bridge.chats_available(){caps.push(CHATS_CAPABILITY);}
+    // `jobs`: the job on the Mac rides the `hello` and the `job` frame; `kind:"okay"` answers
+    // its card and `kind:"job_stop"` is the Mac's Stop. `file-previews` goes with it.
+    if channel.bridge.jobs_available(){caps.push(JOBS_CAPABILITY);}
+    if channel.bridge.files_available(){caps.push("file-previews");}
     caps
+}
+
+pub const CHATS_CAPABILITY: &str = "chats";
+pub const JOBS_CAPABILITY: &str = "jobs";
+
+/// The one sentence a message without a chat is answered with. It used to go to whichever chat
+/// was open on the Mac (round 174, point 5).
+pub const NO_CHAT: &str = "Choose a chat first. Your message is still on your phone.";
+
+fn refused(status: u16, reason: &str) -> Outcome {
+    Outcome::Json { status, body: json!({"accepted": false, "retry": false, "reason": reason}).to_string() }
 }
 
 pub fn capabilities(voice: bool, native_push: bool) -> Vec<&'static str> {
@@ -754,18 +798,43 @@ fn messages(channel: &Channel, request: &Incoming) -> Outcome {
     if body.get("kind").and_then(|v| v.as_str()) == Some("attachments") {
         return attachments_message(channel, request, &body, client_id);
     }
-    if body.get("kind").and_then(|v| v.as_str()).unwrap_or("text") != "text" {
+    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
+    if kind == "okay" || kind == "job_stop" {
+        return job_message(channel, &body, client_id, kind);
+    }
+    // `new_chat` is a text message that names a company in place of a chat.
+    let new_chat = kind == "new_chat";
+    if (kind != "text" && !new_chat) || (new_chat && !channel.bridge.chats_available()) {
         return Outcome::NotFound;
     }
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if text.is_empty() {
         return Outcome::NotFound;
     }
-    let thread_id = body.get("thread_id").and_then(|v| v.as_str());
+    // The chat the person chose, or the company a new chat starts in. Never a chat the Mac
+    // happens to have open (round 174, point 5).
+    let thread_id = body.get("thread_id").and_then(|v| v.as_str()).filter(|id| !id.is_empty());
+    let company = if new_chat {
+        let Some(company) = body.get("company_id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 256) else {
+            return refused(422, "Choose a company first. Your message is still on your phone.");
+        };
+        Some(company)
+    } else {
+        None
+    };
+    if !new_chat && thread_id.is_none() {
+        return refused(422, NO_CHAT);
+    }
 
     let Some(device) = channel.devices.paired() else { return Outcome::NotFound; };
-    let delivery = channel.devices.deliveries.execute(&device.id, client_id, &request.body, || {
-        let accepted = channel.bridge.submit_text(thread_id, &text, client_id)?;
+    let delivery = channel.devices.deliveries.execute_prepared(&device.id, client_id, &request.body, || match company {
+        // Refused before anything is reserved or created, and never replaced by another.
+        Some(company) if !channel.bridge.company_known(company) => Err("This company is not on your Mac. Your message is still on your phone.".to_string()),
+        _ => Ok(()),
+    }, |()| {
+        // The receipt lets this run once for one message id, so the same id twice makes one chat.
+        let started = match company { Some(company) => Some(channel.bridge.start_chat(company)?), None => None };
+        let accepted = channel.bridge.submit_text(started.as_deref().or(thread_id), &text, client_id)?;
         Ok(json!({ "message_id": accepted.message_id, "cursor": channel.hub.next_cursor(),
             "thread_id": accepted.thread_id, "accepted_at": super::rows::iso8601(accepted.at), "duplicate": false }).to_string())
     });
@@ -785,6 +854,48 @@ fn messages(channel: &Channel, request: &Incoming) -> Outcome {
     }
 }
 
+/// `POST /api/messages` with `kind:"okay"` or `kind:"job_stop"`: the phone's press on the card of
+/// a job or on its Stop (design round 172, version B).
+///
+/// ```json
+/// {"client_id":"…","thread_id":"thr_…","kind":"okay","okay_id":"…","answer":"once"|"time"|"always"|"yes"|"cancel",
+///  "length":2,"unit":"hours"}
+/// {"client_id":"…","thread_id":"thr_…","kind":"job_stop"}
+/// ```
+///
+/// Neither keeps a receipt: an okay is spent by its own id (the first answer counts and a second
+/// one is told who gave the first), and stopping what is already stopped stops nothing.
+fn job_message(channel: &Channel, body: &Value, client_id: &str, kind: &str) -> Outcome {
+    use super::jobs::{Answer, Refused};
+    if !channel.bridge.jobs_available() { return Outcome::NotFound; }
+    let Some(thread) = body["thread_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256) else { return Outcome::NotFound };
+    if kind == "job_stop" {
+        return match channel.bridge.stop_job(thread) {
+            Ok(stopped) => Outcome::Json { status: 200, body: json!({"message_id": client_id, "thread_id": thread, "stopped": stopped,
+                "job": channel.bridge.job()}).to_string() },
+            Err(reason) => Outcome::Json { status: 409, body: json!({"retry": false, "reason": reason, "job": channel.bridge.job()}).to_string() },
+        };
+    }
+    let Some(okay) = body["okay_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64) else { return Outcome::NotFound };
+    let Some(answer) = Answer::parse(body) else {
+        return Outcome::Json { status: 422, body: json!({"retry": false, "reason": "Invalid answer fields"}).to_string() };
+    };
+    match channel.bridge.answer_okay(thread, okay, &answer) {
+        Ok(answered) => Outcome::Json { status: 200, body: json!({"message_id": client_id, "thread_id": thread, "okay_id": okay,
+            "answered": answered, "job": channel.bridge.job()}).to_string() },
+        Err(refusal) => {
+            let reason = match &refusal {
+                Refused::Answered(_) => "This was already answered.",
+                Refused::Gone => "This has changed since it was shown. Nothing was approved.",
+                Refused::Failed => "Your Mac could not take this answer. Nothing was approved.",
+            };
+            let answered = match refusal { Refused::Answered(by) => by, _ => Value::Null };
+            Outcome::Json { status: 409, body: json!({"retry": false, "reason": reason, "answered": answered,
+                "job": channel.bridge.job()}).to_string() }
+        }
+    }
+}
+
 fn voice_message(channel: &Channel, request: &Incoming) -> Outcome {
     let refuse = |status, message: &str| Outcome::Json { status, body: json!({"accepted":false,"retry":false,"reason":message}).to_string() };
     if !channel.bridge.voice_available() { return refuse(503,"Voice notes are not switched on yet. Your recording is still on your phone."); }
@@ -792,8 +903,16 @@ fn voice_message(channel: &Channel, request: &Incoming) -> Outcome {
         return Outcome::NotFound;
     }
     let Some(client) = query_value(&request.query,"client_id").and_then(|v| percent_decode_component(v).ok()) else { return Outcome::NotFound };
-    let Some(thread) = query_value(&request.query,"thread_id").and_then(|v| percent_decode_component(v).ok()) else { return Outcome::NotFound };
-    if client.is_empty() || client.len()>128 || !channel.bridge.threads().iter().any(|t| t.id == thread) { return Outcome::NotFound; }
+    // The chat it goes to, or (`company_id`, with `chats`) the company a new chat starts in.
+    let named = |key| query_value(&request.query,key).and_then(|v| percent_decode_component(v).ok()).filter(|v| !v.is_empty() && v.len() <= 256);
+    let company = named("company_id").filter(|_| channel.bridge.chats_available());
+    let thread = match (named("thread_id"), &company) {
+        (Some(thread), None) => thread,
+        (None, Some(company)) if channel.bridge.company_known(company) => String::new(),
+        (None, Some(_)) => return refuse(422,"This company is not on your Mac. Your recording is still on your phone."),
+        _ => return Outcome::NotFound,
+    };
+    if client.is_empty() || client.len()>128 || (company.is_none() && !channel.bridge.threads().iter().any(|t| t.id == thread)) { return Outcome::NotFound; }
     let duration_ms = match super::voice::validate(&request.body) {
         Ok(samples) => super::voice_notes::duration_ms(samples.len()),
         Err(message) => return refuse(422,&message),
@@ -801,10 +920,12 @@ fn voice_message(channel: &Channel, request: &Incoming) -> Outcome {
     let Some(device) = channel.devices.paired() else { return Outcome::NotFound };
     // Bind the receipt to both the destination and the audio. Changing threads must not
     // turn an old message ID into authority to submit a second turn.
-    let mut receipt_body = thread.as_bytes().to_vec(); receipt_body.push(0); receipt_body.extend_from_slice(&request.body);
+    let mut receipt_body = match &company { Some(company) => format!("company:{company}").into_bytes(), None => thread.as_bytes().to_vec() };
+    receipt_body.push(0); receipt_body.extend_from_slice(&request.body);
     let delivery = channel.devices.deliveries.execute_prepared(&device.id,&client,&receipt_body,|| channel.bridge.transcribe(&request.body),|text| {
         // Revocation while recognition was running must prevent a new command.
         if channel.devices.paired().is_none_or(|d| d.id != device.id) { return Err("revoked".into()); }
+        let thread = match &company { Some(company) => channel.bridge.start_chat(company)?, None => thread.clone() };
         let accepted = channel.bridge.submit_voice(Some(&thread),&text,&client)?;
         // The length is decoration on an accepted message: failing to remember it is logged,
         // never a reason to answer a message the Mac has already taken as anything but taken.
@@ -872,8 +993,14 @@ fn attachment_upload(channel: &Channel, request: &Incoming) -> Outcome {
 /// `missing: [ids]` and NO reservation, so the phone uploads those and sends the same bytes again.
 fn attachments_message(channel: &Channel, request: &Incoming, body: &Value, client_id: &str) -> Outcome {
     use super::attachments::{describe, valid_id, MAX_FILES_PER_MESSAGE};
-    let Some(thread) = body.get("thread_id").and_then(Value::as_str) else { return Outcome::NotFound };
-    if !channel.bridge.threads().iter().any(|t| t.id == thread) { return Outcome::NotFound; }
+    // The chat it goes to, or (`company_id`, with `chats`) the company a new chat starts in.
+    let company = body.get("company_id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 256 && channel.bridge.chats_available());
+    let thread = match (body.get("thread_id").and_then(Value::as_str), company) {
+        (Some(thread), None) if channel.bridge.threads().iter().any(|t| t.id == thread) => thread,
+        (None, Some(company)) if channel.bridge.company_known(company) => "",
+        (None, Some(_)) => return attachment_refusal(422, false, "This company is not on your Mac. Your files are still on your phone."),
+        _ => return Outcome::NotFound,
+    };
     let text = match body.get("text") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(t)) => t.trim().to_string(),
@@ -900,6 +1027,8 @@ fn attachments_message(channel: &Channel, request: &Incoming, body: &Value, clie
         |files| {
             // Revocation while the files were being checked must prevent a new command.
             if channel.devices.paired().is_none_or(|d| d.id != device.id) { return Err("revoked".into()); }
+            let started = match company { Some(company) => Some(channel.bridge.start_chat(company)?), None => None };
+            let thread = started.as_deref().unwrap_or(thread);
             let stored = desk.commit(&device.id, client_id, thread, &files).map_err(|e| e.to_string())?;
             let accepted = channel.bridge.submit_attached_text(Some(thread), &describe(&text, &stored), client_id, text.len())?;
             let files: Vec<Value> = stored.iter()
@@ -996,9 +1125,39 @@ fn events(channel: &Channel, request: &Incoming) -> Outcome {
         Replay::Hello => {
             let Ok(hello) = hello_frame(channel, &thread_id) else { return Outcome::NotFound };
             opening.push(hello.to_wire());
+            // `recent=<n>`: the last messages of the newest chats, once, behind the `hello`, so
+            // they open at once and can be read without the Mac (round 174, point 7).
+            if let Some(count) = query_value(&request.query, "recent").and_then(|v| v.parse::<usize>().ok()) {
+                for frame in recent_frames(channel, &thread_id, count.min(RECENT_CHATS)) {
+                    opening.push(frame.to_wire());
+                }
+            }
         }
     }
     Outcome::Stream { opening, since, mark, device: device.id }
+}
+
+/// The most chats `recent=` answers for and the most messages of each.
+pub const RECENT_CHATS: usize = 20;
+pub const RECENT_MESSAGES: usize = 30;
+
+/// One `recent` frame for each of the newest chats other than the one the `hello` carries:
+/// `{thread_id, messages:[…rows…], more}`. The list is already newest first and leaves out
+/// what is archived or put off, as the phone's own list does.
+fn recent_frames(channel: &Channel, opened: &str, count: usize) -> Vec<Frame> {
+    let Some(list) = channel.bridge.chat_list() else { return Vec::new() };
+    let mut chats: Vec<&Value> = list["chats"].as_array().into_iter().flatten()
+        .filter(|chat| chat["archived"] != true && chat["later_until"].is_null() && chat["id"] != opened)
+        .collect();
+    chats.sort_by_key(|chat| std::cmp::Reverse(chat["last_at"].as_str().map(str::to_owned)));
+    chats.into_iter().take(count).filter_map(|chat| {
+        let thread = chat["id"].as_str()?;
+        let mut rows = rows_from_payload(&channel.bridge.snapshot(Some(thread)).ok()?);
+        let start = rows.len().saturating_sub(RECENT_MESSAGES);
+        annotate_voice_notes(channel, &mut rows[start..]);
+        Some(Frame { cursor: channel.hub.cursor_now(), kind: "recent",
+            data: json!({"thread_id": thread, "messages": rows[start..], "more": start > 0}).to_string() })
+    }).collect()
 }
 
 /// `duration_ms` on the CEO rows that were phone voice notes, joined exactly through
@@ -1024,7 +1183,7 @@ fn hello_frame(channel: &Channel, thread_id: &str) -> Result<Frame, ()> {
     let offer = channel.api_base.current();
     channel.api_base.mark_told(offer.clone());
     let threads = channel.bridge.threads();
-    let data = json!({
+    let mut data = json!({
         "challenge": challenge,
         "api_base": offer.as_ref().map(|o| o.api_base.clone()),
         "thread_id": thread_id,
@@ -1046,6 +1205,17 @@ fn hello_frame(channel: &Channel, thread_id: &str) -> Result<Frame, ()> {
         // merges them by cursor exactly as it merges a live `message`.
         "messages": rows,
     });
+    // Round 174: the companies in the sidebar's order and every chat with its state. Absent
+    // on a Mac that cannot read them, so a phone offers nothing it was not given.
+    if let Some(list) = channel.bridge.chat_list() {
+        data["companies"] = list["companies"].clone();
+        data["chats"] = list["chats"].clone();
+    }
+    // Round 172: the job on this Mac as it stands now, so the phone has it after every
+    // reconnection. `null` when there is none.
+    if channel.bridge.jobs_available() {
+        data["job"] = channel.bridge.job().unwrap_or(Value::Null);
+    }
     Ok(Frame { cursor: channel.hub.cursor_now(), kind: "hello", data: data.to_string() })
 }
 
@@ -1111,7 +1281,14 @@ fn rich_file(channel: &Channel, request: &Incoming) -> Outcome {
     if !plain(&id) || !plain(&thread) {
         return Outcome::NotFound;
     }
-    match channel.bridge.rich_file(&thread, &id) {
+    // `preview=1`: the small picture that stands on a picture's card. The full file comes
+    // from the same request without it, when the card is pressed.
+    let fetched = if query_value(&request.query, "preview") == Some("1") {
+        channel.bridge.file_preview(&thread, &id).map(|body| ("preview.jpg".to_string(), body))
+    } else {
+        channel.bridge.rich_file(&thread, &id)
+    };
+    match fetched {
         Ok((name, body)) => Outcome::Bytes {
             status: 200,
             content_type: crate::output_files::mime_of(std::path::Path::new(&name)).to_string(),
@@ -1612,7 +1789,7 @@ mod tests {
         // The phone's queue retries after a failure it could not classify. The CEO's one message
         // must stay one message, and the phone must be able to tell that is what happened.
         let f = fixture("retry");
-        let body = r#"{"client_id":"01JSAME","kind":"text","text":"one message"}"#;
+        let body = r#"{"client_id":"01JSAME","thread_id":"thr_5c1e","kind":"text","text":"one message"}"#;
         let first = dispatch(&f.channel, &signed(&f, "POST", "/api/messages", "", body));
         let second = dispatch(&f.channel, &signed(&f, "POST", "/api/messages", "", body));
         match (first, second) {
@@ -1632,7 +1809,7 @@ mod tests {
     #[test]
     fn an_uncertain_bridge_result_never_becomes_an_automatic_second_submission() {
         let f = fixture_with("unwritable", true, true, 4);
-        let request = signed(&f, "POST", "/api/messages", "", r#"{"client_id":"c","kind":"text","text":"hello"}"#);
+        let request = signed(&f, "POST", "/api/messages", "", r#"{"client_id":"c","thread_id":"thr_5c1e","kind":"text","text":"hello"}"#);
         for _ in 0..2 {
             let out = dispatch(&f.channel, &request);
             assert_eq!(out.status(), 503);
@@ -2771,4 +2948,283 @@ mod tests {
         assert!(store.pending_threads().unwrap().is_empty());
     }
 
+    // ---------------------------------------------------------------------------------
+    // Design rounds 172 (version B) and 174: chats, companies and the job on the Mac
+    // ---------------------------------------------------------------------------------
+
+    /// A Mac with two companies, a sidebar and one job, over the plain fixture's conversation.
+    struct ChatsBridge {
+        plain: Arc<FakeBridge>,
+        started: Mutex<Vec<String>>,
+        jobs: super::super::jobs::Desk,
+        stops: Mutex<Vec<String>>,
+        /// What the Mac's card answers a press with: `None` takes none.
+        card: Mutex<Option<Value>>,
+    }
+    impl ChatsBridge {
+        fn list() -> Value {
+            json!({"companies": [{"id": "north", "name": "Northwind"}, {"id": "lumen", "name": "Lumen & Oak"}],
+                "chats": [
+                    {"id": "thr_5c1e", "title": "the proposal", "company_id": "north", "last_at": "2026-12-29T15:12:00.000Z", "archived": false, "later_until": null},
+                    {"id": "thr_lease", "title": "Lease", "company_id": "lumen", "last_at": "2026-12-29T15:10:00.000Z", "archived": false, "later_until": null},
+                    {"id": "thr_old", "title": "Old", "company_id": "lumen", "last_at": "2026-12-29T15:11:00.000Z", "archived": true, "later_until": null},
+                    {"id": "thr_later", "title": "Later", "company_id": "north", "last_at": "2026-12-29T15:11:30.000Z", "archived": false, "later_until": "2026-12-30T08:00:00.000Z"},
+                    {"id": "thr_den", "title": "Den", "company_id": "north", "last_at": "2026-12-29T15:11:00.000Z", "archived": false, "later_until": null}]})
+        }
+    }
+    impl Bridge for ChatsBridge {
+        fn submit_text(&self, thread_id: Option<&str>, text: &str, client_id: &str) -> Result<Accepted, String> { self.plain.submit_text(thread_id, text, client_id) }
+        fn snapshot(&self, thread_id: Option<&str>) -> Result<Value, String> { self.plain.snapshot(thread_id) }
+        fn current_thread(&self) -> Option<(String, String)> { self.plain.current_thread() }
+        fn threads(&self) -> Vec<PhoneThread> { self.plain.threads() }
+        fn voice_available(&self) -> bool { true }
+        fn transcribe(&self, bytes: &[u8]) -> Result<String, String> { self.plain.transcribe(bytes) }
+        fn chats_available(&self) -> bool { true }
+        fn chat_list(&self) -> Option<Value> { Some(Self::list()) }
+        fn company_known(&self, company_id: &str) -> bool { ["north", "lumen"].contains(&company_id) }
+        fn start_chat(&self, company_id: &str) -> Result<String, String> {
+            let mut started = self.started.lock().unwrap();
+            started.push(company_id.to_string());
+            Ok(format!("thr_new{}", started.len()))
+        }
+        fn jobs_available(&self) -> bool { true }
+        fn job(&self) -> Option<Value> { self.jobs.job() }
+        fn answer_okay(&self, thread: &str, okay: &str, answer: &super::super::jobs::Answer) -> Result<Value, super::super::jobs::Refused> {
+            self.jobs.answer(thread, okay, || match self.card.lock().unwrap().take() {
+                Some(mut closing) => {
+                    // The Mac's card closes itself with the phone's choice, as `Panel.m` does.
+                    closing["choice"] = json!(match answer.way { "time" => 2, "always" => 3, "cancel" => closing["cancel"].as_i64().unwrap(), _ => 1 });
+                    self.jobs.card(&closing);
+                    true
+                }
+                None => false,
+            })
+        }
+        fn stop_job(&self, thread: &str) -> Result<bool, String> {
+            if !self.jobs.job().is_some_and(|job| job["thread_id"] == thread && job["state"] != "stopped") {
+                return Err("No job from this chat is running on the Mac.".into());
+            }
+            self.stops.lock().unwrap().push(thread.to_string());
+            self.jobs.ended(false);
+            Ok(true)
+        }
+        fn files_available(&self) -> bool { true }
+        fn file_preview(&self, _thread: &str, id: &str) -> Result<Vec<u8>, richos_core::rich_files::Fetch> {
+            if id == "rf_picture" { Ok(vec![0xFF, 0xD8, 0xFF]) } else { Err(richos_core::rich_files::Fetch::NotAttached) }
+        }
+        fn rich_file(&self, _thread: &str, _id: &str) -> Result<(String, Vec<u8>), richos_core::rich_files::Fetch> {
+            Ok(("Window.png".into(), b"the whole picture".to_vec()))
+        }
+    }
+
+    fn chats_fixture(tag: &str) -> (Fixture, Arc<ChatsBridge>) {
+        let mut f = fixture(tag);
+        let bridge = Arc::new(ChatsBridge { plain: Arc::clone(&f.bridge), started: Mutex::new(Vec::new()),
+            jobs: Default::default(), stops: Mutex::new(Vec::new()), card: Mutex::new(None) });
+        f.channel.bridge = bridge.clone();
+        (f, bridge)
+    }
+    fn post(f: &Fixture, body: Value) -> (u16, Value) {
+        match dispatch(&f.channel, &signed(f, "POST", "/api/messages", "", body.to_string())) {
+            Outcome::Json { status, body } => (status, serde_json::from_str(&body).unwrap()),
+            other => (other.status(), Value::Null),
+        }
+    }
+    fn frames(out: Outcome) -> Vec<(String, Value)> {
+        let Outcome::Stream { opening, .. } = out else { panic!("{out:?}") };
+        opening.iter().map(|wire| {
+            let event = wire.lines().find_map(|l| l.strip_prefix("event: ")).unwrap().to_string();
+            (event, serde_json::from_str(wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap()).unwrap())
+        }).collect()
+    }
+
+    /// Round 174, point 5: the fault. A message that names no chat went to whichever chat was
+    /// open on the Mac. It is refused, with a sentence, and nothing is submitted anywhere.
+    #[test]
+    fn a_message_without_a_chat_is_refused_and_never_sent_to_the_chat_open_on_the_mac() {
+        let f = fixture("no-chat");
+        for body in [json!({"client_id": "c1", "kind": "text", "text": "where does this go?"}),
+            json!({"client_id": "c2", "thread_id": "", "kind": "text", "text": "where does this go?"}),
+            json!({"client_id": "c3", "text": "where does this go?"})] {
+            let (status, answer) = post(&f, body);
+            assert_eq!(status, 422);
+            assert_eq!(answer, json!({"accepted": false, "retry": false, "reason": NO_CHAT}));
+        }
+        assert!(f.bridge.submitted.lock().unwrap().is_empty(), "the words went somewhere");
+        // The refusal keeps no receipt: the same message with its chat named is taken.
+        let (status, taken) = post(&f, json!({"client_id": "c1", "thread_id": "thr_5c1e", "kind": "text", "text": "where does this go?"}));
+        assert!(status == 200 && taken["thread_id"] == "thr_5c1e");
+        assert_eq!(*f.bridge.submitted.lock().unwrap(), vec![(Some("thr_5c1e".to_string()), "where does this go?".to_string())]);
+    }
+
+    /// Round 174, points 1 and 2: the companies in the sidebar's order and every chat ride the
+    /// `hello`, beside the list today's apps read.
+    #[test]
+    fn the_hello_carries_the_companies_and_every_chat_beside_the_list_todays_apps_read() {
+        let (f, _) = chats_fixture("hello-chats");
+        let opening = frames(dispatch(&f.channel, &signed_stream(&f, "thread_id=thr_5c1e")));
+        assert_eq!(opening.len(), 1, "nothing but the hello unless the phone asks");
+        let hello = &opening[0].1;
+        assert_eq!(hello["companies"], ChatsBridge::list()["companies"]);
+        assert_eq!(hello["chats"], ChatsBridge::list()["chats"]);
+        assert!(hello["job"].is_null() && hello.get("job").is_some());
+        assert_eq!(hello["threads"], json!([{"id": "thr_5c1e", "title": "the proposal", "company": "Harbor Analytics"}]));
+        let caps: Vec<&str> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(caps.contains(&"chats") && caps.contains(&"jobs") && caps.contains(&"file-previews"));
+        // A Mac that has none of it says none of it.
+        let old = fixture("hello-plain");
+        let hello = frames(dispatch(&old.channel, &signed_stream(&old, "thread_id=thr_5c1e"))).remove(0).1;
+        assert!(hello.get("companies").is_none() && hello.get("chats").is_none() && hello.get("job").is_none());
+        assert!(!hello["capabilities"].as_array().unwrap().iter().any(|c| c == "chats" || c == "jobs"));
+    }
+
+    /// Round 174, point 7: asked for once with the stream, the newest chats' last messages
+    /// come behind the `hello`: not the chat it already carries, none archived or put off.
+    #[test]
+    fn the_newest_chats_messages_come_once_behind_the_hello_when_the_phone_asks() {
+        let (f, _) = chats_fixture("recent");
+        let opening = frames(dispatch(&f.channel, &signed_stream(&f, "thread_id=thr_5c1e&recent=20")));
+        let recent: Vec<&str> = opening[1..].iter().map(|(event, data)| { assert_eq!(event, "recent"); data["thread_id"].as_str().unwrap() }).collect();
+        assert_eq!(recent, vec!["thr_den", "thr_lease"], "newest first");
+        assert!(opening[1].1["messages"].as_array().unwrap().len() == 4 && opening[1].1["more"] == false);
+        let one = frames(dispatch(&f.channel, &signed_stream(&f, "thread_id=thr_5c1e&recent=1")));
+        assert_eq!(one.len(), 2);
+        // A reconnection that gets its tail gets no second copy.
+        let cursor = f.channel.hub.cursor_now();
+        let Outcome::Stream { opening, .. } = dispatch(&f.channel, &signed_stream(&f, &format!("thread_id=thr_5c1e&since={cursor}&recent=20"))) else { panic!() };
+        assert!(opening.is_empty());
+    }
+
+    /// Round 174, point 4: company, first message and the phone's own id in one step. The same
+    /// id twice makes one chat and an unknown company is refused, never replaced by another.
+    #[test]
+    fn a_new_chat_starts_in_the_company_chosen_once_and_an_unknown_company_is_refused() {
+        let (f, bridge) = chats_fixture("new-chat");
+        let body = json!({"client_id": "n1", "kind": "new_chat", "company_id": "lumen", "text": "Draft the lease reply", "sent_at": "2026-12-29T15:12:00.000Z"});
+        let (status, first) = post(&f, body.clone());
+        assert!(status == 200 && first["thread_id"] == "thr_new1" && first["duplicate"] == false, "{first}");
+        let (status, again) = post(&f, body);
+        assert!(status == 200 && again["thread_id"] == "thr_new1" && again["duplicate"] == true);
+        assert_eq!(*bridge.started.lock().unwrap(), vec!["lumen"], "one chat, in the company chosen");
+        assert_eq!(*f.bridge.submitted.lock().unwrap(), vec![(Some("thr_new1".to_string()), "Draft the lease reply".to_string())]);
+
+        let (status, unknown) = post(&f, json!({"client_id": "n2", "kind": "new_chat", "company_id": "acme", "text": "hello"}));
+        assert!(status == 422 && unknown["retry"] == false && unknown["reason"].as_str().unwrap().contains("not on your Mac"));
+        let (status, none) = post(&f, json!({"client_id": "n3", "kind": "new_chat", "text": "hello"}));
+        assert!(status == 422 && none["reason"].as_str().unwrap().starts_with("Choose a company first."));
+        // A chat id beside it changes nothing: a new chat is a new chat.
+        assert_eq!(bridge.started.lock().unwrap().len(), 1);
+        assert_eq!(f.bridge.submitted.lock().unwrap().len(), 1);
+        // A Mac without the sidebar does not know the kind at all.
+        let old = fixture("new-chat-old");
+        assert_eq!(post(&old, json!({"client_id": "n1", "kind": "new_chat", "company_id": "lumen", "text": "x"})).0, 404);
+    }
+
+    /// The first message of a new chat can be a voice note: the company in place of the chat.
+    #[test]
+    fn a_voice_note_can_start_a_chat_in_the_company_chosen() {
+        let (f, bridge) = chats_fixture("new-chat-voice");
+        let bytes = richos_voice::wav::encode_pcm16_mono(&vec![0.1; 16000], 16000);
+        let send = |query: &str| {
+            let mut request = signed(&f, "POST", "/api/messages", query, &bytes);
+            request.content_type = Some("audio/wav".into());
+            dispatch(&f.channel, &request)
+        };
+        let Outcome::Json { status: 200, body } = send("client_id=v1&company_id=lumen&kind=voice&codec=wav16k&sample_rate=16000") else { panic!() };
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["thread_id"], "thr_new1");
+        assert_eq!(*bridge.started.lock().unwrap(), vec!["lumen"]);
+        assert_eq!(send("client_id=v2&company_id=acme&kind=voice&codec=wav16k&sample_rate=16000").status(), 422);
+        assert_eq!(send("client_id=v3&kind=voice&codec=wav16k&sample_rate=16000"), Outcome::NotFound, "no chat and no company");
+        assert_eq!(send("client_id=v4&thread_id=thr_5c1e&company_id=lumen&kind=voice&codec=wav16k&sample_rate=16000"), Outcome::NotFound, "both");
+        assert_eq!(bridge.started.lock().unwrap().len(), 1);
+    }
+
+    fn open_card(bridge: &ChatsBridge, id: &str, second: bool) {
+        let choices = if second { json!([{"id": "yes", "label": "Send"}, {"id": "cancel", "label": "Cancel"}]) } else {
+            json!([{"id": "once", "label": "Allow once"}, {"id": "time", "label": "Allow all for the next 2 hours"},
+                {"id": "always", "label": "Always allow"}, {"id": "cancel", "label": "Cancel"}])
+        };
+        bridge.jobs.card(&json!({"open": true, "id": id, "kind": if second { "second" } else { "first" }, "title": "t", "rows": [], "foot": "", "choices": choices}));
+        *bridge.card.lock().unwrap() = Some(json!({"open": false, "id": id, "by": "phone", "cancel": if second { 2 } else { -1 }}));
+    }
+
+    /// Round 172, version B: each of the three ways to say yes on the phone is a press on the
+    /// Mac's own card, and the answer says who gave it.
+    #[test]
+    fn the_okay_can_be_given_on_the_phone_with_each_of_the_three_ways() {
+        for (way, extra) in [("once", json!({})), ("time", json!({"length": 45, "unit": "minutes"})), ("always", json!({}))] {
+            let (f, bridge) = chats_fixture(&format!("okay-{way}"));
+            bridge.jobs.begin("job-1", "thr_5c1e", "Northwind");
+            open_card(&bridge, "card-1", false);
+            let hello = frames(dispatch(&f.channel, &signed_stream(&f, "thread_id=thr_5c1e"))).remove(0).1;
+            assert!(hello["job"]["state"] == "waiting" && hello["job"]["okay"]["id"] == "card-1", "a reconnecting phone has the open okay");
+            let mut body = json!({"client_id": "k1", "thread_id": "thr_5c1e", "kind": "okay", "okay_id": "card-1", "answer": way});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (status, answer) = post(&f, body);
+            assert_eq!(status, 200, "{answer}");
+            assert!(answer["answered"]["answer"] == way && answer["answered"]["by"] == "phone" && answer["job"]["state"] == "starting");
+            assert!(answer["job"]["okay"].is_null());
+        }
+    }
+
+    /// The first answer counts, an old card approves nothing and the second okay is its own card.
+    #[test]
+    fn the_first_answer_to_an_okay_counts_and_an_old_card_approves_nothing() {
+        let (f, bridge) = chats_fixture("okay-first");
+        bridge.jobs.begin("job-1", "thr_5c1e", "Northwind");
+        open_card(&bridge, "card-1", false);
+        // Answered on the Mac while the phone's card was still up.
+        bridge.jobs.card(&json!({"open": false, "id": "card-1", "choice": 1, "by": "mac"}));
+        let okay = |id: &str, answer: &str, thread: &str| post(&f, json!({"client_id": "k", "thread_id": thread, "kind": "okay", "okay_id": id, "answer": answer}));
+        let (status, late) = okay("card-1", "always", "thr_5c1e");
+        assert!(status == 409 && late["retry"] == false && late["answered"]["by"] == "mac" && late["answered"]["answer"] == "once", "{late}");
+        assert!(bridge.card.lock().unwrap().is_some(), "the Mac's card was never pressed");
+
+        open_card(&bridge, "card-2", true);
+        // The first card's id, another chat and a made-up answer approve nothing.
+        assert_eq!(okay("card-1", "yes", "thr_5c1e").0, 409);
+        assert_eq!(okay("card-2", "yes", "thr_lease").0, 409);
+        assert_eq!(okay("card-2", "sure", "thr_5c1e").0, 422);
+        assert_eq!(bridge.jobs.job().unwrap()["state"], "second_okay");
+        let (status, sent) = okay("card-2", "yes", "thr_5c1e");
+        assert!(status == 200 && sent["answered"]["answer"] == "yes" && sent["job"]["state"] == "working");
+        // The same press again is told who answered, and presses nothing.
+        let (status, again) = okay("card-2", "yes", "thr_5c1e");
+        assert!(status == 409 && again["answered"]["by"] == "phone");
+    }
+
+    /// Stop from the phone is the Mac's own Stop, for the job of that chat, and says stopped
+    /// when the Mac has let go.
+    #[test]
+    fn stop_from_the_phone_is_the_macs_stop_for_the_job_of_that_chat() {
+        let (f, bridge) = chats_fixture("job-stop");
+        let stop = |thread: &str| post(&f, json!({"client_id": "s", "thread_id": thread, "kind": "job_stop"}));
+        assert_eq!(stop("thr_5c1e").0, 409, "no job runs");
+        bridge.jobs.begin("job-1", "thr_5c1e", "Northwind");
+        bridge.jobs.working();
+        assert_eq!(stop("thr_lease").0, 409, "another chat's Stop stops nothing");
+        assert!(bridge.stops.lock().unwrap().is_empty());
+        let (status, stopped) = stop("thr_5c1e");
+        assert!(status == 200 && stopped["stopped"] == true && stopped["job"]["state"] == "stopped", "{stopped}");
+        // Kept and sent again after a lost answer: it stops nothing more and says so.
+        let (status, again) = stop("thr_5c1e");
+        assert!(status == 409 && again["job"]["state"] == "stopped");
+        assert_eq!(*bridge.stops.lock().unwrap(), vec!["thr_5c1e"]);
+        assert!(f.bridge.submitted.lock().unwrap().is_empty(), "a Stop is no message");
+        // A Mac without jobs does not know either kind.
+        let old = fixture("job-stop-old");
+        assert_eq!(post(&old, json!({"client_id": "s", "thread_id": "thr_5c1e", "kind": "job_stop"})).0, 404);
+    }
+
+    /// The small picture of a picture's card is the file's own request with `preview=1`.
+    #[test]
+    fn a_pictures_card_gets_its_small_picture_and_the_full_file_on_a_press() {
+        let (f, _) = chats_fixture("preview");
+        let get = |query: &str| dispatch(&f.channel, &signed(&f, "GET", "/api/messages", query, ""));
+        let Outcome::Bytes { status: 200, content_type, body, .. } = get("kind=file&file_id=rf_picture&thread_id=thr_5c1e&preview=1") else { panic!() };
+        assert!(content_type == "image/jpeg" && body == vec![0xFF, 0xD8, 0xFF]);
+        let Outcome::Bytes { content_type, body, .. } = get("kind=file&file_id=rf_picture&thread_id=thr_5c1e") else { panic!() };
+        assert!(content_type == "image/png" && body == b"the whole picture");
+        assert_eq!(get("kind=file&file_id=rf_report&thread_id=thr_5c1e&preview=1"), Outcome::NotFound, "a document has none");
+    }
 }

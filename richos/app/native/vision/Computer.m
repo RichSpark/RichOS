@@ -355,9 +355,11 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     card.foot=extra ? @"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything." :
         @"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
     panel.authorizing=extra;
+    panel.shared=extra ? @"app" : @"first";
     NSInteger reply=extra ? [panel ask:@"Let Rich use this app too?" text:@"Move the mouse or press Esc to take it back."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current] :
         [panel askWays:@"Let Rich use your Mac for this job?" while:current];
+    panel.shared=nil;
     panel.authorizing=NO;
     if (reply<1 || (extra && reply!=1) || !current() || ![_control beginComputer]) return NO;
     _free=reply>1;
@@ -467,7 +469,9 @@ static double settle=14;
     card.rows=rows;
     card.foot=batch ? @"This approves all listed actions. Rich checks each one before acting." : @"Cancel skips this action.";
     panel.authorizing=YES;
+    panel.shared=@"second";
     NSInteger reply=[panel ask:choice[0] text:@"" preview:preview buttons:@[choice[1],@"Cancel"] while:current];
+    panel.shared=nil;
     panel.authorizing=NO;
     if (reply!=1 || !current() || ![_control beginComputer]) return NO;
     card.rows=nil;

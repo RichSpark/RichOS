@@ -1121,7 +1121,7 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(listening_fds_in_this_process(port).map(|fds| fds.len()), Ok(1),
                    "the descriptor scan does not see the running listener, so its empty answer after stop would prove nothing");
-        let body = br#"{"client_id":"held-1","text":"hello from the phone"}"#.to_vec();
+        let body = br#"{"client_id":"held-1","thread_id":"thr_held","text":"hello from the phone"}"#.to_vec();
         let sig = super::super::b64url(&phone.sign(&signing_string(&challenge, "POST", "/api/messages", &body)));
         let authorization = format!("RichOS-Device {}.{challenge}.{sig}", device.id);
         let sender = std::thread::spawn(move || {

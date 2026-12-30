@@ -57,6 +57,8 @@ impl DeliveryDesk {
         Ok(())
     }
 
+    /// Nothing to prepare. Tests only: every route has something to check before it reserves.
+    #[cfg(test)]
     pub fn execute<F>(&self, device: &str, client: &str, body: &[u8], submit: F) -> Result<Delivery, PhoneError>
     where F: FnOnce() -> Result<String, String> {
         self.execute_prepared(device,client,body,|| Ok(()),|_| submit())

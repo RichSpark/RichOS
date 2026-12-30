@@ -52,7 +52,14 @@ struct Cache {
     payloads: HashMap<String, Value>,
     threads: Vec<PhoneThread>,
     active: Option<String>,
+    /// The list of chats the phone was last given, to send only what changed since.
+    chats: Option<Value>,
+    /// One line of each chat's last words, with the activity it was read at.
+    last_words: HashMap<String, (u64, usize, Option<String>)>,
 }
+
+/// The most chats whose last words are read: the newest ones. The rest say none.
+const LAST_WORDS_CHATS: usize = 100;
 
 impl PhoneBridge {
     pub fn new(app: AppHandle) -> Self {
@@ -97,6 +104,85 @@ impl PhoneBridge {
         let threads = with_held_calls(titled(view.threads(), view.entity_registry(), state.nav.lock().unwrap().state()));
         self.cache.lock().unwrap().threads = threads.clone();
         threads
+    }
+}
+
+impl PhoneBridge {
+    /// The companies in the sidebar's order and every chat with its state, read now from the
+    /// same snapshot the sidebar is drawn from (`navigation_tree` with `chat_list`'s facts).
+    fn chats_now(&self) -> Value {
+        let state = self.app.state::<AppState>();
+        self.chats_of(&crate::navigation_snapshot(&state))
+    }
+
+    fn chats_of(&self, tree: &crate::NavigationTree) -> Value {
+        let state = self.app.state::<AppState>();
+        let (order, titled): (Vec<String>, std::collections::HashSet<String>) = {
+            let nav = state.nav.lock().unwrap();
+            let nav = nav.state();
+            (nav.company_order.clone(), nav.renamed_threads.keys().chain(nav.auto_titles.keys()).cloned().collect())
+        };
+        let mut groups: Vec<_> = tree.groups.iter().filter(|group| group.entity.status == "active").collect();
+        groups.sort_by_key(|group| order.iter().position(|id| id == &group.entity.id).unwrap_or(order.len()));
+        let companies: Vec<Value> = groups.iter()
+            .map(|group| serde_json::json!({"id": group.entity.id, "name": group.entity.display_name}))
+            .collect();
+        let mut rows: Vec<(&crate::ThreadRow, Option<&str>)> = groups.iter()
+            .flat_map(|group| group.threads.iter().map(|row| (row, Some(group.entity.display_name.as_str()))))
+            .chain(tree.unbound.iter().map(|row| (row, None)))
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0.last_activity));
+        let chats: Vec<Value> = rows.iter().enumerate().map(|(place, (row, company))| {
+            let facts = &row.chat.facts;
+            let chat = super::chats::Chat {
+                id: row.id.clone(),
+                title: row.display_title.clone(),
+                titled: titled.contains(&row.id),
+                company_id: row.entity_id.clone(),
+                last_at: row.last_activity,
+                questions: facts.question_count,
+                waiting: facts.waiting_since.is_some(),
+                stopped: facts.stopped_at.is_some(),
+                paused: facts.paused,
+                working: facts.working_since.is_some() || row.has_pending_turn,
+                back: row.chat.back_at.is_some(),
+                unread: row.chat.unread,
+                pinned: row.pinned,
+                archived: row.archived,
+                later_until: row.chat.later_until,
+            };
+            let words = (place < LAST_WORDS_CHATS && !row.archived).then(|| self.last_words(&state, row)).flatten();
+            super::chats::entry(&chat, *company, words.as_deref())
+        }).collect();
+        serde_json::json!({"companies": companies, "chats": chats})
+    }
+
+    /// One line of the chat's last message, through the same gated rows the phone reads. Read
+    /// again only when the chat has moved.
+    fn last_words(&self, state: &AppState, row: &crate::ThreadRow) -> Option<String> {
+        let key = (row.last_activity, row.message_count);
+        if let Some((at, count, words)) = self.cache.lock().unwrap().last_words.get(&row.id) {
+            if (*at, *count) == key {
+                return words.clone();
+            }
+        }
+        let words = crate::question_host::payload(state, &row.id).ok()
+            .and_then(|payload| super::rows::rows_from_payload(&payload).into_iter().rev()
+                .find_map(|row| row["text"].as_str().map(super::chats::one_line).filter(|line| !line.is_empty())));
+        self.cache.lock().unwrap().last_words.insert(row.id.clone(), (key.0, key.1, words.clone()));
+        words
+    }
+
+    /// What changed in the list since the phone was last given it, as the data of a `chats`
+    /// frame. `None` when nothing did.
+    pub fn chats_changed(&self, tree: &crate::NavigationTree) -> Option<Value> {
+        // No phone has been given the list yet: its `hello` will carry all of it.
+        self.cache.lock().unwrap().chats.as_ref()?;
+        let now = self.chats_of(tree);
+        let mut cache = self.cache.lock().unwrap();
+        let changed = super::chats::changes(cache.chats.as_ref()?, &now);
+        cache.chats = Some(now);
+        changed
     }
 }
 
@@ -178,6 +264,48 @@ impl Bridge for PhoneBridge {
         let row = rows.iter().find(|row| row["id"] == id && row["role"] == "rich" && row["complete"] != false)
             .ok_or("This reply is not available for playback.")?;
         self.voice.synthesize(row["text"].as_str().unwrap_or(""))
+    }
+
+    fn chats_available(&self) -> bool { true }
+    fn chat_list(&self) -> Option<Value> {
+        // Given whole, and remembered as what the phone holds: a `chats` frame that follows
+        // carries only what changed after it.
+        let now = self.chats_now();
+        self.cache.lock().unwrap().chats = Some(now.clone());
+        Some(now)
+    }
+    fn company_known(&self, company_id: &str) -> bool {
+        EntityId::parse(company_id).is_ok_and(|id| self.app.state::<AppState>().reader.snapshot().entity_registry().contains(&id))
+    }
+    /// The Mac's own way of making a chat (`create_thread_in`), without opening it: starting a
+    /// chat on the phone does not change what the Mac shows.
+    fn start_chat(&self, company_id: &str) -> Result<String, String> {
+        let entity = EntityId::parse(company_id).map_err(|e| e.to_string())?;
+        let state = self.app.state::<AppState>();
+        let id = state.spine.lock().map_err(|_| "Your Mac could not start a chat just now.".to_string())?
+            .create_thread("New thread", &entity).map_err(|e| e.to_string())?;
+        // The picker's list and the routes that check a chat exists read this cache.
+        drop(self.threads_changed());
+        // As after a chat made on the Mac: the next one in this company starts warm.
+        crate::ready_the_next_spare(&self.app, entity);
+        Ok(id)
+    }
+
+    fn jobs_available(&self) -> bool { true }
+    fn job(&self) -> Option<Value> { super::jobs::desk().job() }
+    fn answer_okay(&self, thread: &str, okay: &str, answer: &super::jobs::Answer) -> Result<Value, super::jobs::Refused> {
+        super::jobs::desk().answer(thread, okay, || crate::vision::computer::answer_card(okay, answer))
+    }
+    fn stop_job(&self, thread: &str) -> Result<bool, String> { crate::vision::computer::stop_from_phone(thread) }
+    fn file_preview(&self, thread: &str, id: &str) -> Result<Vec<u8>, richos_core::rich_files::Fetch> {
+        use richos_core::rich_files::Fetch;
+        // The picture on the second okay's card: the Mac's own, for the job of this chat.
+        if let Some(okay) = id.strip_prefix("okay_") {
+            let open = super::jobs::desk().job().is_some_and(|job| job["thread_id"] == thread && job["okay"]["id"] == okay);
+            return open.then(|| super::jobs::desk().preview(okay)).flatten().ok_or(Fetch::Gone);
+        }
+        let (name, body) = self.rich_file(thread, id)?;
+        super::previews::small(&name, &body).ok_or(Fetch::NotAttached)
     }
 
     fn files_available(&self) -> bool { true }
@@ -267,10 +395,9 @@ impl PhoneBridge {
         // The thread the words belong to, resolved HERE and never at drain time: the desktop's
         // active thread can move while a record waits, and re-scoping the CEO's words to wherever
         // the Mac happens to be looking would launder them across an entity boundary (ECS §3.4).
-        let thread = thread_id
-            .map(|s| s.to_string())
-            .or_else(|| self.cache.lock().unwrap().active.clone())
-            .ok_or_else(|| "this Mac has no conversation to add to yet".to_string())?;
+        // Never the chat the Mac happens to have open: the words go where the person chose
+        // (round 174, point 5), and the route refuses a message that names no chat.
+        let thread = thread_id.map(|s| s.to_string()).ok_or_else(|| super::routes::NO_CHAT.to_string())?;
         let entity = Some(state.reader.snapshot().ledger().thread_binding(&thread)
             .map_err(|e| e.to_string())?.entity_id().clone());
 

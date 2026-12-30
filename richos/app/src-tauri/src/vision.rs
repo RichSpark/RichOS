@@ -81,6 +81,7 @@ pub(crate) fn setup(app: &AppHandle) {
         .and_then(|text| CString::new(text).ok());
     if APP.set(app.clone()).is_ok() {
         unsafe { rv_setup(saved.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()), keep) }
+        computer::tell_cards();
     }
 }
 

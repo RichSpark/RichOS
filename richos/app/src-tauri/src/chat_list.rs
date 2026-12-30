@@ -657,6 +657,10 @@ pub(crate) fn watch(app: AppHandle) {
                 if let Some(window) = crate::conversation_window(&app) {
                     drop(window.emit_to(window.label(), "rich://chat-list-changed", &tree));
                 }
+                // The paired phone's list follows the same snapshot (design round 174).
+                if let Some(phone) = app.try_state::<std::sync::Arc<crate::phone::PhoneRuntime>>() {
+                    phone.chats_changed(&tree);
+                }
                 // Questions, turns and receipt changes also wake the observer. Re-evaluate the
                 // next reminder and the current activity after the Mac sleeps.
                 let pause = next_due
