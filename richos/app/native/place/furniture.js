@@ -18,7 +18,10 @@ function placeFurniture(o, textures, THREE) {
         metalness:finish === "brass" ? 0.5 : 0
       }));
     }
-    return materials.get(key);
+    const mat = materials.get(key);
+    if (finish === "cloth")
+      mat.userData.look = {kind:o.shape==="rug" ? "rug" : "weave"};
+    return mat;
   }
   function put(geo,x,y,z,color,finish) {
     const mesh = new THREE.Mesh(geo, material(color,finish));
@@ -130,10 +133,25 @@ function placeFurniture(o, textures, THREE) {
       block(0,h*.95,d*s*f,w,h*.1,d*.012,accent,"cloth");
     }
   } else if (o.shape === "curtain") {
-    const count = Math.min(52,Math.max(8,Math.round(w/.075)));
-    for (let i=0;i<count;i++) {
-      oval((i+.5-count/2)*w/count,h/2,0,w/count*1.35,h*1.01,d,ink,"cloth");
+    // A continuous pleated sheet with UVs measured along the folds.
+    const count = Math.max(1,Math.round(w/(o.pitch || .12)));
+    const cols = count*12, rows = 24;
+    const geo = new THREE.PlaneGeometry(w,h,cols,rows);
+    const {position,uv} = geo.attributes;
+    for(let j=0;j<=rows;j++) {
+      let length=0, last=0;
+      for(let i=0;i<=cols;i++) {
+        const k=j*(cols+1)+i, t=j/rows;
+        const phase=2*Math.PI*i/12+.24*t*Math.sin(i*.29);
+        const z=d*.5*Math.sin(phase)*(1-.16*t*Math.cos(i*.07));
+        if(i) length+=Math.hypot(w/cols,z-last);
+        last=z;
+        position.setZ(k,z);
+        uv.setXY(k,length,h*(1-t));
+      }
     }
+    geo.computeVertexNormals();
+    put(geo,0,h/2,0,ink,"cloth").material.side=THREE.DoubleSide;
   } else if (o.shape === "reading-lamp") {
     const r = Math.min(w,d);
     round(0,h*.013,0,r*.32,r*.35,h*.026,ink,"brass");

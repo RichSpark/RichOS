@@ -147,11 +147,25 @@ project().catch(error=>{ console.error(error); process.exitCode = 1; });
 // Geometry in metres, independent of a GPU and of any particular project.
 function production() {
   const fs = require("node:fs"), path = require("node:path");
-  const modules = ["casting","interiors","planting","daylight","optics","cloth"].map(name =>
+  const modules = ["casting","interiors","planting","daylight","optics","cloth","layout"].map(name =>
     fs.readFileSync(path.join(__dirname,"../../../engine/skills/richplace/starter",name+".js"),"utf8"));
   const api = new Function("THREE","placeFurniture",modules.join("\n")+"\n"+
-    "return {placeCloth,placeLoft,placeHand,placeReach,placeExpression,placeDaylight,placePlant,placeInteriors};")(THREE,furniture);
+    "return {placeLayout,placeCloth,placeLoft,placeHand,placeReach,placeExpression,placeDaylight,placePlant,placeInteriors};")(THREE,furniture);
   const root = new THREE.Scene();
+  const layout = api.placeLayout(root);
+  const box = layout.add("piece",new THREE.Mesh(new THREE.BoxGeometry(2,1,.2)),[0,0,0],Math.PI/4);
+  const clear = {id:"clear",at:[.5,0,.5],size:[.1,1,.1]};
+  assert.deepEqual(layout.check([clear]),[]);
+  clear.at[2]=-.5;
+  assert.deepEqual(layout.check([clear]),[["piece","clear"]]);
+  const above = layout.furnish("drape",{shape:"curtain",size:[1,1,.1],color:"#999999"},[0,1.1,0]);
+  assert.deepEqual(layout.check(),[]);
+  above.position.y=.9;
+  assert.deepEqual(layout.check(),[["piece","drape"]]);
+  assert.equal(above.children[0].children.length,1);
+  assert.equal(above.children[0].children[0].material.userData.look.kind,"weave");
+  assert.equal(layout.remove("piece"),box);
+  assert.deepEqual(layout.check(),[]);
   const sheet = new THREE.Mesh(new THREE.PlaneGeometry(1,1,6,6));
   const center = point(0,0,0);
   const drape = api.placeCloth(sheet,{frames:12,floor:-.48,self:.01,

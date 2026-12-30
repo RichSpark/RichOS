@@ -12,3 +12,5 @@ If requested, help the lead explain what stays, moves or needs buying. Reuse wha
 When pricing matters, check the exact variant against current local sources, pack sizes, shipping, installation and tax. Give dated sources, estimates and unknowns. Avoid double counting reused items. Never enter an address or order without permission.
 
 Supply the designer and Max with the real deployed dimensions and connection or mounting points of consequential pieces. Compare the selected variant with the model used in the scene. Replace a misleading proxy or flag the difference. When sourcing is requested, identify substitutions that preserve the design intent.
+
+Use `layout.js` from the starter to compare movable furnishings with the measured shell and operating clearances. Resolve possible conflicts against actual geometry in each state of use.
