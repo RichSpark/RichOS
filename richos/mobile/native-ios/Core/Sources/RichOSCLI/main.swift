@@ -29,6 +29,8 @@ RichOS native iPhone development loop (JSON output; nonzero exit on failure)
   bin/rios sim prepare [fixture]      generate, build, create+boot the simulator, install, launch
   bin/rios sim launch [fixture]       relaunch the app process (optionally straight into a fixture)
   bin/rios sim restart                relaunch the app process
+  bin/rios sim session                one ["state"], ["action", JSON_STRING] or ["screenshot", PATH]
+                                     per line on stdin, one compact JSON result per line
   bin/rios sim verify                 headless and simulator results must be byte-identical
   bin/rios sim screenshot [path]      capture the screen; default name <screen>-<appearance>.png
   bin/rios sim ui-test [TARGET/SUITE] the UI and unit tests on this simulator, or only one target,
@@ -173,6 +175,24 @@ func run() async -> Int32 {
         case "sim":
             #if os(macOS)
             let cache = try cacheDirectory()
+            if command == "session" {
+                // A paired walk can react to the Mac before the job changes, without
+                // asking SwiftPM to check the CLI build between every two presses.
+                try await withLock(cache, "sim.lock") {
+                    let simulator = try Simulator(cache: cache)
+                    while let line = readLine() {
+                        let fields = try CoreJSON.decode([String].self, from: Data(line.utf8))
+                        guard let verb = fields.first, ["state", "action", "screenshot"].contains(verb),
+                              fields.count == (verb == "state" ? 1 : 2) else {
+                            throw CoreError("Expected state, action with JSON or screenshot with a path")
+                        }
+                        let report = try await simulator.run(verb, fields.count == 2 ? fields[1] : nil)
+                        let output = Output(mode: mode, command: verb, elapsedMs: elapsedMs(), result: report)
+                        FileHandle.standardOutput.write(try CoreJSON.encode(output) + Data([10]))
+                    }
+                }
+                return 0
+            }
             let report = try await withLock(cache, "sim.lock") {
                 let simulator = try Simulator(cache: cache)
                 return try await simulator.run(command, args.count > 2 ? args[2] : nil)
