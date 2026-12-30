@@ -289,6 +289,7 @@ class DesktopWork(unittest.TestCase):
                 project(starter=True)
         self.assertEqual((root/"notes.md").read_text(), note)
 
+    @patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="1")
     def test_richplace_manager_dispatches_and_stu_closes(self):
         # Same thread and grant path as production. Both workers must be in
         # flight before either returns. No real provider or image service.
@@ -301,7 +302,10 @@ class DesktopWork(unittest.TestCase):
             definition = f"skills/richplace/team/{name}.md"
             (self.coord/f".claude/agents/{name}.md").write_text((ENGINE/definition).read_text())
             ready = self.call("prepare", dict(request_id=request, role="consult", teammate=name,
-                                              title=request, brief=brief, effort="high", model="opus"))
+                                              title=request, brief=brief, effort="low", model="sonnet"))
+            for spec in (ready["agent_call"], self.record_of(ready)["request"]):
+                self.assertEqual((spec["model"], spec["effort"]), ("opus", "high"))
+            self.assertIn("-opus-high-", ready["name"])
             self.start_fixture_worker(ready, request)
             self.assertIn(str(folder), self.delivered_prompts[request])
             self.assertIn("to Stan", self.delivered_prompts[request])

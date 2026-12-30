@@ -1569,9 +1569,14 @@ def prepare(scope_path, scope, args):
     else:
         repo, repos_all = connected_repositories(scope, args)
     teammate = text(args,"teammate",64)
-    chosen = text(args,"model",16) if args.get("model") is not None else None
+    studio = place_specialist({"teammate": teammate, "role": role})
+    if studio and os.environ.get("RICHOS_PLACE_PRODUCTION") == "1":
+        # Use the same pair for the saved request, dispatch name and Agent call.
+        chosen, effort = "opus", "high"
+    else:
+        chosen = text(args,"model",16) if args.get("model") is not None else None
+        effort = args.get("effort")
     model = job_model(teammate, chosen)
-    effort = args.get("effort")
     if effort is not None and effort not in EFFORT_LEVELS:
         raise ValueError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
     title, brief = text(args,"title",256), sent_text(args,"brief",BRIEF_LIMIT)
@@ -1765,7 +1770,7 @@ def prepare(scope_path, scope, args):
         # brief, so it holds INSTRUCTIONS.PLACEHOLDER, and the section waits beside the receipt
         # for `dispatch_intent` to put in its place once the dispatch is admitted.
         duty = DUTIES[role].read_text(encoding="utf-8").strip()
-        if place_specialist(normalized):
+        if studio:
             project_root = place().project(root, obligation)
             duty = (f"Your RichPlace project is {project_root}. Work directly in this shared folder with "
                     "your ordinary tools. Create and change project files here only. Use the media skills "
