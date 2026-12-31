@@ -103,6 +103,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import random
 import re
 import stat
 import subprocess
@@ -1060,6 +1061,21 @@ def codex_worktrees():
         spec.loader.exec_module(mod)
         _CODEX_WORKTREES.append(mod)
     return _CODEX_WORKTREES[0]
+
+
+def old_engines():
+    """lib/old_engines.py (the engine copies an update left behind), by path."""
+    if not _OLD_ENGINES:
+        spec = importlib.util.spec_from_file_location(
+            "richos_old_engines",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "old_engines.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _OLD_ENGINES.append(mod)
+    return _OLD_ENGINES[0]
+
+
+_OLD_ENGINES = []
 
 
 def human(n):
@@ -4129,6 +4145,8 @@ class Reaper(object):
                         the words whisper-cli wrote: the dictation tool removes it when
                         the dictation ends, which a kill of the tool skips. See
                         scan_app_dictation.
+          app-old-engine <folder>/engine.previous.<uuid>, the engines earlier updates replaced,
+                        about 450 MB each; the newest stays. See scan_app_old_engines.
 
         Measured too and NOT taken, each for its one reason:
           ~/.claude/sessions/<pid>.json and .key a crash leaves: Claude Code removes
@@ -4237,6 +4255,7 @@ class Reaper(object):
                         self.add(path, "app-session", size, INDETERMINATE, refused)
                         continue
                     self.add(path, "app-session", size, DELETE, "%s: %s" % (owner, why))
+        self.scan_app_old_engines(scope.get("exiting") or 0)
         self.scan_app_profiles(data, scope.get("exiting") or 0, held)
         self.scan_app_voice(data, scope.get("exiting") or 0, held)
         self.scan_app_dictation(data, held)
@@ -4267,6 +4286,78 @@ class Reaper(object):
                                       live=live, unreadable=unreadable)
         self.entries.sort(key=Entry.key)
         return self.entries
+
+    def installed_engine(self):
+        """The engine this program was started from, when the app installed it; else None (a
+        repository's engine has no install record, and nothing beside it is the app's)."""
+        engine = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        engine = os.path.join(os.path.realpath(os.path.dirname(engine)), os.path.basename(engine))
+        whole = not os.path.islink(engine) and old_engines().installed_at(engine) is not None
+        return engine if whole else None
+
+    @staticmethod
+    def old_engine_state(engine):
+        """(every earlier copy, the newest, the ones the installed engine links into)."""
+        old = old_engines()
+        paths = old.copies(engine)
+        return paths, old.newest(paths), old.linked(engine, paths) if paths else set()
+
+    def old_engine_kept(self, path, state):
+        """(action, why) for a copy that stays now, or None for one that may go."""
+        _paths, newest, linked = state
+        if path == newest:
+            return KEEP, "the newest earlier engine, which is kept"
+        if path in linked:
+            return KEEP, "a link in the installed engine leads into it"
+        used = self.in_use_under(path)
+        if used is None:
+            return INDETERMINATE, "it could not be shown that no running process uses it"
+        return (KEEP, used) if used else None
+
+    def scan_app_old_engines(self, exiting):
+        """app-old-engine: the engines earlier updates replaced, beside the installed one
+        (lib/old_engines.py). The newest stays; an older one stays while a running process or a
+        link in the installed engine uses it, and for good when it cannot be judged. Every
+        condition is asked again at the removal (apply), which first saves what is the user's.
+
+        Not at quit: removing one takes about a second and the user is waiting. At most half of
+        the weighing time, so a backlog never costs the app's other garbage its turn, and in no fixed
+        order, so copies that stay cannot use up every pass ahead of one that may go."""
+        engine = self.installed_engine()
+        if exiting or engine is None:
+            return
+        old = old_engines()
+        folder = os.path.dirname(engine)
+        try:
+            state = self.old_engine_state(engine)
+        except OSError as exc:
+            self.add(folder, "app-old-engine", 0, INDETERMINATE,
+                     "the installed engine and the copies beside it could not be read (%s)" % exc)
+            return
+        if not state[0]:
+            return
+        self.roots.append(folder)
+        walls = Walls([folder])
+        until = self.app_until and (time.time() + self.app_until) / 2
+        for path in random.sample(state[0], len(state[0])):
+            check_deadline()
+            if self.app_spent(until):
+                continue
+            kept = self.old_engine_kept(path, state)
+            if not kept:
+                refused = walls.check(path, False)
+                kept = (INDETERMINATE, refused) if refused else None
+            if kept:
+                self.add(path, "app-old-engine", 0, *kept)
+                continue
+            try:
+                size, his = (0, []) if old.being_removed(path) else old.judge(path, engine)
+            except old.Unjudged as exc:
+                self.add(path, "app-old-engine", 0, KEEP, "an earlier engine, but %s" % exc)
+                continue
+            self.add(path, "app-old-engine", size, DELETE,
+                     "an earlier engine nothing uses" + (
+                         "; %d file(s) of the user's in it are saved first" % len(his) if his else ""))
 
     def scan_app_mcp_logs(self, data):
         """app-mcp-log: Claude Code's MCP server logs for the app's sessions, one file per
@@ -5083,7 +5174,7 @@ class Reaper(object):
         for line in self.collect_test_instances([e.path for e in order
                                                  if not hasattr(e, "companion_walls")
                                                  and e.klass not in ("cargo-units", "cargo-output",
-                                                                    "codex-worktree",
+                                                                    "codex-worktree", "app-old-engine",
                                                                     "sim-unavailable",
                                                                     "sim-device")], stamp):
             lines.append(line)
@@ -5102,7 +5193,7 @@ class Reaper(object):
         if self.scope is None:
             lines.extend(self.collect_test_devices(stamp))
         # Refresh the process snapshots once for this batch, after planning.
-        if any(e.klass == "cargo-output" or hasattr(e, "companion_walls") for e in order):
+        if any(e.klass in ("cargo-output", "app-old-engine") or hasattr(e, "companion_walls") for e in order):
             self._open_until = self.app_apply_until
             self.__dict__.pop("_machine_open", None)
             self.__dict__.pop("argv", None)
@@ -5111,6 +5202,27 @@ class Reaper(object):
                 continue
             if e.klass == "cargo-output" and not self.cargo_output_still_idle(e.path):
                 lines.append("%s KEPT %s class=cargo-output why=no longer proven idle" % (stamp, e.path))
+                continue
+            if e.klass == "app-old-engine":
+                # Decided again now, then saved from and removed (lib/old_engines.py).
+                engine = self.installed_engine()
+                try:
+                    kept = "the installed engine is not in place" if engine is None else \
+                        (self.old_engine_kept(e.path, self.old_engine_state(engine)) or (None, ""))[1]
+                    size = 0 if kept else old_engines().remove(e.path, engine)
+                except old_engines().Unjudged as exc:
+                    kept = str(exc)
+                except OSError as exc:
+                    failures.append("%s: %s" % (e.path, exc))
+                    lines.append("%s FAILED %s class=%s error=%s" % (stamp, e.path, e.klass, exc))
+                    continue
+                if kept:
+                    lines.append("%s KEPT %s class=%s why=%s" % (stamp, e.path, e.klass, kept))
+                    continue
+                deleted += 1
+                freed += size
+                lines.append("%s DELETED %s bytes=%d class=%s why=%s"
+                             % (stamp, e.path, size, e.klass, e.why))
                 continue
             if e.klass == "codex-worktree":
                 # CLOSED BY GIT, NOT rmtree, after every check is repeated now
