@@ -1926,26 +1926,41 @@ pub fn stage_engine(
 /// paths under `dest` (`<dest>/app/skills/<name>/waveform.py`), and a skill this build renamed
 /// (`audio-transcription` to `transcribe-audio`) is no longer at that path. So every skill folder
 /// the predecessor has and the new engine does not is linked to the predecessor's own copy, which
-/// is kept, never deleted. This build's sessions are untouched by it: they start with
-/// `skills::SKILLS`, which do not name the linked folders. Best effort: a link that cannot be made
-/// leaves that one helper missing in a session that predates the swap, nothing more.
+/// the cleanup keeps while a link leads into it (`scratch-reaper.py`, `scan_app_old_engines`).
+/// This build's sessions are untouched by it: they start with `skills::SKILLS`, which do not name
+/// the linked folders. Best effort: a link that cannot be made leaves that one helper missing in a
+/// session that predates the swap, nothing more.
+///
+/// **A link never outlives the run it was made for.** A session ends with the app that started it,
+/// so a link an earlier run left in the predecessor serves nobody and is dropped here; carried on,
+/// it would tie each engine to the one before it and keep every old copy forever. A link made in
+/// this run (a second install before a restart) is carried on, straight to the real folder.
 fn keep_retired_skills_reachable(previous: &Path, dest: &Path) {
+    /// The skill folders this process has linked to.
+    static LINKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut linked = LINKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Ok(entries) = std::fs::read_dir(previous.join("app/skills")) else { return };
     for entry in entries.flatten() {
-        let target = dest.join("app/skills").join(entry.file_name());
-        if !entry.path().is_dir() || std::fs::symlink_metadata(&target).is_ok() {
+        let link = dest.join("app/skills").join(entry.file_name());
+        let folder = match std::fs::read_link(entry.path()) {
+            Ok(target) if linked.contains(&target) => target,
+            Ok(_) => continue,
+            Err(_) => entry.path(),
+        };
+        if !folder.is_dir() || std::fs::symlink_metadata(&link).is_ok() {
             continue;
         }
         #[cfg(unix)]
-        if std::os::unix::fs::symlink(entry.path(), &target).is_err() {
-            continue;
+        if std::os::unix::fs::symlink(&folder, &link).is_ok() {
+            linked.push(folder);
         }
     }
 }
 
 impl StagedEngine {
-    /// **Step 6: put it in place.** The engine that was there is moved aside, never deleted, so
-    /// a process still running in it keeps its working directory.
+    /// **Step 6: put it in place.** The engine that was there is moved aside, not deleted, so a
+    /// process still running in it keeps its working directory. The app's cleanup keeps the
+    /// newest one moved aside and removes the older ones once nothing uses them.
     pub fn swap(self) -> Result<EngineReport, SetupError> {
         let StagedEngine { staging, root, dest, version, sha256, bytes, stamp } = self;
         let dest = dest.as_path();
@@ -1979,9 +1994,9 @@ impl StagedEngine {
         if version == "1.2.0" {
             crate::runtime::record_delivered_whole(dest);
         }
-        // An older engine may contain adopter-owned doctrine, agents or wiki records.
-        // Preserve the complete predecessor. Cleanup requires a separate inventory;
-        // a successful code replacement is not permission to delete user knowledge.
+        // An older engine may contain adopter-owned doctrine, agents or wiki records, so the
+        // complete predecessor stays here. The app's cleanup (`scripts/lib/old_engines.py`)
+        // tells the user's files from the delivered ones and saves them before it removes it.
         // `staging` is dropped here and its directory removed. The engine has already been renamed
         // OUT of it; what goes is the downloaded archive and the emptied `unpacked/`.
         drop(staging);
