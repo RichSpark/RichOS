@@ -3,6 +3,7 @@ package dev.richos.android.ui.model
 import dev.richos.android.core.Okay
 import dev.richos.android.core.Answered
 import dev.richos.android.core.chatJob
+import dev.richos.android.core.missingHistory
 
 import androidx.compose.runtime.Immutable
 import dev.richos.android.core.AppState
@@ -119,7 +120,7 @@ data class ScreenModel(
 ) {
     val historyEdge: HistoryEdge get() = history ?: when {
         app.loadingOlder -> HistoryEdge.LOADING_OLDER
-        app.olderAvailable -> HistoryEdge.MORE_AVAILABLE
+        app.olderAvailable || app.missingHistory -> HistoryEdge.MORE_AVAILABLE
         else -> HistoryEdge.BEGINNING
     }
     /** The reply opened from a notification (core `focusMessageId`), which glows once. */
@@ -299,16 +300,15 @@ data class ScreenModel(
             else -> ConnectionNotice.NONE
         }
 
-    /**
-     * The "Waiting to send" card: core's last send pass left messages waiting for a retryable
-     * reason (the Mac out of reach, a fault, too many requests). Its count is core's; the card
-     * offers Try now, which is core's `retry`.
-     */
+    /** An offline chat can have queued messages before the first send attempt. */
     val waitingToSend: Int?
         get() {
-            val report = app.lastSend ?: return null
-            val waiting = app.outbox.count { it.threadId == app.selectedThreadId && it.state == OutboxState.WAITING && it.kind in listOf("text", "attachments", "voice") }
-            return if (report.reason != null && report.reason in RETRYABLE && waiting > 0) waiting else null
+            val away = app.chats.enabled && !app.online
+            if (!away && app.lastSend?.reason !in RETRYABLE) return null
+            return app.outbox.count {
+                it.threadId == app.selectedThreadId && it.state == OutboxState.WAITING &&
+                    (it.kind == "text" || it.kind == "attachments" || it.kind == "voice")
+            }.takeIf { it > 0 }
         }
 
     /** Why the composer takes nothing, or null. Derived from the notice, never decided here. */

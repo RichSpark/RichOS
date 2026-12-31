@@ -57,6 +57,22 @@ class ChatNavigationTest {
         return core
     }
 
+    @Test fun offlineQueueOffersRetryOnlyInItsChatBeforeTheFirstAttempt() {
+        show()
+        compose.onNodeWithText("Lease renewal").performClick()
+        val pending = OutboxItem(clientId = "waiting", threadId = "lease", kind = "text", text = "Ready",
+            state = OutboxState.WAITING, attempts = 0, queuedAt = "2026-12-29T15:12:00.000Z")
+        compose.runOnIdle {
+            screen = screen!!.copy(online = false, cachedChats = emptySet(), lastSend = null,
+                outbox = listOf(pending, pending.copy(clientId = "other", threadId = "order")))
+        }
+        compose.onNodeWithText("Try now").assertIsDisplayed()
+        compose.onNodeWithText("One message will go", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("This is the beginning of this chat.").assertDoesNotExist()
+        compose.runOnIdle { screen = screen!!.copy(outbox = listOf(pending.copy(threadId = "order"))) }
+        compose.onNodeWithText("Try now").assertDoesNotExist()
+    }
+
     @Test fun uncachedChatExplanationIsCenteredAboveTheComposer() {
         show()
         compose.onNodeWithText("Lease renewal").performClick()
