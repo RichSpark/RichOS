@@ -4,6 +4,7 @@ import dev.richos.android.ui.RichApp
 import dev.richos.android.design.RichTheme
 import dev.richos.android.ui.attach.RichFileRows
 import dev.richos.android.ui.model.RichFileCard
+import dev.richos.android.ui.model.TimeLabels
 import dev.richos.android.ui.toAction
 
 import android.app.Application
@@ -55,6 +56,48 @@ class ChatNavigationTest {
         }
         compose.waitForIdle()
         return core
+    }
+
+    @Test fun chatDatesUseLocalDaysAndKeepTheClockInTheConversation() {
+        val zone = java.time.ZoneId.of("America/New_York")
+        val now = java.time.Instant.parse("2026-09-30T05:00:00Z").toEpochMilli()
+        val yesterday = "2026-09-30T03:00:00Z"
+        assertEquals("1:00 AM", TimeLabels.row("2026-09-30T05:00:00Z", now, zone, compact = true))
+        assertEquals("Yesterday", TimeLabels.row(yesterday, now, zone, compact = true))
+        assertEquals("Yesterday 11:00 PM", TimeLabels.row(yesterday, now, zone))
+        assertEquals("Sep 28", TimeLabels.row("2026-09-28T12:00:00Z", now, zone, compact = true))
+    }
+
+    @Test fun chatsOnlyLayOutTheVisibleRowsAndCompanyTabs() {
+        show()
+        compose.runOnIdle {
+            val state = screen!!
+            screen = state.copy(
+                chats = state.chats.copy(companies = (1..12).map { Company("$it", "Firm $it") }),
+                threads = (1..20).map {
+                    val company = if (it == 20) "12" else "1"
+                    ConversationThread("id$it", "Topic $it", companyId = company, company = "Firm $company",
+                        lastAt = "2026-09-30T12:57:00Z")
+                },
+                messages = (1..100).map {
+                    dev.richos.android.core.protocol.Row("m$it", "id1", it.toLong(), "assistant", text = "Reply $it")
+                },
+            )
+        }
+        compose.onNodeWithText("Topic 1").assertIsDisplayed()
+        compose.onNodeWithText("Topic 20").assertDoesNotExist()
+        compose.onNodeWithText("Reply 1").assertDoesNotExist()
+        compose.onNodeWithText("Reply 100").assertDoesNotExist()
+        compose.onNodeWithText("Firm 12").assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("All"))).performScrollToIndex(12)
+        compose.onNodeWithText("Firm 12").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Topic 20").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Search").performClick()
+        compose.onNodeWithContentDescription("Search").performTextInput("irm 7")
+        compose.onNodeWithText("Firm 7").performClick()
+        compose.onNodeWithText("Firm 7").assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithText("Firm 6").assertIsDisplayed()
+        compose.onNodeWithText("Firm 8").assertIsDisplayed()
     }
 
     @Test fun offlineQueueOffersRetryOnlyInItsChatBeforeTheFirstAttempt() {

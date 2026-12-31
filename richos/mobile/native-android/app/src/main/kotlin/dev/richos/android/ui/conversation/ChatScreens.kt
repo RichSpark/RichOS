@@ -2,9 +2,12 @@ package dev.richos.android.ui.conversation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -86,7 +89,8 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
     val t = Rich.type
     val companies = app.chats.companies
     val many = companies.size > 1
-    val tab = company?.takeIf { many && companies.any { row -> row.id == it } }
+    val tabIndex = if (many && company != null) companies.indexOfFirst { it.id == company } + 1 else 0
+    val tab = if (tabIndex == 0) null else company
     var search by remember { mutableStateOf<String?>(null) }
     val term = search.orEmpty().trim()
     val now = model.nowMs ?: System.currentTimeMillis()
@@ -129,16 +133,25 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
             }
             Connection(model)
             if (many && search == null) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp, start = 12.dp, end = 12.dp),
+                // Search removes the strip. Reopen it at the chosen company, even if it is far from All.
+                val tabs = rememberLazyListState(initialFirstVisibleItemIndex = tabIndex)
+                if (tab != null) LaunchedEffect(tabIndex) {
+                    val info = tabs.layoutInfo
+                    val item = info.visibleItemsInfo.firstOrNull { it.index == tabIndex } ?: return@LaunchedEffect
+                    val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                    tabs.animateScrollBy(item.offset + item.size / 2f - center)
+                }
+                LazyRow(state = tabs, contentPadding = PaddingValues(top = 6.dp, start = 12.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (listOf(Company("", "All")) + companies).forEach { co ->
+                    items(listOf(Company("", "All")) + companies, key = { it.id }) { co ->
                         val id = co.id.ifEmpty { null }
                         val on = tab == id
                         Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).semantics { selected = on }
-                            .clickable(role = Role.Tab) { choose(id) }.padding(horizontal = 8.dp).width(IntrinsicSize.Max),
+                            .clickable(role = Role.Tab) { choose(id) }.padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center) {
                             BasicText(co.name, style = (if (on) t.readStrong else t.read).copy(color = if (on) c.ink else c.inkSoft))
-                            if (on) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp).height(3.dp).fillMaxWidth().background(c.signal, CircleShape))
+                            if (on) Box(Modifier.matchParentSize().padding(bottom = 5.dp).wrapContentHeight(Alignment.Bottom)
+                                .height(3.dp).background(c.signal, CircleShape))
                         }
                     }
                 }
@@ -245,12 +258,16 @@ private fun ChatRow(chat: ConversationThread, model: ScreenModel, company: Boole
         chat.state == "working" && !app.online -> null
         else -> chat.state
     }
-    val time = TimeLabels.row(chat.lastAt, now, model.zone).replace(Regex(" [0-9]+:[0-9]+ [AP]M$"), "")
+    val time = TimeLabels.row(chat.lastAt, now, model.zone, compact = true)
     Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = click).padding(horizontal = 18.dp)) {
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(c.lineFaint))
         Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            BasicText(highlight(chat.name, term), Modifier.weight(1f), style = t.bodyStrong.copy(color = c.ink, lineHeight = 22.sp),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val title = t.bodyStrong.copy(color = c.ink, lineHeight = 22.sp)
+            if (term.isEmpty()) {
+                BasicText(chat.name, Modifier.weight(1f), style = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                BasicText(highlight(chat.name, term), Modifier.weight(1f), style = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             BasicText(time, style = t.stamp.copy(color = c.inkSoft))
         }
         Row(Modifier.padding(top = 2.dp).heightIn(min = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

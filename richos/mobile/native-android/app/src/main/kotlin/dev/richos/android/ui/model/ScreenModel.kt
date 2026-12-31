@@ -722,6 +722,7 @@ data class ShadeNotification(val preview: String?)
 /** Presentation formatting of times; no clock decides anything here. */
 object TimeLabels {
     private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val DAY = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
     /** A pending message: "Now" for its first minute, then its time. */
     fun pending(queuedAtIso: String, nowMs: Long?, zone: ZoneId = ZoneId.systemDefault()): String {
@@ -730,17 +731,14 @@ object TimeLabels {
         return Instant.ofEpochMilli(at).atZone(zone).toLocalTime().format(CLOCK)
     }
 
-    /** A row's time: "8:02 AM" today, "Yesterday 6:10 PM", else "Sep 20 6:10 PM" (round 12's forms). */
-    fun row(createdAtIso: String?, nowMs: Long?, zone: ZoneId = ZoneId.systemDefault()): String {
+    /** A row's time: "8:02 AM" today, "Yesterday 6:10 PM", else "Sep 20 6:10 PM". Chats omits the clock on past days. */
+    fun row(createdAtIso: String?, nowMs: Long?, zone: ZoneId = ZoneId.systemDefault(), compact: Boolean = false): String {
         val at = createdAtIso?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return ""
         val local = at.atZone(zone)
-        val clock = local.toLocalTime().format(CLOCK)
-        val today = Instant.ofEpochMilli(nowMs ?: return clock).atZone(zone).toLocalDate()
-        return when (local.toLocalDate()) {
-            today -> clock
-            today.minusDays(1) -> "Yesterday $clock"
-            else -> local.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) + " " + clock
-        }
+        val today = nowMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        if (today == null || local.toLocalDate() == today) return local.format(CLOCK)
+        val day = if (local.toLocalDate() == today.minusDays(1)) "Yesterday" else local.format(DAY)
+        return if (compact) day else "$day ${local.format(CLOCK)}"
     }
 
     /** `M:SS.t`, tenths ticking (round 12 `fmtTimer`). */
