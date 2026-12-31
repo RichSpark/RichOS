@@ -310,6 +310,11 @@ PYDISPLAY
   done
   [ "$booted" = "1" ] || fail "the emulator did not finish booting in 180 s (see $CACHE/emulator.log)"
   echo "$(( $(now_ms) - t0 ))" > "$CACHE/boot-ms"
+  if [ "${1:-}" = --compact ]; then
+    # The Pixel 7 camera cutout is drawn in physical pixels, far too tall at mdpi.
+    "$ADB" -s "$s" shell cmd overlay disable --user 0 com.android.internal.emulation.pixel_7
+    "$ADB" -s "$s" shell cmd overlay disable --user 0 com.android.systemui.emulation.pixel_7
+  fi
   emu_awake "$s"
 }
 
