@@ -788,6 +788,13 @@ class AppSweep(unittest.TestCase):
         busy = self.earlier(6)
         reader = subprocess.Popen(["/bin/sleep", "600"], cwd=busy)
         self.children.append(reader)
+        # A link of his that leads through one copy into another, below a linked folder.
+        deep, middle = self.earlier(5), self.earlier(5)
+        (middle / "way").symlink_to(deep / "app")
+        inner = engine / "inner"
+        inner.symlink_to(middle / "way/skills/planning/part1.md")
+        his_link = self.earlier(3)
+        (his_link / "index.md").symlink_to("VERSION")
         # The app's own links for a retired skill, from copy to copy.
         far, near = self.earlier(5, {"app/skills/old-name/tool.py": "helper"}), self.earlier(4)
         (near / "app/skills/old-name").symlink_to(far / "app/skills/old-name")
@@ -812,10 +819,11 @@ class AppSweep(unittest.TestCase):
         for gone in (plain, twin, his, same):
             self.assertFalse(gone.exists(), out)
             self.assertIn("DELETED %s" % gone, self.log())
-        for kept in (newest, busy, far, near, unjudged, aside, *others):
+        for kept in (newest, busy, far, near, deep, middle, his_link, unjudged, aside, *others):
             self.assertTrue(os.path.lexists(kept), out)
         self.assertEqual((outside / "f").read_text(), "outside")
         self.assertEqual((link / "tool.py").read_text(), "helper")
+        self.assertEqual(inner.read_text(), "part 1")
         self.assertEqual(self.saved(), {"ceo-wiki/customers.md": "his notes", "VERSION": "1.2.0 edited"})
         self.assertEqual([os.readlink(p) for p in folder.glob("Saved*/*/way-out")], [str(outside)])
 
@@ -823,9 +831,10 @@ class AppSweep(unittest.TestCase):
         reader.kill()
         reader.wait()
         link.unlink()
+        inner.unlink()
         rc, out, err = self.sweep()
         self.assertEqual(rc, 0, out + err)
-        for gone in (busy, far, near):
+        for gone in (busy, far, near, deep, middle):
             self.assertFalse(gone.exists(), out)
         self.assertTrue(newest.exists(), out)
         self.assertEqual((newest / "notes.md").read_text(), "kept with its engine")

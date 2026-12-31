@@ -89,26 +89,25 @@ def _files(root):
 
 
 def linked(engine, paths):
-    """The copies the installed engine still reaches through a link, each hop of a link that
-    leads from copy to copy included."""
+    """The copies the installed engine still reaches through a link, every one a path passes
+    through on the way included."""
     found = set()
-
-    def note(target):
-        for p in paths:
-            if target == p or target.startswith(p + "/"):
-                found.add(p)
-
     for rel, st in _files(engine):
         if not stat.S_ISLNK(st.st_mode):
             continue
-        at = os.path.join(engine, rel)
-        for _hop in range(64):
-            if not os.path.islink(at):
-                break
-            at = os.path.normpath(os.path.join(os.path.dirname(at), os.readlink(at)))
-            note(at)
-            at = os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
-            note(at)
+        at, ahead, hops = "/", os.path.join(engine, rel).split("/"), 0
+        while ahead and hops < 64:
+            part = ahead.pop(0)
+            if part in ("", "."):
+                continue
+            step = os.path.normpath(os.path.join(at, part))
+            if os.path.islink(step):
+                target, hops = os.readlink(step), hops + 1
+                ahead = target.split("/") + ahead
+                at = "/" if os.path.isabs(target) else at
+                continue
+            at = step
+            found.update(p for p in paths if at == p)
     return found
 
 
@@ -144,9 +143,12 @@ def judge(copy, engine):
                 or os.path.basename(rel) == ".DS_Store":
             continue
         if stat.S_ISLNK(st.st_mode):
-            skill = retired.search(os.readlink(path))
+            target = os.readlink(path)
+            skill = retired.search(target)
             if skill and skill.group(1) == rel:
                 continue
+            if not os.path.isabs(target) or target.startswith(copy + "/"):
+                raise Unjudged("%s is a link of the user's that would lead nowhere outside it" % rel)
         elif not stat.S_ISREG(st.st_mode):
             continue        # a socket or a pipe holds nothing to save
         try:

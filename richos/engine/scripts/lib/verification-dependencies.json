@@ -17249,7 +17249,7 @@
     },
     "scripts/lib/old_engines.py": {
       "source": "scripts/lib/old_engines.py",
-      "sha256": "e898189e999bb50b31f2d83a55bed71b9006b52e118d57fb417cd3866e51b82c",
+      "sha256": "e10371ec4cb775ca0e3a475866202d16182b456775c4b1b709a3b2b008509c81",
       "evidence": "Reviewed 2026-12-31: the whole module. Reads only the engine folder the reaper passes and the engine.previous.<uuid4> folders beside it: listings, lstat times, link targets and the bytes of files whose time is not the delivery's. Moves the user's files into one folder beside the engine and removes a copy through os and shutil. Reads no config key, environment variable or settings file, and starts no program.",
       "keys": [],
       "edges": []
