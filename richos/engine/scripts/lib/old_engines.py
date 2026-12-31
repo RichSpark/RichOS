@@ -1,0 +1,192 @@
+"""The engine copies an update left behind (CEO §54 addendum 2).
+
+The app installs its engine at `<folder>/engine` and moves the one that was there aside as
+`<folder>/engine.previous.<uuid>` (richos-core setup.rs, StagedEngine::swap). Nothing took those
+away: about 450 MB for every update. scratch-reaper.py scan_app_old_engines plans them and calls
+this file, which answers what one copy holds and removes it.
+
+WHOSE A FILE IS. The release archive gives every file RichOS delivers one and the same
+modification time, a whole second (app/scripts/make-engine-asset.sh, "TIME"), and extraction keeps
+it. So in a copy the time most files share is the delivery's, and a file with any other time was
+written after it: by the installer (the names in INSTALLER), by the delivered Python (its bytecode
+caches), by the Finder (.DS_Store), by the app (a retired skill's link), or by the user. The last
+kind is his, unless the installed engine has the same file at the same place. A copy where no
+delivery time covers more than half of the files, or that has no install record, cannot be judged
+and stays.
+"""
+import collections
+import filecmp
+import os
+import re
+import shutil
+import stat
+import time
+
+RECORD = "INSTALLED-FROM"
+INSTALLER = frozenset((RECORD, "ADOPTION-PRESERVED.json"))
+# Written into a copy once nothing of the user's is left in it and its removal has begun, and
+# deleted last, so a removal that was cut off is finished by the next pass instead of being
+# judged by what remains.
+REMOVING = ".richos-removing"
+SAVED = "Saved from earlier RichOS versions"
+UUID4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+CACHE_RE = re.compile(r"(^|/)__pycache__/[^/]+\.pyc(\.[0-9]+)?$")
+
+
+class Unjudged(Exception):
+    """This copy cannot be judged, so it stays."""
+
+
+def copies(engine):
+    """Every earlier copy beside `engine`: a real directory named exactly as the swap names it."""
+    folder, base = os.path.split(engine)
+    named = re.compile(r"^%s\.previous\.%s$" % (re.escape(base), UUID4))
+    with os.scandir(folder) as entries:
+        return sorted(e.path for e in entries
+                      if named.match(e.name) and e.is_dir(follow_symlinks=False))
+
+
+def installed_at(engine):
+    """When this engine was installed, or None without a record of it."""
+    try:
+        return os.lstat(os.path.join(engine, RECORD)).st_mtime
+    except OSError:
+        return None
+
+
+def being_removed(copy):
+    """True when an earlier pass began to remove it: marked, or only the empty folder is left."""
+    try:
+        names = os.listdir(copy)
+    except OSError:
+        return False
+    return REMOVING in names or not names
+
+
+def newest(paths):
+    """The copy to keep: the last one installed. None when no copy says when it was."""
+    dated = [(installed_at(p), p) for p in paths if not being_removed(p)]
+    return max((d for d in dated if d[0] is not None), default=(None, None))[1]
+
+
+def _files(root):
+    """(path below root, lstat) of everything in `root` that is not a directory. Links are
+    listed, never followed. A folder that cannot be read raises."""
+    stack = [""]
+    while stack:
+        below = stack.pop()
+        with os.scandir(os.path.join(root, below)) as entries:
+            for e in entries:
+                rel = os.path.join(below, e.name)
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(rel)
+                else:
+                    yield rel, e.stat(follow_symlinks=False)
+
+
+def linked(engine, paths):
+    """The copies the installed engine still reaches through a link, each hop of a link that
+    leads from copy to copy included."""
+    found = set()
+
+    def note(target):
+        for p in paths:
+            if target == p or target.startswith(p + "/"):
+                found.add(p)
+
+    for rel, st in _files(engine):
+        if not stat.S_ISLNK(st.st_mode):
+            continue
+        at = os.path.join(engine, rel)
+        for _hop in range(64):
+            if not os.path.islink(at):
+                break
+            at = os.path.normpath(os.path.join(os.path.dirname(at), os.readlink(at)))
+            note(at)
+            at = os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
+            note(at)
+    return found
+
+
+def _same(a, b):
+    """The same link, or the same bytes."""
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    return os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)
+
+
+def judge(copy, engine):
+    """(bytes on disk, [the user's files the installed engine does not have]). Raises Unjudged."""
+    if installed_at(copy) is None:
+        raise Unjudged("it has no record of its installation")
+    try:
+        files = list(_files(copy))
+    except OSError as exc:
+        raise Unjudged("it could not be read whole (%s)" % exc) from exc
+    delivered, count = collections.Counter(st.st_mtime_ns for _rel, st in files).most_common(1)[0]
+    if delivered % 10 ** 9 or count * 2 <= len(files):
+        raise Unjudged("no delivery time covers most of its files, so RichOS's own files cannot "
+                       "be told from the user's")
+    retired = re.compile(r"/%s\.previous\.%s/(app/skills/[^/]+)$"
+                         % (re.escape(os.path.basename(engine)), UUID4))
+    his = []
+    for rel, st in files:
+        path = os.path.join(copy, rel)
+        if st.st_mtime_ns == delivered or rel in INSTALLER or CACHE_RE.search(rel) \
+                or os.path.basename(rel) == ".DS_Store":
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            skill = retired.search(os.readlink(path))
+            if skill and skill.group(1) == rel:
+                continue
+        elif not stat.S_ISREG(st.st_mode):
+            continue        # a socket or a pipe holds nothing to save
+        try:
+            if _same(path, os.path.join(engine, rel)):
+                continue
+        except OSError as exc:
+            raise Unjudged("%s could not be read (%s)" % (rel, exc)) from exc
+        his.append(rel)
+    return sum(st.st_blocks * 512 for _rel, st in files), sorted(his)
+
+
+def _save(copy, engine, his):
+    """Move the user's files into SAVED beside the engine, at their own place below a folder named
+    for the day that engine was installed. A move on one disk: it needs no space and is never half
+    done. A file already saved from another copy, byte for byte, is not saved twice."""
+    saved = os.path.join(os.path.dirname(engine), SAVED)
+    day = time.strftime("%Y-%m-%d %H.%M.%S", time.localtime(installed_at(copy)))
+    for rel in his:
+        path = os.path.join(copy, rel)
+        folders = os.listdir(saved) if os.path.isdir(saved) else []
+        if any(_same(path, os.path.join(saved, f, rel)) for f in folders):
+            continue
+        n, target = 1, os.path.join(saved, day, rel)
+        while os.path.lexists(target):
+            n += 1
+            target = os.path.join(saved, "%s (%d)" % (day, n), rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.rename(path, target)
+
+
+def remove(copy, engine):
+    """Save what is the user's, then delete the copy. Bytes freed; raises Unjudged or OSError."""
+    if being_removed(copy):
+        size = sum(st.st_blocks * 512 for _rel, st in _files(copy))
+    else:
+        size, his = judge(copy, engine)
+        _save(copy, engine, his)
+    mark = os.path.join(copy, REMOVING)
+    with open(mark, "w", encoding="utf-8"):
+        pass
+    for name in os.listdir(copy):
+        path = os.path.join(copy, name)
+        if name == REMOVING:
+            continue
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    os.unlink(mark)
+    os.rmdir(copy)
+    return size
