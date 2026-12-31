@@ -176,7 +176,7 @@ struct RichAudio: View {
             }
             .foregroundStyle(filled ? palette.onSignal : palette.ink)
             .padding(.leading, 10).padding(.trailing, 14)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .background(
                 Capsule(style: .continuous).fill(filled ? palette.signal : Color.clear)
                     .overlay(Capsule(style: .continuous).strokeBorder(filled ? Color.clear : palette.line, lineWidth: 1)))

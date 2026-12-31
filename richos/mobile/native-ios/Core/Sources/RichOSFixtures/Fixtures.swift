@@ -18,7 +18,7 @@ public struct Fixture: Sendable {
 
     public static func named(_ name: String?) throws -> Fixture {
         if let name, ["chats-list", "chats-away", "chats-job", "chats-job-full", "chats-picture", "chats-legacy", "chats-paused",
-                      "chats-second", "chats-lost", "chats-question", "chats-one", "chats-many"].contains(name) {
+                      "chats-short", "chats-second", "chats-lost", "chats-question", "chats-one", "chats-many"].contains(name) {
             return try chats(name)
         }
         guard let name, let fixture = all.first(where: { $0.name == name }) else {
@@ -75,7 +75,11 @@ public struct Fixture: Sendable {
         } else if name != "chats-list" {
             act(.open("lease"))
             state.messages = [me("ask", "On my Mac, get a satellite picture of our Dayton warehouse in Google Maps and email it to Lena.", Conversation.at(15, 12))]
-            if name == "chats-second" {
+            if name == "chats-short" {
+                var reply = rich("confirmation", "Yes.", Conversation.at(15, 13))
+                reply.hasAudio = true
+                state.messages.append(reply)
+            } else if name == "chats-second" {
                 let job = """
                 {"id":"job","thread_id":"lease","state":"second_okay","changed_at":"2026-09-22T15:15:00.000Z",
                  "okay":{"id":"email","kind":"second","title":"Send this email?",

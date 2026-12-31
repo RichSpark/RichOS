@@ -257,6 +257,7 @@ struct MessageRow: View {
                     if let audio = row.audio {
                         RichAudio(audio: audio, id: row.id, send: send)
                             .layoutValue(key: FullWidthInBubble.self, value: true)
+                            .layoutValue(key: ReserveControlWidth.self, value: true)
                     }
                 }
                 .padding(.top, 10).padding(.horizontal, 14).padding(.bottom, 8)
@@ -572,7 +573,11 @@ struct BubbleLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let offered = ProposedViewSize(width: proposal.width, height: nil)
-        let sizes = subviews.map { $0[FullWidthInBubble.self] ? CGSize.zero : $0.sizeThatFits(offered) }
+        let sizes = subviews.map { sub in
+            // The divider stretches, but even a one-word reply needs room for “Hear it”.
+            if sub[ReserveControlWidth.self] { return sub.sizeThatFits(.unspecified) }
+            return sub[FullWidthInBubble.self] ? CGSize.zero : sub.sizeThatFits(offered)
+        }
         let width = min(proposal.width ?? .infinity, sizes.map(\.width).max() ?? 0)
         var height: CGFloat = 0
         for (i, sub) in subviews.enumerated() {
@@ -597,6 +602,7 @@ struct BubbleLayout: Layout {
 }
 
 struct TrailingInBubble: LayoutValueKey { static let defaultValue = false }
+private struct ReserveControlWidth: LayoutValueKey { static let defaultValue = false }
 struct FullWidthInBubble: LayoutValueKey { static let defaultValue = false }
 
 /// The Mac's reply subset. Group table rows so their width belongs to a horizontal

@@ -136,6 +136,18 @@ final class ChatJourneyTests: XCTestCase {
         }
     }
 
+    func testShortReplyControl() {
+        for theme in ["light", "dark"] {
+            let app = Screen.launch("chats-short", appearance: theme)
+            let hear = app.buttons["Hear Rich's reply"].firstMatch
+            XCTAssertTrue(hear.waitForExistence(timeout: 8))
+            keepScreenshot(app, name: theme + "-short")
+            XCTAssertGreaterThan(hear.frame.width, 90)
+            XCTAssertGreaterThanOrEqual(hear.frame.height, 44)
+            XCTAssertLessThan(hear.frame.height, 54)
+        }
+    }
+
     func testFullMacPermission() {
         let app = Screen.launch("chats-job-full", appearance: "dark", interactive: true, mac: "chats")
         XCTAssertTrue(element(app, "okay.changeTime").waitForExistence(timeout: 8))
