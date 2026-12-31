@@ -334,11 +334,10 @@ public enum Reducer {
         case .inThread(let thread, let event):
             guard next.mac?.threadID == thread else { break }
             if next.book?.localID != nil {
-                if case .messagesArrived(let rows) = event {
-                    var held = next.book?.windows[thread] ?? ChatWindow()
-                    let ids = Set(rows.map(\.id))
-                    held.messages = ConversationReducer.ordered(held.messages.filter { !ids.contains($0.id) } + rows)
-                    next.book?.windows[thread] = held
+                switch event {
+                case .messagesArrived(let rows): ConversationReducer.mergeHeld(&next, rows, in: thread)
+                case .replyFinished(let row): ConversationReducer.mergeHeld(&next, [row], in: thread)
+                default: break
                 }
             } else {
                 ConversationReducer.reduce(&next, event, &effects)

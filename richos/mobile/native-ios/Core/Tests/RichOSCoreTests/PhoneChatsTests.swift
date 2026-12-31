@@ -279,3 +279,27 @@ extension PhoneChatsTests {
         #expect(book.list().allSatisfy { $0.id != "archive" })
     }
 }
+
+extension PhoneChatsTests {
+    @Test func newDraftDoesNotLoseThePreviousChatsReplyOrDuplicateItsEcho() throws {
+        var s = try paired()
+        func act(_ a: Action) { s = Reducer.reduce(s, a).state }
+        act(.chat(.open("thr_lease")))
+        act(.compose(text: "Hello"))
+        act(.sendDraft(clientID: "q1", at: 10))
+        act(.inThread("thr_lease", .replyDelta(text: "The rent is")))
+        act(.chat(.new(id: "local", company: "north")))
+        act(.compose(text: "Keep this draft"))
+        act(.deliveryAccepted(clientID: "q1", at: 11))
+        let echo = Message(id: "turn:user", author: .me, text: "Hello", sentAt: 11, cursor: 5)
+        let reply = Message(id: "turn:rich", author: .rich, text: "The rent is $4,200.", sentAt: 12, cursor: 6)
+        act(.inThread("thr_lease", .messagesArrived([echo])))
+        act(.inThread("thr_lease", .replyFinished(reply)))
+        #expect(s.messages.isEmpty && s.reply == nil)
+        #expect(s.draft == "Keep this draft")
+        act(.chat(.list))
+        act(.chat(.open("thr_lease")))
+        #expect(s.messages.map(\.id) == [echo.id, reply.id])
+        #expect(s.messages.first?.clientID == "q1")
+    }
+}

@@ -420,6 +420,16 @@ public enum ConversationReducer {
         }
     }
 
+    /// The stream stays on the previous chat while a new draft has no Mac thread.
+    /// Reconcile its finished rows just as when it is visible, without changing the draft.
+    static func mergeHeld(_ s: inout AppState, _ rows: [Message], in thread: String) {
+        let visible = s.messages
+        s.messages = s.book?.windows[thread]?.messages ?? []
+        merge(&s, rows)
+        s.book?.windows[thread, default: ChatWindow()].messages = s.messages
+        s.messages = visible
+    }
+
     private static func merge(_ s: inout AppState, _ arrived: [Message]) {
         for var message in arrived {
             if let i = s.messages.firstIndex(where: { $0.id == message.id }) {
