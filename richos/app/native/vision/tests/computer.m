@@ -277,11 +277,23 @@ static Node *addressField(void) {
 - (BOOL)live { return YES; }
 @end
 static NSInteger answer=2;
-@implementation RVCard
+// The real panel and card without a window: what a card says on the Mac and what
+// it tells the phone.
+static NSMutableArray<NSString *> *macFoot, *phoneFoot;
+static RVPanel *told;
+@interface RVPanel (Test)
+- (NSDictionary *)told:(NSString *)t preview:(NSData *)i buttons:(NSArray *)b ways:(BOOL)w;
 @end
-@implementation RVPanel
+@interface FPanel : RVPanel
+@end
+@implementation FPanel
 - (NSInteger)ask:(NSString *)t text:(NSString *)x preview:(NSData *)i buttons:(NSArray *)b while:(BOOL (^)(void))c {
-    (void)t; (void)x; (void)i; (void)b; (void)c;
+    (void)x; (void)c;
+    if (self.shared) {
+        told=self;
+        [macFoot addObject:self.content.foot ?: @""];
+        [phoneFoot addObject:[self told:t preview:i buttons:b ways:NO][@"foot"]];
+    }
     asked=YES;
     cards++;
     dispatch_semaphore_signal(cardUp);
@@ -330,7 +342,7 @@ static void check(BOOL ok, NSString *what) {
     fprintf(stderr,"FAIL %s\n",what.UTF8String);
 }
 static NSArray *go(RVComputer *c, NSDictionary *step) {
-    RVPanel *panel=[RVPanel new];
+    RVPanel *panel=[FPanel new];
     panel.control=[RVControl new];
     panel.content=[RVCard new];
     panel.content.company=@"Acme";
@@ -872,6 +884,25 @@ int main(void) { @autoreleasepool {
         go([RVComputer new],@{@"action":@"begin",@"apps":@[@"TextEdit"]});
         check(cards==(way==1 ? 3 : 1),@"the next job asks again");
     }
+    // The card of a job and the one for a further app: the Mac's names its pointer and
+    // Esc, the phone's says instead what someone holding the phone can do.
+    macFoot=[NSMutableArray array];
+    phoneFoot=[NSMutableArray array];
+    c=visit(edit,@"TextEdit",@[@"TextEdit"]);
+    [c setValue:nil forKey:@"_apps"];
+    answer=1;
+    go(c,@{@"action":@"begin",@"apps":@[@"TextEdit"]});
+    go(c,@{@"action":@"open",@"frame":[c valueForKey:@"_frame"],@"text":@"Calculator"});
+    NSString *first=@"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. ";
+    NSString *further=@"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. ";
+    NSString *keys=@"Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.", *here=@"You can stop me from here.";
+    check([macFoot isEqual:@[[first stringByAppendingString:keys],[further stringByAppendingString:keys]]],@"the Mac's own two cards name the pointer and Esc");
+    check([phoneFoot isEqual:@[[first stringByAppendingString:here],[further stringByAppendingString:here]]],@"the phone's two cards say what works on the phone");
+    // The same panel asks before sending, too: there the phone has the Mac's words.
+    told.shared=@"second";
+    told.content.foot=@"Cancel skips this action.";
+    check([[told told:@"" preview:nil buttons:@[@"Send"] ways:NO][@"foot"] isEqual:@"Cancel skips this action."],@"another card says on the phone what it says on the Mac");
+    told=nil;
     // A job without a card keeps to a private window all the same.
     [RVAllow pressed:3];
     c=visit(safari[0],safari[1],@[]);

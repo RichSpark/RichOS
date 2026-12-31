@@ -10,6 +10,9 @@
 // The next card is also told to the phone, as this kind: @"first", @"app" or
 // @"second". nil keeps a card on the Mac alone.
 @property(atomic,copy) NSString *shared;
+// The foot of that card on the phone, where the Mac's own names its pointer and
+// Esc. nil gives the phone the Mac's words.
+@property(atomic,copy) NSString *sharedFoot;
 // The paired phone's answer to the card that is open: @"once", @"time", @"always",
 // @"yes" or @"cancel". NO when that card is closed, answered or another one.
 + (BOOL)answer:(NSString *)card with:(NSString *)answer length:(NSInteger)length hours:(BOOL)hours;
