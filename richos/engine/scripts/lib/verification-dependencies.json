@@ -17708,7 +17708,7 @@
     },
     "mega-lander/place.py#fixtures": {
       "source": "mega-lander/place.py",
-      "sha256": "1b894bd8451267cc6ce59fb26b359817c39852b63ac2fd378353bb2a929248c0",
+      "sha256": "47a81259790d779e0c7f2be6c731bf2502bbe51c32c5643157a4a2eed7411b89",
       "evidence": "Desktop work tests use fixture project files, sibling output locks and mocked image decoding. Other scoped cases only import the module.",
       "keys": [],
       "edges": [
