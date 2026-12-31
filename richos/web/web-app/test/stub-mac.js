@@ -366,7 +366,7 @@ function createStubMac(options) {
 				thread_id: threadId,
 				latest_cursor: state.nextCursor - 1,
 				threads: state.threads,
-				...opts.chatList,
+				...(opts.chatList && { ...opts.chatList, messages: state.ledger }),
 				vapid_public_key: state.vapidPublicKey,
 				// WHAT THIS STUB CAN ACTUALLY DO, and it advertises it because it can: the
 				// `/api/messages` handler below takes an `audio/wav` body and files it as a voice
@@ -378,8 +378,9 @@ function createStubMac(options) {
 				build: state.build
 			})}\n\n`);
 
+			if (opts.chatList) return; // The complete history was in hello, including on reconnect.
 			const since = Number(url.searchParams.get('since'));
-			const from = Number.isFinite(since) && since > 0 ? since : (opts.chatList ? 0 : state.nextCursor - 12);
+			const from = Number.isFinite(since) && since > 0 ? since : state.nextCursor - 12;
 			state.ledger.filter((row) => row.cursor > from).forEach((row) => {
 				res.write(`event: message\ndata: ${JSON.stringify(row)}\n\n`);
 			});
