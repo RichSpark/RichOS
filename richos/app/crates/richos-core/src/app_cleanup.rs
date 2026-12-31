@@ -140,6 +140,8 @@ pub struct Outcome {
     pub deleted: u64,
     pub failures: u64,
     pub undecidable: u64,
+    /// What the pass ran out of time for and left for the next one.
+    pub deferred: u64,
     /// The reaper's two lines, as they were printed.
     pub summary: String,
 }
@@ -339,11 +341,17 @@ impl Sweeper {
         result
     }
 
-    /// [`Self::run`] on its own thread, for the moments that must not wait for it.
+    /// Pass after pass while one deletes something and leaves more, so a pile (the engines earlier
+    /// updates left) goes now and does not wait for the next launch.
+    fn run_until_done(&self, moment: Moment) {
+        while self.run(moment).is_ok_and(|pass| pass.deleted > 0 && pass.deferred > 0) {}
+    }
+
+    /// [`Self::run_until_done`] on its own thread, for the moments that must not wait for it.
     pub fn spawn(self: &Arc<Self>, moment: Moment) {
         let sweeper = Arc::clone(self);
         if let Err(error) = std::thread::Builder::new().name("richos-cleanup".into())
-            .spawn(move || { sweeper.run(moment).ok(); }) {
+            .spawn(move || sweeper.run_until_done(moment)) {
             eprintln!("[richos] cleanup at {}: could not start ({error})", moment.as_str());
         }
     }
@@ -441,6 +449,7 @@ pub fn parse(out: &str, exit: Option<i32>) -> Outcome {
         deleted: field(applied, "deleted="),
         failures: field(applied, "failures="),
         undecidable: field(verdict, "undecidable="),
+        deferred: field(verdict, "deferred="),
         summary: [verdict, applied].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("; "),
     }
 }
@@ -719,6 +728,22 @@ mod tests {
         let o = parse(out, Some(3));
         assert_eq!((o.deleted, o.failures, o.undecidable, o.exit), (1, 0, 1, Some(3)));
         assert!(o.summary.contains("scope=app") && o.summary.contains("applied: deleted=1"), "{}", o.summary);
+    }
+
+    /// 2026-12-31: a Mac held 47 old engines and a pass takes a few. The stand-in deletes one a
+    /// pass from a pile of three, then finds one it cannot take and still defers it.
+    #[test]
+    fn a_pile_longer_than_one_pass_goes_now_and_the_passes_end() {
+        let root = std::env::temp_dir().join(format!("richos-app-cleanup-pile-{}", uuid::Uuid::new_v4()));
+        let engine = root.join("engine");
+        std::fs::create_dir_all(engine.join("scripts")).unwrap();
+        std::fs::write(engine.join("scripts/scratch-reaper.sh"),
+            "cd \"$(dirname \"$0\")\"\necho pass >> passes\nn=$(wc -l < passes)\nd=1; [ \"$n\" -gt 3 ] && d=0\n\
+             echo \"verdict: decided deletable=$d undecidable=0 deferred=1 scope=app\"\n\
+             echo \"applied: deleted=$d freed=1 B failures=0 log=/x\"\n").unwrap();
+        Sweeper::new(&engine, "/usr/bin:/bin", &root).run_until_done(Moment::Start);
+        assert_eq!(std::fs::read_to_string(engine.join("scripts/passes")).unwrap().lines().count(), 4);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
