@@ -1822,7 +1822,9 @@ class RichCore private constructor(
             microphonePrompt = microphonePrompt,
             microphoneCard = microphoneCard && session.microphone == Microphone.DENIED,
             microphoneCanAsk = microphoneCanAsk && session.microphone == Microphone.DENIED,
-            keptRecordings = session.keptRecordings.filter { it.belongsTo(session.selectedThreadId) },
+            // Forget keeps unsent audio on this phone. Retain its chat id so it cannot move to another chat.
+            keptRecordings = if (!session.paired) session.keptRecordings
+                else session.keptRecordings.filter { it.belongsTo(session.selectedThreadId) },
             toast = toast,
             canRecord = canRecord(),
             notifications = session.notifications,
