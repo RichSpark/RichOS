@@ -86,7 +86,6 @@ if [ "$SHEET" -gt 24 ]; then echo "watch: --sheet takes at most 24 frames per sh
 
 HERE="$(cd -P "$(dirname "$0")" && pwd -P)"
 TRANSCRIBE="$HERE/../transcribe-audio/transcribe.sh"
-[ -x "$TRANSCRIBE" ] || { echo "watch: transcribe script not found at $TRANSCRIBE" >&2; exit 1; }
 for tool in ffmpeg ffprobe python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "watch: $tool is not on PATH. It is installed under /opt/homebrew/bin; fix PATH," >&2
@@ -135,7 +134,12 @@ FRAMES="$OUT/frames"
 # ---- 1. the transcript (exit 3 = no audio track, which is fine for a silent recording)
 TSTATUS=0
 TNOTE=""
-if [ "${#LANG_ARGS[@]}" -gt 0 ]; then
+if [ -z "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$INPUT")" ]; then
+    TSTATUS=3
+elif [ ! -x "$TRANSCRIBE" ]; then
+    echo "watch: transcribe script not found at $TRANSCRIBE" >&2
+    TSTATUS=1
+elif [ "${#LANG_ARGS[@]}" -gt 0 ]; then
     "$TRANSCRIBE" "$INPUT" "$OUT" "${LANG_ARGS[@]}" > /dev/null || TSTATUS=$?
 else
     "$TRANSCRIBE" "$INPUT" "$OUT" > /dev/null || TSTATUS=$?

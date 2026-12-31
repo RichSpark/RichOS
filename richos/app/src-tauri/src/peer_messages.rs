@@ -297,6 +297,7 @@ fn drain_inboxes(app:&AppHandle,state:&AppState,thread:&str,binding:&richos_core
             delivered=true;
         }
         if delivered {crate::dispatch_incoming_messages(app,thread)?;}
+        if let Err(error) = state.work.wake_productions(binding) { deferred.get_or_insert(error); }
         if session_tools::pending(scope,"stu")?.is_some() {state.work.wake_messages(binding);}
         deferred.map_or(Ok(()), Err)
 }

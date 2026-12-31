@@ -701,3 +701,7 @@
 [richos] Incomplete chart recovery. Some assignments could not be checked.
 [richos] voice: the input could not be changed: {}
 [richos] the phone could not be told of an okay that opened: {}
+# Runtime errors while checking a stopped credit route.
+[richos] API balance check time could not be saved
+[richos] API balance recovery could not be published
+[richos] API balance recovery could not be saved

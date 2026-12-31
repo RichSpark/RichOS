@@ -90,6 +90,10 @@ pub fn provision(folder: &Path, shipped: &Path) -> Result<Vec<&'static str>, Run
 /// are read at every session start, so an edit is in the next session. A copy the
 /// user removed falls back to the shipped file for that session.
 pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<PathBuf, RuntimeError> {
+    standing_for(folder, shipped, root, false)
+}
+
+pub(crate) fn standing_for(folder: &Path, shipped: &Path, root: &Path, studio: bool) -> Result<PathBuf, RuntimeError> {
     let copy = |from: &Path, to: &str| -> Result<(), RuntimeError> {
         let body = std::fs::read(from).map_err(|e| RuntimeError(format!("{} could not be read: {e}", from.display())))?;
         let target = root.join(to);
@@ -97,6 +101,15 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
         std::fs::write(&target, body).map_err(|e| RuntimeError(format!("{} could not be written: {e}", target.display())))
     };
     copy(&crate::skills::manifest_path(shipped), ".claude-plugin/plugin.json")?;
+    if !studio && shipped.join("agents/stan.md").is_file() {
+        let path = crate::skills::manifest_path(root);
+        let bytes = std::fs::read(&path).map_err(|e| RuntimeError(e.to_string()))?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| RuntimeError(e.to_string()))?;
+        if let Some(agents) = manifest["agents"].as_array_mut() {
+            agents.retain(|name|name != "./agents/stan.md");
+            std::fs::write(path, manifest.to_string()).map_err(|e| RuntimeError(e.to_string()))?;
+        }
+    }
     // This build's skills, or while the earlier build's engine serves after an update, the ones
     // that engine ships (`skills::names_in`), so the session starts rather than waits. Written
     // into an emptied folder, so a skill an earlier session copied under another name is not
@@ -116,9 +129,11 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
     let own = instructions(folder)?.filter(|text| !text.trim().is_empty())
         .map(|text| format!("\n\n## The user's own instructions\n\nThe user wrote these in {}. They are the user's standing instructions to you; follow them.\n\n{text}",
             folder.join(INSTRUCTIONS).display()));
-    for name in [RICH, STU] {
+    for name in [RICH, STU, "stan.md"] {
+        // Stan ships with the studio. Keep older engines usable while updating.
+        if name == "stan.md" && (!studio || !shipped.join("agents/stan.md").is_file()) { continue; }
         let mine = folder.join(name);
-        let custom = mine.is_file();
+        let custom = name != "stan.md" && mine.is_file();
         let from = if custom { mine } else { shipped.join("agents").join(name) };
         copy(&from, &format!("agents/{name}"))?;
         let definition = root.join("agents").join(name);
@@ -127,6 +142,7 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
             add_host_section(shipped, &definition, "\n## Executive continuity\n")?;
             add_host_section(shipped, &definition, "\n## Visual computer use\n")?;
         }
+        if custom { add_host_section(shipped, &definition, "\n## RichPlace handoff\n")?; }
         if let Some(own) = &own {
             use std::io::Write;
             std::fs::OpenOptions::new().append(true).open(&definition)
@@ -141,7 +157,8 @@ pub fn standing_plugin(folder: &Path, shipped: &Path, root: &Path) -> Result<Pat
 /// the current host instructions for capturing and delivering executive work.
 fn add_host_section(shipped: &Path, definition: &Path, start: &str) -> Result<(), RuntimeError> {
     use std::io::Write;
-    let Some(standard) = read_optional(&shipped.join("agents").join(RICH))? else { return Ok(()) };
+    let name = definition.file_name().ok_or_else(|| RuntimeError("Missing agent name".into()))?;
+    let Some(standard) = read_optional(&shipped.join("agents").join(name))? else { return Ok(()) };
     let Some((_, remainder)) = standard.split_once(start) else { return Ok(()) };
     let body = remainder.split("\n## ").next().unwrap_or_default().trim_end();
     if body.is_empty() {

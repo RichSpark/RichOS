@@ -1065,7 +1065,7 @@ impl LeaseFactory for EngineLeaseFactory {
             .map(|b| b.clone())
             .unwrap_or_else(|_| PathBuf::from("claude"));
         let skills = dir.join("app");
-        let doctrine = skills.join("agents/stu.md");
+        let doctrine = skills.join(if binding.is_production() { "agents/stan.md" } else { "agents/stu.md" });
         let executable = std::env::current_exe().map_err(|e| CognitionError::Io(e.to_string()))?;
         // **AND THE CONTENT, not just the release** (2026-09-18). `EngineDemand::pinned` carries
         // the digest of the asset this build was built against, so the directory a stale nightly
@@ -2731,6 +2731,25 @@ fn start_window_services(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--render-richplace")) {
+        unsafe extern "C" {
+            fn richos_render_place(program: *const u8, length: usize) -> i32;
+        }
+        const LIBRARY: &str = concat!(
+            include_str!("../../third-party/three/three.min.js"),
+            "\n;",
+            include_str!("../../native/place/furniture.js"),
+            "\n;",
+            include_str!("../../native/place/models.js"),
+            "\n;",
+            include_str!("../../native/place/scene.js"),
+        );
+        let program = format!("({})({})", include_str!("../../native/place/bridge.js"),
+                              serde_json::to_string(LIBRARY).expect("embedded worker library"));
+        // SAFETY: the string stays alive while the native reader copies its bytes.
+        std::process::exit(unsafe { richos_render_place(program.as_ptr(), program.len()) });
+    }
     // Media is optional. Never verify or calibrate a speech model on the
     // path that starts a chat. A transcription can ask after setup finishes.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-model")) {
@@ -4013,6 +4032,10 @@ fn main() {
                         }
                         let bin = quota_bin.lock().unwrap().clone();
                         quota.refresh_in_background(&bin);
+                        quota.check_credit_balance(|| quota_app.try_state::<AppState>().is_some_and(|state| {
+                            state.control.has_active_turns() || state.work.peer_work_pending()
+                                || state.work.background_work().running > 0
+                        }), credit_balance_available);
                         // **Fill-first's notices, the moment they are read** (plan §15 answer 9:
                         // the high-speed alert "at once, in the conversation"). Only when no turn
                         // holds the spine: a running turn says them at its own end instead
@@ -7832,6 +7855,23 @@ fn claude_account_email(state: State<AppState>, id: String) -> Result<richos_cor
 fn claude_account_nudge_answer(state: State<AppState>, answer: String) -> Result<richos_core::quota::View, String> {
     state.quota.accounts.answer_nudge(&answer).map_err(|e| e.to_string())?;
     Ok(state.quota.view())
+}
+
+// A model listing verifies a key but says nothing about its balance.
+// Check with a single fixed message, outside Claude Code and its transcripts.
+fn credit_balance_available(key: &str) -> bool {
+    tauri::async_runtime::block_on(async {
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10)).build() else { return false };
+        let Ok(mut header) = reqwest::header::HeaderValue::from_str(key) else { return false };
+        header.set_sensitive(true);
+        client.post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", header).header("anthropic-version", "2023-06-01")
+            .json(&serde_json::json!({"model":"claude-haiku-5-5","max_tokens":1,
+                "messages":[{"role":"user","content":"."}]}))
+            .send().await.is_ok_and(|response| response.status() == reqwest::StatusCode::OK)
+    })
 }
 
 /// No key is returned to the webview or included in errors. Keychain can

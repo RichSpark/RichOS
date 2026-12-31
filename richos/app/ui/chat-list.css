@@ -273,6 +273,14 @@
 .chat-band[hidden] { display: none; }
 .chat-band .chat-mark { flex: none; }
 .chat-band-text { flex: 1; min-width: 0; }
+.chat-band-accounts {
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .chat-band-tech {
   flex: none;
   color: var(--ink-tech);
