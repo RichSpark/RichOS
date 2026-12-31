@@ -1,11 +1,11 @@
 {
-  "version": "1.4.0-nightly.20261230.192",
-  "notes": "Nightly 1.4.0-nightly.20261230.192",
-  "pub_date": "2026-12-30T05:48:08Z",
+  "version": "1.4.1-nightly.20261231.193",
+  "notes": "Nightly 1.4.1-nightly.20261231.193",
+  "pub_date": "2026-12-31T00:56:28Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRSy9TakprWWtoTDV1aVF0YW1Zald5ZStTUE0vdU1aVytuNEJCeTljWDZFamZ2clU2bW85YllQQ3hIZ1RpaFRxVEI0RUNIVzh6dkYxZjB3VkpkbjdTK3pvdEtoZzJZUUFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjA5NjY2CWZpbGU6UmljaE9TLmFwcC50YXIuZ3oKUFVuNUFPZy9uTjFtMmw0dUwweXdMbmNidkhac0tBQUVsYk9yTXZ4ZzQ5c1lMQ2taWkFXSmZSMTVMYmZlb3gydjZBclp6aW1QMlgxQWMxdFBIc0J1RFE9PQo=",
-      "url": "https://github.com/RichSpark/RichOS/releases/download/v1.4.0-nightly.20261230.192/RichOS.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRSy9TakprWWtoTHlkbDAwS0xWMjhUUmFTTHZWVFZhczl4aVJSdEF4NWRGeVNiSDBnSzVBNXlqY1ZScFRJakZsVHlwajkxQ2dFb1BJY0xTSUZqRkdzdTdsWDRYTm52cXdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njc4NTI5CWZpbGU6UmljaE9TLmFwcC50YXIuZ3oKL2UrRytNNGs0TElXQ0tLL1piSVlMRkdLVEJGZWh4eDgzanlUekVpa2NRdHF0bXp4aHVMRWdUeVBldThRcHRvV2ZQa0hNVWJldEgrZlJONkF3V2dEQXc9PQo=",
+      "url": "https://github.com/RichSpark/RichOS/releases/download/v1.4.1-nightly.20261231.193/RichOS.app.tar.gz"
     }
   }
 }
