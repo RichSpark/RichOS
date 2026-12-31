@@ -9,10 +9,11 @@ WHOSE A FILE IS. The release archive gives every file RichOS delivers one and th
 modification time, a whole second (app/scripts/make-engine-asset.sh, "TIME"), and extraction keeps
 it. So in a copy the time most files share is the delivery's, and a file with any other time was
 written after it: by the installer (the names in INSTALLER), by the delivered Python (its bytecode
-caches), by the Finder (.DS_Store), by the app (a retired skill's link), or by the user. The last
-kind is his, unless the installed engine has the same file at the same place. A copy where no
-delivery time covers more than half of the files, or that has no install record, cannot be judged
-and stays.
+caches), by the Finder (.DS_Store), by the app (a retired skill's link), or by the user. So was a
+file with the delivery's time that was put there or altered after the installation (a copy keeps the
+time of what it was copied from; the change time, which nothing can set, does not). The last kind is
+his, unless the installed engine has the same file at the same place. A copy where no delivery time
+covers more than half of the files, or that has no install record, cannot be judged and stays.
 """
 import collections
 import filecmp
@@ -40,10 +41,10 @@ class Unjudged(Exception):
 def copies(engine):
     """Every earlier copy beside `engine`: a real directory named exactly as the swap names it."""
     folder, base = os.path.split(engine)
-    named = re.compile(r"^%s\.previous\.%s$" % (re.escape(base), UUID4))
+    named = re.compile(r"%s\.previous\.%s" % (re.escape(base), UUID4))
     with os.scandir(folder) as entries:
         return sorted(e.path for e in entries
-                      if named.match(e.name) and e.is_dir(follow_symlinks=False))
+                      if named.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
 
 
 def installed_at(engine):
@@ -55,12 +56,15 @@ def installed_at(engine):
 
 
 def being_removed(copy):
-    """True when an earlier pass began to remove it: marked, or only the empty folder is left."""
+    """True when an earlier pass began to remove it: marked, or only the empty folder is left.
+    The mark is the empty file remove() makes; anything else of that name is a file like any other."""
     try:
-        names = os.listdir(copy)
+        if not os.listdir(copy):
+            return True
+        mark = os.lstat(os.path.join(copy, REMOVING))
     except OSError:
         return False
-    return REMOVING in names or not names
+    return stat.S_ISREG(mark.st_mode) and mark.st_size == 0
 
 
 def newest(paths):
@@ -127,12 +131,16 @@ def judge(copy, engine):
     if delivered % 10 ** 9 or count * 2 <= len(files):
         raise Unjudged("no delivery time covers most of its files, so RichOS's own files cannot "
                        "be told from the user's")
+    installed = int(installed_at(copy) * 10 ** 9) + 10 ** 9
+    after = {rel for rel, st in files if st.st_ctime_ns > installed}
+    if len(after) * 2 > len(files):
+        after = set()       # the whole copy was restored or its permissions reset: it says nothing
     retired = re.compile(r"/%s\.previous\.%s/(app/skills/[^/]+)$"
                          % (re.escape(os.path.basename(engine)), UUID4))
     his = []
     for rel, st in files:
         path = os.path.join(copy, rel)
-        if st.st_mtime_ns == delivered or rel in INSTALLER or CACHE_RE.search(rel) \
+        if (st.st_mtime_ns == delivered and rel not in after) or rel in INSTALLER or CACHE_RE.search(rel) \
                 or os.path.basename(rel) == ".DS_Store":
             continue
         if stat.S_ISLNK(st.st_mode):
@@ -177,8 +185,7 @@ def remove(copy, engine):
         size, his = judge(copy, engine)
         _save(copy, engine, his)
     mark = os.path.join(copy, REMOVING)
-    with open(mark, "w", encoding="utf-8"):
-        pass
+    os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
     for name in os.listdir(copy):
         path = os.path.join(copy, name)
         if name == REMOVING:

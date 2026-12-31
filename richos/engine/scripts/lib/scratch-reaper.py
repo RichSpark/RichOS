@@ -103,6 +103,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import random
 import re
 import stat
 import subprocess
@@ -4320,7 +4321,8 @@ class Reaper(object):
         condition is asked again at the removal (apply), which first saves what is the user's.
 
         Not at quit: removing one takes about a second and the user is waiting. At most half of
-        the weighing time, so a backlog never costs the app's other garbage its turn."""
+        the weighing time, so a backlog never costs the app's other garbage its turn, and in no fixed
+        order, so copies that stay cannot use up every pass ahead of one that may go."""
         engine = self.installed_engine()
         if exiting or engine is None:
             return
@@ -4337,7 +4339,7 @@ class Reaper(object):
         self.roots.append(folder)
         walls = Walls([folder])
         until = self.app_until and (time.time() + self.app_until) / 2
-        for path in state[0]:
+        for path in random.sample(state[0], len(state[0])):
             check_deadline()
             if self.app_spent(until):
                 continue

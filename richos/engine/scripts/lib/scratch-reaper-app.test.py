@@ -842,6 +842,27 @@ class AppSweep(unittest.TestCase):
         self.assertTrue((copied / "VERSION").exists(), out)
         self.assertIn("cannot be told from the user's", out)
 
+    def test_a_copied_file_with_the_delivery_time_and_a_strange_mark_are_the_users(self):
+        # A copy made in the Finder keeps the time of the file it was made from.
+        self.installed()
+        self.earlier(-1)                                # installed after it: the one that stays
+        old = self.earlier(0)
+        # load-bound: puts the copy more than a second after the installation; a slow Mac only adds to it.
+        time.sleep(1.1)
+        shutil.copy2(old / "app/skills/planning/part1.md", old / "app/skills/planning/mine.md")
+        aim = self.root / "aim"
+        aim.write_text("not in the copy")
+        (old / ".richos-removing").symlink_to(aim)
+        odd = old.with_name(old.name + "\n")
+        odd.mkdir()
+        rc, out, err = self.sweep()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(old.exists(), out)
+        self.assertTrue(odd.exists(), out)
+        self.assertEqual(aim.read_text(), "not in the copy")
+        self.assertEqual(self.saved(), {"app/skills/planning/mine.md": "part 1",
+                                        ".richos-removing": "not in the copy"})
+
     def test_a_removal_that_was_cut_off_is_finished_and_saves_twice_nothing(self):
         self.installed()
         self.earlier(1)
