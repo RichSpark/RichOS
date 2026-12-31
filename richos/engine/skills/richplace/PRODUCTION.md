@@ -21,6 +21,8 @@ When the user asks to revise or carry on, Stan uses `continue_from` with the ear
 
 ## Rendering and inspecting
 
+Use fast Three.js WebGL by default through final delivery. Omit `trace` and `trace.js`, including for tests. Use the actual materials, lighting and shadows in the scene. Render at delivery resolution and inspect a demanding view or move at that size before committing the full output. Fix visible defects at source. Reserve path tracing, oversized renders for downsampling and other expensive passes for outputs where the user explicitly opted into slower rendering.
+
 For example, after writing `scene.js`, draw a still with `{"scripts":["studio.js","scene.js"],"frame":48,"output":"view.png"}`. Include any other scripts and assets the scene uses. The tool returns a preview up to 1024 pixels on the long side. Inspect the saved full-resolution PNG for detail. Independent renders can run at the same time. Use fresh output names. Writers to the same file wait for one another and a render can replace an existing file. Wait for an input to finish before using it in another call.
 
 If WebKit reports only “Script error” at line zero, check the combined source for syntax errors and repeated declarations. In the project folder, list the same scripts in the same order as the draw call. This parses the shared scope without running it.
@@ -35,7 +37,7 @@ The renderer writes silent Rec. 709 video. Set `fps` to the selected frame rate,
 
 ## Path tracing
 
-Use the bundled Metal renderer for physically lit scenes. No compiler, downloads or custom binaries are needed. Keep the same geometry and camera choreography across previs and finishing. Choose the frame size and quality for the detail that has to survive the export. Check a demanding frame before committing the shot.
+Only for an explicit slow-render choice in the brief. The bundled Metal renderer simulates light transport. No compiler, downloads or custom binaries are needed. Keep the same geometry and camera choreography across previs and finishing. Choose the frame size and quality for the detail that has to survive the export. Check a demanding frame before committing the shot.
 
 Include `trace.js` from `starter`. In the shot script return a scene buffer instead of a canvas. For example, given a Three.js scene named `world`, a mesh named `panel` and a camera function `viewAt`:
 

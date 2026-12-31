@@ -301,6 +301,6 @@ DRAW = {"name":"place_draw",
                    "anyOf":[{"type":"number"},{"type":"string"}]},
             "page":{"type":"integer","description":"Page of the imported PDF, starting at 1."},
             "dpi":{"type":"integer","description":"Resolution for rendering the selected PDF page."},
-            "trace":{"type":"object", "description":"Metal path tracing with trace.js. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
+            "trace":{"type":"object", "description":"Omit for fast WebGL (default). Any object enables slower Metal path tracing with trace.js. Use only for outputs the user explicitly selected for slower rendering. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}
