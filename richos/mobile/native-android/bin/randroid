@@ -310,11 +310,6 @@ PYDISPLAY
   done
   [ "$booted" = "1" ] || fail "the emulator did not finish booting in 180 s (see $CACHE/emulator.log)"
   echo "$(( $(now_ms) - t0 ))" > "$CACHE/boot-ms"
-  if [ "${1:-}" = --compact ]; then
-    # The Pixel 7 camera cutout is drawn in physical pixels, far too tall at mdpi.
-    "$ADB" -s "$s" shell cmd overlay disable --user 0 com.android.internal.emulation.pixel_7
-    "$ADB" -s "$s" shell cmd overlay disable --user 0 com.android.systemui.emulation.pixel_7
-  fi
   emu_awake "$s"
 }
 
@@ -344,6 +339,12 @@ emu_install() {
   # Only when the installed bytes differ; never an uninstall, never a data clear.
   local installed
   installed="$(install_apk_if_changed "$ADB" "$(serial)" "$PACKAGE" "$apk")" || fail "install failed on $(serial)"
+  if [ "${2:-}" = --compact ]; then
+    # Pixel setup can reenable the full-size camera cutout after sys.boot_completed.
+    # Apply the compact display after installation, just before the first frame.
+    adb_s shell cmd overlay disable --user 0 com.android.internal.emulation.pixel_7
+    adb_s shell cmd overlay disable --user 0 com.android.systemui.emulation.pixel_7
+  fi
   adb_s shell am start -W -n "$ACTIVITY" >/dev/null || fail "launch failed on $(serial)"
   local t2; t2="$(now_ms)"
   say_json "{\"ok\": true, \"mode\": \"emu\", \"command\": \"$1\", \"result\": {\"serial\": \"$(serial)\", \"avd\": \"$(record_get avd)\", \"bootMs\": $(cat "$CACHE/boot-ms" 2>/dev/null || echo null), \"buildMs\": $((t1 - t0)), \"installLaunchMs\": $((t2 - t1)), \"install\": \"$installed\"}}"
@@ -445,7 +446,7 @@ emu() {
   case "$command" in
     prepare)
       case "$*" in ""|--compact) ;; *) fail "usage: randroid emu prepare [--compact]" ;; esac
-      emu_boot "$@"; emu_install prepare ;;
+      emu_boot "$@"; emu_install prepare "$@" ;;
     refresh) emu_install refresh ;;
     restart) emu_restart ;;
     state|reset|identity-check) emu_command "$command" ;;

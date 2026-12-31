@@ -15574,7 +15574,7 @@
         {
           "root": "repository",
           "path": "richos/mobile/native-android/bin/randroid",
-          "sha256": "350df97b3bb9dcf85a51f4bb8fcb664cbd70a2eb2cf70bac79798aa9eebd21b6",
+          "sha256": "f04d350817def7a63febc78197b9baf97fe8b24ed588d4ddb4d92c5848fa63ce",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
