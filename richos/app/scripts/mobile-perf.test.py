@@ -312,7 +312,7 @@ def _():
     assert detail["usefulMs"] == 1100 and launch["launchState"] == "COLD", detail
 
 
-@case("A15 a start the phone's report could not time is replaced by one more start, so the series still holds every timed start")
+@case("A15 an untimed attempt stays in its original position and does not buy another start")
 def _():
     class Device:
         def sh(self, command, **kw): return ""
@@ -330,7 +330,8 @@ def _():
         return {"launchState": "HOT", "totalMs": 100}, {"usefulMs": 100.0 + len(calls)}
     measure.traced_launch = traced
     got = measure.warm(5, physical=True)
-    assert len(got["samples"]) == 5 and len(got["rejected"]) == 2 and len(calls) == 7, (got, len(calls))
+    assert got["attempts"] == [101.0, None, 103.0, None, 105.0]
+    assert len(got["samples"]) == 3 and len(got["rejected"]) == 2 and len(calls) == 5, (got, len(calls))
     calls.clear()
     measure.traced_launch = lambda: (calls.append(1), (_ for _ in ()).throw(perfcore.Unmeasurable("nothing is ever timed")))[1]
     stuck = measure.warm(5, physical=True)
@@ -654,9 +655,12 @@ def _():
 def _():
     with tempfile.TemporaryDirectory() as tmp:
         fake = FakeAdb(qemu="0", debuggable=False)
-        record, failures_ = perf.run_android(
-            android_args(tmp, kind="physical", production=True, route="managed", only="background", conversation="as-installed"),
-            runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
+        from unittest.mock import patch
+        with patch.object(perf, "android_lab", return_value="Quarterly numbers"):
+            record, failures_ = perf.run_android(
+                android_args(tmp, kind="physical", production=True, route="managed", only="background",
+                             lab="lab.json", mac="reachable", rows=None),
+                runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
         assert failures_ == 0, record["phases"]
         assert record["metrics"]["backgroundQuiet"]["zeroWork"] is None
         assert record["metrics"]["backgroundQuiet"]["cpuTicks"] == 0
@@ -1159,6 +1163,14 @@ def _():
     assert ios.build_configuration(None) is None and ios.build_configuration("/no/such.app") is None
 
 
+@case("Opening Chats waits for the list and its committed frame without requiring a transcript")
+def chat_launch():
+    marks = [sign_row(1_010_000_000, "chats-ready"), sign_row(1_011_000_000, "Commit", CA, "Begin"),
+             sign_row(1_015_000_000, "Commit", CA, "End"), sign_row(1_015_050_000, "input-ready")]
+    assert ios.launch_sample(launch_tables(marks=marks))["durationMs"] == 653
+    assert raises(perfcore.Unmeasurable, ios.launch_sample, launch_tables(marks=marks[1:]))
+
+
 @case("I14 the tool's mark names are the app's: every one is emitted by PerformanceMarks.swift")
 def _():
     with open(os.path.join(MOBILE, "native-ios", "App", "Platform", "PerformanceMarks.swift")) as f:
@@ -1269,26 +1281,12 @@ def devicectl_listing(cmd, **kwargs):
     return subprocess.CompletedProcess(cmd, 0, '', '')
 
 
-@case("I16 a physical record carries the PRD boundary, a budget comparison and why acceptance is still NOT VERIFIED")
+@case("I16 a physical iPhone refuses as-installed before asking the phone to do anything")
 def _():
-    from unittest.mock import patch
-    sample = {**ios.launch_sample(launch_tables()), "trial": 1, "trace": "/t/launch-0001.trace", "exportAttempts": 5}
-    with tempfile.TemporaryDirectory() as d:
-        stamp = os.path.join(d, "stamp.json")
-        with open(stamp, "w") as f:
-            json.dump({"commit": "c" * 40, "dirty": False, "sha256": "f" * 64, "artifact": "/no/longer/here.app"}, f)
-        with patch.object(ios, 'trace_series', return_value=([sample], [], d)):
-            record, failed = ios.run_ios(ios_args(stamp=stamp, expect_commit="ccc"), runner=devicectl_listing)
-        assert not failed and record['ranOnHardware'] is True and 'coldUsefulDraw' not in record['metrics']
-        assert 'coldLaunch' not in record['metrics'], "a traced run is a diagnostic: never the judged key"
-        metric = record['metrics']['coldLaunchTraced']
-        assert metric['samplesMs'] == [653.0] and metric['budget']['budget'] == 1000 and metric['exportAttempts'] == 5
-        assert metric['startBoundary'] == "Initializing - Process Creation" and "presented" in metric['endBoundary']
-        assert record['acceptance']['verdict'] == 'NOT VERIFIED'
-        why = " ".join(record['acceptance']['why'])
-        assert "configuration is unknown" in why and "no warm return distribution" in why and "below the PRD" in why
-        assert json.load(open(os.path.join(d, "series.json")))["class"] == "cold"
-        assert not perfcore.check_record(record), perfcore.check_record(record)
+    calls = []
+    assert "as-installed" in raises(perfcore.Refused, ios.run_ios, ios_args(),
+                                    runner=lambda *a, **k: calls.append(a))
+    assert not calls
 
 
 @case("I17 --reparse re-reads a retained series with its recorded device and build, capturing nothing")
@@ -1850,56 +1848,57 @@ def fake_release(stamp):
     return json.load(open(stamp))["artifact"]
 
 
-@case("C3 Android: a release build is seeded through its twin, read back, and the record states the condition; without a twin it is refused untouched")
+def lab_fixture(tmp):
+    import time
+    return write(tmp, "lab.json", dict(origin="https://lab.example", pairedDevices=1, deviceId="device-1",
+                 activeStreams=1, connectedAt=int(time.time() * 1000), chats=20,
+                 messages=json.loads(condition.chat_fixture()["history.json"])["rows"]["perf-thread"]))
+
+
+@case("C3 Android: a release phone needs the lab and its own resumed Chats before any start")
 def _():
     with tempfile.TemporaryDirectory() as tmp:
         fake, stamp, twin = release_setup(tmp)
-        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None)
-        msg = raises(perfcore.Refused, perf.run_android, args, runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
-        assert "--seed-twin" in msg and "as-installed" in msg, msg
-        assert not any(c.startswith(("uninstall", "install", "am start", "run-as")) for c in fake.calls), fake.calls
-        assert "reachable" in raises(perfcore.Refused, perf.run_android, android_args(
-            tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None, seed_twin=twin, mac="reachable"),
-            runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
-        assert not any(c.startswith(("uninstall", "install")) for c in fake.calls), fake.calls
-        fake.ui_text = "Perf probe 50: what is on my plate this afternoon?"
-        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None, seed_twin=twin)
+        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp,
+                            rows=None, blank_starts=0, mac="reachable")
+        def measure():
+            return perf.run_android(args, runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
+        assert "--lab" in raises(perfcore.Refused, measure)
+        args.conversation = "as-installed"
+        assert "as-installed" in raises(perfcore.Refused, measure)
+        args.conversation = "fixture"
+        args.lab = lab_fixture(tmp)
+        fake.ui_text = "Quarterly numbers"
         from unittest.mock import patch
         cold = {"first": [500], "useful": [700], "rejected": [], "presentationSamples": []}
         def fake_cold(self, trials, marker=None, physical=False):
             nodes = self.dump_ui()
             return dict(cold, screenCheck={"composerOnScreen": True,
                                            "newestMessageOnScreen": android.find_node(nodes, contains=marker) is not None})
+        status = dict(paired=True, online=True, showingList=True, chats=20, companies=3, cachedChats=1,
+                      largestCachedRows=100, originSha256=hashlib.sha256(b"https://lab.example").hexdigest())
+        def read(cmd, **kw):
+            assert cmd[0].endswith("native-android/bin/lab-state") and cmd[1:] == ["--adb", args.adb, "--serial", args.serial]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(status), "")
+        def reader_runner(cmd, **kw):
+            return read(cmd, **kw) if cmd[0].endswith("bin/lab-state") else fake(cmd, **kw)
+        def run():
+            return perf.run_android(args, runner=reader_runner, sleep=lambda s: None, log=quiet, host=lambda: {})
         with patch.object(android.Measure, "cold", fake_cold):
-            record, failures_ = perf.run_android(args, runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
-        installs = [c for c in fake.calls if c.startswith(("uninstall", "install"))]
-        assert all(c.startswith("install -r ") for c in installs), installs  # never an uninstall, data kept every time
-        assert installs[0].endswith("twin.apk") and installs[2].endswith(fake_release(stamp)), installs
-        assert installs[-1].endswith("base.apk"), installs  # the build found on the phone, put back from the saved copy
-        assert record["savedState"]["restored"] is True and record["savedState"]["dataLostBy"] is None, record
-        assert failures_ == 0 and record["build"]["configuration"] == "release", (failures_, record["phases"])
-        # CEO 2026-10-03: a physical phone is measured only through the TEST COPY; no command names his own app
-        import re as _re
-        assert record["build"]["package"] == "dev.richos.connect.perf", record["build"]
-        own_app = [c for c in fake.calls if _re.search(r"dev\.richos\.connect(?!\.perf)", c)]
-        assert not own_app, own_app
-        cond = record["condition"]
-        assert (cond["conversation"]["fixture"], cond["conversation"]["rows"], cond["mac"], cond["build"]) == \
-            ("synthetic-conversation/1", 100, "unreachable", "release"), cond
-        assert condition.same(cond, COND) and cond["verified"]["onScreen"] is True, cond
-        assert "debuggable twin" in cond["conversation"]["seededBy"] and record["route"]["name"] == "seeded fixture"
-        assert record["conditions"]["networkCondition"] == "mac-unreachable" and not perfcore.check_record(record)
-        # the app read something else: the condition stands but is never compared
-        fake.ui_text = "Pair with your Mac"
-        with patch.object(android.Measure, "cold", fake_cold):
-            record, _ = perf.run_android(args, runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
-        assert record["condition"]["verified"]["onScreen"] is False
-        assert "not on screen" in condition.why_not_comparable(record["condition"], COND)
-        # --conversation as-installed is said in the record and never compared
-        loose, _ = perf.run_android(android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp,
-                                                 conversation="as-installed", network_condition="live"),
-                                    runner=fake, sleep=lambda s: None, log=quiet, host=lambda: {})
-        assert loose["condition"]["conversation"]["fixture"] == "as-installed" and loose["condition"]["mac"] == "reachable"
+            for key, missing, reason in (("paired", False, "Pair"), ("online", False, "connected"), ("chats", 0, "no chats")):
+                with patch.dict(status, {key: missing}):
+                    assert reason in raises(perfcore.Refused, run)
+            assert not any(c.startswith(("uninstall", "install", "am start", "run-as")) for c in fake.calls), fake.calls
+            record, failures_ = run()
+            assert not failures_ and record["build"]["package"] == "dev.richos.connect.perf"
+            assert record["phases"].get("cold-blank") == "The blank-screen check was not done on the phone."
+            assert "coldBlank" not in record["metrics"]
+            cond = record["condition"]
+            assert condition.same(cond, condition.for_chats("release", "test"))
+            assert cond["verified"]["onScreen"] and record["conditions"]["networkCondition"] == "live"
+            fake.ui_text = "Pair with your Mac"
+            assert run()[0]["condition"]["verified"]["onScreen"] is False
+
 
 
 @case("C4 a debuggable build without its bridge is seeded through run-as; --only never skips the seeding a condition depends on")
@@ -1970,19 +1969,12 @@ def _():
                                           write(tmp, "e.json", dict(retired, retired=[{"name": "x"}])))
 
 
-@case("C7 iOS: an iPhone's default without a stamp is refused untouched; as-installed states the Mac; merge and a pair refuse mixed conditions")
+@case("C7 iOS: an iPhone needs a stamp and the lab, merge and a pair refuse mixed conditions")
 def _():
     touched = []
     msg = raises(perfcore.Refused, ios.run_ios, ios_args(conversation="fixture"), runner=lambda cmd, **kw: touched.append(cmd))
     assert "seeded only for a stamped build" in msg and not touched, (msg, touched)
-    assert "--mac" in raises(perfcore.Refused, ios.run_ios, ios_args(mac=None), runner=devicectl_listing)
-    from unittest.mock import patch
-    sample = {**ios.launch_sample(launch_tables()), "trial": 1, "trace": "/t/launch-0001.trace", "exportAttempts": 5}
-    with tempfile.TemporaryDirectory() as d:
-        with patch.object(ios, 'trace_series', return_value=([sample], [], d)):
-            record, _ = ios.run_ios(ios_args(mac="unreachable"), runner=devicectl_listing)
-        assert record["condition"]["conversation"]["fixture"] == "as-installed" and record["condition"]["mac"] == "unreachable"
-        assert json.load(open(os.path.join(d, "series.json")))["condition"] == record["condition"]
+    assert "as-installed" in raises(perfcore.Refused, ios.run_ios, ios_args(mac=None), runner=devicectl_listing)
     cold, warm = bench_record(cold=p95_of(800.0)), bench_record(warm=p95_of(100.0), cond=other_condition(rows=40))
     with tempfile.TemporaryDirectory() as tmp:
         assert "different conditions" in raises(perfcore.Refused, benchmark.compare, [cold, warm], benchmark.load(bench_file(tmp)))
@@ -2328,7 +2320,7 @@ def _():
         own = {"session.json": b"the CEO's pairing", "history.json": b"the CEO's conversation"}
         fake.core = dict(own)
         fake.bad_signature = {twin}
-        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None, seed_twin=twin)
+        args = android_args(tmp, kind="physical", production=True, route="managed", only="seed", stamp=stamp, rows=None, seed_twin=twin)
         msg = raises(perfcore.Refused, keep_run, args, fake)
         assert "NOT uninstalled" in msg and "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in msg, msg
         assert not any(c.startswith("uninstall") for c in fake.calls), fake.calls
@@ -2343,15 +2335,10 @@ def _():
         own = {"session.json": b"the CEO's pairing", "history.json": b"the CEO's conversation"}
         fake.core = dict(own)
         fake.ui_text = "Perf probe 50: what is on my plate this afternoon?"
-        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None, seed_twin=twin)
-        cold = {"first": [500], "useful": [700], "rejected": [], "presentationSamples": []}
-
-        def fake_cold(self, trials, marker=None, physical=False):
-            seeded = dict(fake.core)  # what the app would have read while measured
-            assert seeded == condition.file_fixture(100), sorted(seeded)
-            return dict(cold, screenCheck={"composerOnScreen": True, "newestMessageOnScreen": True})
-        with patch.object(android.Measure, "cold", fake_cold):
+        args = android_args(tmp, kind="physical", production=True, route="managed", only="seed", stamp=stamp, rows=None, seed_twin=twin)
+        with patch.object(android, "write_core_files", wraps=android.write_core_files) as save:
             record, failures_ = keep_run(args, fake)
+            assert save.call_args.args[1] == condition.file_fixture(100)
         assert not any(c.startswith("uninstall") or "pm clear" in c for c in fake.calls), fake.calls
         assert record["savedState"]["restored"] is True and fake.core == own, (record["savedState"], sorted(fake.core))
         assert fake.installed == json.load(open(stamp))["sha256"] and not fake.debuggable, "the release build is back"
@@ -2364,7 +2351,7 @@ def _():
         own = {"session.json": b"the CEO's pairing", "history.json": b"the CEO's conversation"}
         fake.core = dict(own)
         SIGNER_OF[twin] = "b" * 64
-        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None, seed_twin=twin)
+        args = android_args(tmp, kind="physical", production=True, route="managed", only="seed", stamp=stamp, rows=None, seed_twin=twin)
         msg = raises(perfcore.Refused, keep_run, args, fake)
         assert "signed with a different key" in msg and "CEO's decision" in msg, msg
         assert not any(c.startswith(("uninstall", "install")) for c in fake.calls), fake.calls
@@ -2378,7 +2365,7 @@ def _():
         fake, stamp, twin = release_setup(tmp)
         own = {"session.json": b"the CEO's pairing", "history.json": b"the CEO's conversation"}
         fake.core = dict(own)
-        args = android_args(tmp, kind="physical", production=True, route="managed", only="cold", stamp=stamp, rows=None, seed_twin=twin)
+        args = android_args(tmp, kind="physical", production=True, route="managed", only="seed", stamp=stamp, rows=None, seed_twin=twin)
         with patch.object(android, "write_core_files", side_effect=perfcore.Unmeasurable("the write failed")):
             raises(perfcore.Unmeasurable, keep_run, args, fake)
         installs = [c for c in fake.calls if c.startswith(("uninstall", "install"))]
@@ -2487,13 +2474,18 @@ class FakePhone:
         if not no_state:
             os.makedirs(os.path.join(self.state, "Attachments"))  # empty: it must come back too
             os.makedirs(os.path.join(self.state, "Recordings"))
-            for name, data in (("state.json", b'{"the person\'s own":"pairing"}'), ("history.json", b'{"their":"history"}'),
-                               ("completion-budget.json", b"[]"), ("Recordings/kept.wav", b"RIFF voice")):
+            source = condition.chat_fixture()
+            book = json.loads(source["chats.json"])
+            book["showingList"] = True
+            mac = dict(origin="https://lab.example", deviceID="device-1", threadID="perf-thread", route="connect")
+            rows = json.loads(source["history.json"])["rows"]["perf-thread"]
+            self.written = {"state.json": json.dumps(dict(pairing="paired", mac=mac, book=book)).encode(),
+                            "history.json": json.dumps(dict(mac=mac, messages=rows)).encode()}
+            for name, data in {**self.written, "completion-budget.json": b"[]", "Recordings/kept.wav": b"RIFF voice"}.items():
                 with open(os.path.join(self.state, name), "wb") as f:
                     f.write(data)
         self.screen_ok, self.corrupt_seed, self.fail_restore, self.approval = screen_ok, corrupt_seed, fail_restore, approval
         self.running, self.puts, self.calls, self.env = True, 0, [], None
-        self.fixture_seen = self.written = None
 
     def now(self):
         return ios.tree_manifest(self.state) if os.path.isdir(self.state) else None
@@ -2562,20 +2554,6 @@ class FakePhone:
                 with open(os.path.join(self.state, "history.json"), "ab") as f:
                     f.write(b" ")
             return ok()
-        if cmd[0] == ios.RIOS and cmd[1] == "perf-seed":
-            fixture, expected, out = cmd[2], cmd[3], cmd[4]
-            files = {n: open(os.path.join(fixture, n), "rb").read() for n in sorted(os.listdir(fixture))}
-            self.fixture_seen = (files, expected)
-            os.makedirs(out)
-            self.written = {"state.json": b'{"schema":2,"seeded":true}', "history.json": b'{"messages":"100 rows"}'}
-            for name, data in self.written.items():
-                with open(os.path.join(out, name), "wb") as f:
-                    f.write(data)
-            import hashlib
-            sha = lambda b: hashlib.sha256(b).hexdigest()
-            return ok(json.dumps({"ok": True, "result": {
-                "fixture": "synthetic-conversation/1", "fixtureSha256": expected, "rows": json.loads(files["history.json"])["cursor"] // 2,
-                "fixtureFiles": {n: sha(b) for n, b in files.items()}, "written": {n: sha(b) for n, b in self.written.items()}}}))
         if cmd[:2] == [sys.executable, ios.PHONE_IOS] and cmd[2] == "approval":
             assert arg("--device") == HW, cmd
             return ok(json.dumps({"approvalExpected": self.approval, "why": "fixture forecast"}))
@@ -2635,8 +2613,8 @@ def run_phone(phone, tmp, trace=None, **over):
         sample = ({**ios.launch_sample(launch_tables())} if cls == "cold" else {**ios.return_sample(return_tables(), 717)})
         sample.update(trial=1, trace=os.path.join(d, "t.trace"), exportAttempts=1)
         return [sample], [], d
-    args = dict(device="test-device", conversation="fixture", mac=None, rows=None, cold=1, warm=1,
-                evidence_dir=os.path.join(tmp, "evidence"), stamp=over.pop("stamp", None) or phone_stamp(tmp))
+    args = dict(device="test-device", conversation="fixture", mac="reachable", rows=None, cold=1, warm=1,
+                lab=lab_fixture(tmp), evidence_dir=os.path.join(tmp, "evidence"), stamp=over.pop("stamp", None) or phone_stamp(tmp))
     args.update(over)
     with patch.object(ios, "trace_series", series), patch.object(ios, "evidence_root_ok", return_value=True), \
          patch.dict(os.environ, {"RICHOS_APPLE_TEAM": "ABCDEFGHIJ"}):
@@ -2644,26 +2622,30 @@ def run_phone(phone, tmp, trace=None, **over):
     return record, failed, seen
 
 
-@case("C13 iPhone: the app's own state is copied off, the app gets exactly Android's fixture, both series run on it, the row is checked on screen, and the phone's state comes back byte for byte")
+@case("C13 iPhone: the app's own state is copied off, the lab stream is verified, both series run on it, the row is checked on screen, and the phone's state comes back byte for byte")
 def _():
     with tempfile.TemporaryDirectory() as tmp:
         phone = FakePhone(tmp)
         before = phone.now()
         record, failed, seen = run_phone(phone, tmp)
-        files, expected = phone.fixture_seen
-        assert files == condition.file_fixture(100) and expected == COND["conversation"]["sha256"], sorted(files)
         # both series launched into exactly what perf-seed wrote, and nothing of the phone's own state
         want = ios.tree_manifest(phone._seed_dir())
         assert [c for c, _ in seen] == ["cold", "warm"] and all(state == want for _, state in seen), seen
         cond = record["condition"]
-        assert condition.same(cond, COND) and cond["build"] == "release" and condition.why_not_comparable(cond, COND) is None
+        assert condition.same(cond, condition.for_chats("release", "test")) and cond["build"] == "release" and condition.why_not_comparable(cond, condition.for_chats("release", "test")) is None
         assert "devicectl" in cond["conversation"]["seededBy"] and set(cond["conversation"]["files"]) == {"history.json", "state.json"}
-        assert cond["verified"]["onScreen"] is True and cond["verified"]["row"] == NEWEST_CEO, cond["verified"]
+        assert cond["verified"]["onScreen"] is True and cond["verified"]["row"] == "Quarterly numbers", cond["verified"]
         assert phone.env["RICHOS_IOS_DEVICE"] == HW and phone.env["RICHOS_APPLE_TEAM"] == "ABCDEFGHIJ"
         c = record["conditions"]
         assert c["savedStateRestored"] is True and c["ownStateBackup"]["entries"] == len(before) and c["seededState"]["entries"] == 2, c
-        assert record["route"]["name"] == "seeded fixture" and record["ranOnHardware"] and not failed, failed
+        assert record["route"]["name"] == "paired chat lab" and record["ranOnHardware"] and not failed, failed
+        assert record["phases"].get("cold-blank") == "The blank-screen check was not done on the phone."
+        assert "coldBlank" not in record["metrics"]
         assert set(record["metrics"]) == {"coldLaunchTraced", "warmResumeTraced"}  # the diagnostic's keys: never judged
+        metric = record["metrics"]["coldLaunchTraced"]
+        assert metric["samplesMs"] == [653.0] and metric["budget"]["budget"] == 1000
+        assert metric["startBoundary"] == "Initializing - Process Creation" and "presented" in metric["endBoundary"]
+        assert record["acceptance"]["verdict"] == "NOT VERIFIED" and "coldLaunch" not in record["metrics"]
         assert phone.now() == before, phone.now()  # the phone's own state, empty directory and recording included
         assert len(phone.copies_to()) == 2  # the seed, then the restore: nothing else was written
         # CEO 2026-10-03: his own RichConnect is never touched; every command on the phone names only the test copy
@@ -2694,7 +2676,7 @@ def _():
             if name == "corrupt":
                 assert not seen and record.get("condition") is None, "nothing is measured on a seed that did not read back"
             else:
-                assert "was not on screen" in condition.why_not_comparable(record["condition"], COND)
+                assert "was not on screen" in condition.why_not_comparable(record["condition"], condition.for_chats("release", "test"))
         # a real SIGTERM in the middle of the series: the restore runs before the run ends
         phone = FakePhone(tmp + "/term")
         before = phone.now()
@@ -2722,7 +2704,7 @@ def _():
     with tempfile.TemporaryDirectory() as tmp:
         for name, over, env, said in (
                 ("nostamp", {"stamp": None}, None, "stamped build"),
-                ("mac", {"mac": "reachable"}, None, "unreachable by construction"),
+                ("mac", {"mac": "reachable"}, None, "--lab"),
                 ("arg", {"app_arg": ["-x"]}, None, "launch argument"),
                 ("team", {}, {"RICHOS_APPLE_TEAM": ""}, "RICHOS_APPLE_TEAM"),
         ):
@@ -2747,7 +2729,7 @@ def _():
         assert ios.RUNNER_APP in raises(perfcore.Refused, run_phone, phone, noruner, stamp=phone_stamp(noruner, runner_app=False))
         assert phone.calls == []
         for name, phone, said in (("approval", FakePhone(tmp + "/approval", approval=True), "allow UI automation"),
-                                  ("empty", FakePhone(tmp + "/empty", no_state=True), "no saved state on this iPhone")):
+                                  ("empty", FakePhone(tmp + "/empty", no_state=True), "Pair the test app")):
             before = phone.now()
             assert said in raises(perfcore.Refused, run_phone, phone, tmp + "/" + name), name
             assert not phone.copies_to() and phone.now() == before, (name, phone.calls)
@@ -2894,6 +2876,94 @@ def _series(first, rest):
     return [first] + list(rest)
 
 
+@case("Physical starts have a hard end, including a launch the trace could not time")
+def physical_attempts():
+    from unittest.mock import Mock
+    for kind in ("cold", "warm"):
+        dev = Mock()
+        dev.pid.return_value = 22
+        m = android.Measure(dev)
+        m.foreground = Mock()
+        m.home = Mock()
+        starts = []
+
+        def attempt():
+            starts.append(len(starts) + 1)
+            if len(starts) == 7:
+                raise perfcore.Unmeasurable("no timestamp")
+            return {"launchState": "HOT" if kind == "warm" else "COLD", "totalMs": 100}, {"usefulMs": 110}
+
+        m.traced_launch = attempt
+        result = getattr(m, kind)(20, physical=True)
+        assert len(starts) == 20 and result["rejected"][0]["trial"] == 7, len(starts)
+        times = result["attempts"]
+        assert len(times) == 20 and times[6] is None
+        verdict = perfcore.series_verdict(kind, "android", times)
+        assert verdict["verdict"] == "INCOMPLETE" and "no verdict" in verdict["why"]
+        assert not m.foreground.called, "The paired app was already in front"
+        assert "20" in raises(perfcore.Refused, getattr(m, kind), 21, physical=True)
+        assert len(starts) == 20
+
+
+@case("Both iPhone series refuse a twenty-first start before launching anything")
+def physical_iphone_cap():
+    def unexpected(*a):
+        raise AssertionError("tried to launch")
+    assert "20" in raises(perfcore.Refused, ios.run_launch_series, 21, unexpected, unexpected, unexpected, unexpected)
+    assert "20" in raises(perfcore.Refused, ios.run_return_series, 21, unexpected, unexpected, unexpected, unexpected)
+    starts = []
+    samples = []
+    def launch():
+        starts.append(len(starts) + 1)
+        if len(starts) > 1:
+            samples.append({"requestToInputReadyMs": 100})
+    ios.run_return_series(20, lambda: None, launch, lambda: samples, lambda s: None, running=True)
+    assert len(starts) == 20
+
+
+@case("A paired, live phone on Chats is required before measuring either platform")
+def first_check():
+    import time
+    with tempfile.TemporaryDirectory() as tmp:
+        lab = {"origin": "https://lab.example", "activeStreams": 1, "connectedAt": int(time.time() * 1000),
+               "pairedDevices": 1, "chats": 20, "deviceId": "device-1",
+               "messages": json.loads(condition.chat_fixture()["history.json"])["rows"]["perf-thread"]}
+        path = write(tmp, "lab.json", lab)
+        status = dict(paired=True, online=True, companies=3, chats=20, cachedChats=1, largestCachedRows=100,
+                      showingList=True, originSha256=hashlib.sha256(lab["origin"].encode()).hexdigest())
+        assert condition.require_lab(path, status) == "Quarterly numbers"
+        for change, reason in ((dict(paired=False), "Pair"), (dict(online=False), "connected"),
+                               (dict(chats=0), "no chats"), (dict(showingList=False), "Open Chats"),
+                               (dict(companies=2), "3 companies"), (dict(originSha256="other"), "this lab"),
+                               (dict(largestCachedRows=99), "100 messages"), (dict(cachedChats=0), "100 messages")):
+            said = raises(condition.ConditionError, condition.require_lab, path, dict(status, **change))
+            assert reason in said and "\n" not in said, said
+        for change in (dict(connectedAt=0), dict(activeStreams=0), dict(messages=[]), dict(pairedDevices=0)):
+            write(tmp, "lab.json", dict(lab, **change))
+            assert raises(condition.ConditionError, condition.require_lab, path, status)
+
+
+@case("iPhone refuses an unpaired, empty or disconnected test app before termination or seeding")
+def _():
+    for label in ("unpaired", "empty", "offline", "wrong-device"):
+        with tempfile.TemporaryDirectory() as tmp:
+            phone = FakePhone(tmp)
+            saved = json.loads(phone.written["state.json"])
+            if label == "empty":
+                saved["book"]["chats"] = []
+            if label == "unpaired":
+                saved["pairing"] = "unpaired"
+            if label == "wrong-device":
+                saved["mac"]["deviceID"] = "other"
+            write(phone.state, "state.json", saved)
+            path = lab_fixture(tmp)
+            if label == "offline":
+                path = write(tmp, "offline.json", dict(json.load(open(path)), activeStreams=0))
+            msg = raises(perfcore.Refused, run_phone, phone, tmp, lab=path)
+            reason = {"empty": "no chats", "unpaired": "Pair", "offline": "connected", "wrong-device": "this lab"}
+            assert reason[label] in msg and "\n" not in msg and phone.running and not phone.copies_to(), (label, msg)
+
+
 @case("K1 cold standard (CEO 2026-10-03, §104): a slow start 3 fails AT start 3 and stops the series; start 1 is ignored; both phones' limits")
 def _():
     for plat, early, avg in (("ios", 800, 600), ("android", 1000, 900)):
@@ -3019,6 +3089,73 @@ def _():
         assert verdict["failedStart"] == 2 and state["n"] == 3, (verdict, state)  # setup + returns 1 and 2, nothing after
     finally:
         perfcore.WARM_STANDARD["ios"].update(saved)
+
+
+@case("An iPhone tap recording gives the blank verdict without another start")
+def _():
+    import blankstart
+    from unittest.mock import patch
+    for verdict in ("FAIL", "PASS"):
+        record = dict(metrics={}, phases={}, notMeasured=[])
+        steps = [dict(do="tap", ok=True, detail=dict(label=ios.ICON_LABEL, tapAt=10.1))]
+        with patch.object(blankstart, "recording_from_run", return_value=("launch.mp4", 10)), \
+             patch.object(blankstart, "iphone_cold_blank", return_value=dict(verdict=verdict)) as check:
+            assert ios.record_tap_blank(record, "run", steps, 1) == (verdict != "PASS")
+            check.assert_called_once_with("launch.mp4", 10, [(10.1, None)])
+            assert record["metrics"]["coldBlank"]["verdict"] == verdict
+
+
+@case("Untraced iPhone runs reuse the last cold launch and never award a verdict for a short series")
+def iphone_series():
+    import datetime
+    from unittest.mock import Mock
+    for count in (20, 5):
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = os.path.join(tmp, "seed")
+            os.mkdir(seed)
+            args = types.SimpleNamespace(launches=count, returns=count)
+            record = dict(metrics={}, phases={}, notMeasured=[])
+            events, logs, starts = [], [], []
+            running = False
+            year = datetime.datetime.now().year
+            state = Mock()
+            def stop():
+                nonlocal running
+                running = False
+            def copy(dest, stop=True):
+                assert not stop and running
+                os.makedirs(dest)
+                with open(os.path.join(dest, ios.TIMING_FILE), "w") as out:
+                    out.writelines(json.dumps(e) + "\n" for e in events)
+            def reader(cmd, stdout, **kw):
+                logs.append(stdout)
+                return Mock(poll=lambda: 0)
+            def launch(bundle):
+                nonlocal running
+                if bundle == ios.OTHER_APP_BUNDLE:
+                    assert running
+                    return
+                assert bundle == ios.TEST_BUNDLE
+                starts.append("warm" if running else "cold")
+                pid = min(len(starts), count)
+                at = datetime.datetime(year, 10, 3, 9) + datetime.timedelta(seconds=10 * len(starts))
+                ts = lambda ms: (at + datetime.timedelta(milliseconds=ms)).strftime("%b %d %H:%M:%S.%f")
+                us = lambda ms: ios.syslog_wall_us(ts(ms), year)
+                print(f'{ts(0)} SpringBoard(FrontBoard)[1] <Notice>: [FBSystemService][0xabc] Received request to open "{bundle}"', file=logs[-1], flush=True)
+                if not running:
+                    print(f"{ts(100)} {ios.APP_EXECUTABLE}[{pid}]", file=logs[-1], flush=True)
+                    events.append(dict(e="process", wallUs=us(100), startUs=us(50), pid=pid))
+                events.append(dict(e="input-ready", wallUs=us(410), pid=pid))
+                running = True
+            state.stop, state.read = stop, copy
+            for fn in (ios._launch_series, ios._return_series):
+                assert not fn(args, record, state, seed, tmp, "test", tmp, types.SimpleNamespace(launch=launch),
+                              reader, lambda s: None), record
+            assert starts == ["cold"] * count + ["warm"] * count and state.put.call_count == 1
+            for key in ("coldStandard", "warmStandard"):
+                verdict = record["metrics"][key]
+                assert verdict["startsMs"] == [None] + [410] * (count - 1), verdict
+                assert verdict["verdict"] == ("PASS" if count == 20 else "INCOMPLETE"), verdict
 
 
 @case("K7 the warm series' mid-series timing read never terminates the app: devicectl sees no `process terminate` between returns (a stop would make the next return a relaunch)")

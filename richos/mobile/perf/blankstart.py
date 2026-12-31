@@ -207,14 +207,14 @@ def iphone_starts(recording, started_at, launches, decode=blank.decode):
 LEAVE_STEPS = ("home", "terminate")
 
 
-def launches_from_steps(lines):
+def launches_from_steps(lines, label=LABEL):
     """(tap, leave) per tap on the RichConnect icon in a phone-ios.py step log (steps.jsonl): the tap
     step's `tapAt`, and the start of the next Home or terminate step (None when there is none)."""
     steps = [json.loads(line) for line in lines if line.strip()]
     launches = []
     for k, s in enumerate(steps):
         detail = s.get("detail") or {}
-        if s.get("do") == "tap" and detail.get("label") == LABEL and s.get("ok") and detail.get("tapAt"):
+        if s.get("do") == "tap" and detail.get("label") == label and s.get("ok") and detail.get("tapAt"):
             leave = next((n["start"] for n in steps[k + 1:] if n.get("do") in LEAVE_STEPS), None)
             launches.append((float(detail["tapAt"]), leave))
     return launches

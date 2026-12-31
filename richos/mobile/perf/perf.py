@@ -504,6 +504,18 @@ def run_android(args, runner=None, sleep=None, host=None, touch=None, log=None, 
     return record, failures
 
 
+def android_lab(args, runner):
+    """Read a resumed test copy. This CLI never starts the app."""
+    try:
+        result = runner([os.path.join(HERE, "../native-android/bin/lab-state"), "--adb", args.adb, "--serial", args.serial],
+                        capture_output=True, text=True, timeout=30, check=True)
+        return condition.require_lab(args.lab, json.loads(result.stdout))
+    except condition.ConditionError as error:
+        raise Refused(str(error)) from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Refused("Open the paired test app and wait for Chats to load.") from None
+
+
 def measure_android(args, dev, stamp, keeper, host, log, popen=None):
     """The measurement inside run_android's save-and-restore. `popen` is the cold-blank phase's
     screen recorder (blankstart.android_cold_blank), replaceable for the suite like `runner`."""
@@ -512,6 +524,21 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
     conversation = getattr(args, "conversation", "fixture")
     mac = getattr(args, "mac", "unreachable")
     twin = getattr(args, "seed_twin", None)
+    live = args.kind == "physical" and args.only != "seed"
+    if args.kind == "physical" and conversation == condition.AS_INSTALLED:
+        raise Refused("A physical phone needs the paired lab fixture. Remove --conversation as-installed.")
+    if live:
+        if not getattr(args, "lab", None) or mac != "reachable":
+            raise Refused("Pair the test app with the lab Mac and use --mac reachable --lab PATH.")
+        if twin or not args.production or args.network_condition != "live" or args.rows not in (None, 100):
+            raise Refused("Use the paired release test app with --production and 100 messages, without --seed-twin.")
+        phases = set(args.only.split(",")) if args.only else None
+        cold = args.cold if not phases or "cold" in phases else 0
+        warm = args.warm if not phases or "warm" in phases else 0
+        blank = args.blank_starts if not phases or phases.intersection({"cold", "cold-blank"}) else 0
+        perfcore.phone_start_budget(cold, warm)
+        perfcore.phone_start_budget(blank, 0)
+        perfcore.phone_start_budget(cold + blank, warm)
     if conversation == "fixture" and twin:
         if mac != "unreachable":
             raise Refused("the seeded conversation's pairing names a host that never resolves: the Mac is unreachable "
@@ -524,13 +551,15 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
                                              stamp.get("sha256"), scratch, log)
     build, device, uid = android_identity(dev, stamp, args.kind)
     plan = None
-    if conversation == "fixture":
+    if live:
+        plan = "lab"
+    elif conversation == "fixture":
         if twin:
             plan = "twin"
         elif not build["debuggable"]:
             raise Refused("a release build is measured under the seeded condition only through its debuggable twin: "
                           "--seed-twin <debug APK of the same commit, signed with the same key> (the app's saved state "
-                          "is saved first and put back after the run), or --conversation as-installed, whose record is never compared")
+                          "is saved first and put back after the run)")
         elif not args.production:
             plan = "bridge"
         else:
@@ -552,7 +581,7 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
     if only is not None and plan:
         only.add("seed")  # the condition is this run's own seeding, never an earlier run's
     if only is not None and "cold" in only:
-        only.add("cold-blank")  # a cold run always records the screen from the tap (blankstart.py)
+        only.add("cold-blank")  # include any requested recordings in a cold run (blankstart.py)
     failures = 0
 
     lost = []
@@ -611,7 +640,12 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
         conditions = {"theme": args.theme, "systemNightModeBefore": night,
                       "productionControls": args.production, "networkCondition": network}
         rows, marker, cond = None, None, None
-        if plan == "bridge":
+        if plan == "lab":
+            marker = android_lab(args, dev.runner)
+            cond = condition.for_chats(configuration, "paired lab stream verified by the resumed release test app")
+            conditions.update(fixture=condition.CHAT_FIXTURE, history=condition.FILE_DEFAULT_ROWS)
+            record["phases"]["seed"] = "measured"
+        elif plan == "bridge":
             rows = args.rows or condition.BRIDGE_DEFAULT_ROWS
             seeded = phase("seed", lambda: m.seed(rows, transport))
             if seeded:
@@ -663,6 +697,8 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
                                            "RichCore.commit as production but not through the production JsonFile port")
                            if bridge else "production"}
 
+        if live:
+            record["route"] = {"name": args.route, "detail": "paired chat lab", "persistence": "production"}
         cold = phase("cold", lambda: m.cold(args.cold, marker, physical=args.kind == "physical"))
         if cold and cond is not None and cold.get("screenCheck") is not None:
             cond["verified"] = {"row": marker, "onScreen": cold["screenCheck"]["newestMessageOnScreen"]}
@@ -675,7 +711,7 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
                 cold["useful"], "coldLaunch", firstFrameMs=cold["first"], firstFrameStats=perfcore.stats(cold["first"]),
                 rejected=cold["rejected"], screenCheck=cold["screenCheck"], presentationSamples=cold.get("presentationSamples", []))
         if cold and args.kind == "physical":  # §104: the cold-start standard, judged from the series (perfcore.COLD_STANDARD)
-            record["metrics"]["coldStandard"] = perfcore.cold_verdict("android", cold["useful"])
+            record["metrics"]["coldStandard"] = perfcore.cold_verdict("android", cold.get("attempts", cold["useful"]))
         if args.blank_starts and (runner is None or popen is not None):  # a scripted adb scripts its recorder too
             import blankstart  # the no-blank-screen check (CEO 2026-10-02): its own module, limit in blank.py
             cb = phase("cold-blank", lambda: blankstart.android_cold_blank(
@@ -698,7 +734,8 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
                     rejected=spot["rejected"])
 
         def front_then_idle():
-            m.foreground()
+            if not live:
+                m.foreground()
             dev.sleep(args.settle)
             return m.idle(args.idle_seconds)
         idle = {}
@@ -731,7 +768,7 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
                 firstRecreation=warm["firstRecreation"], rejected=warm["rejected"], presentationSamples=warm.get("presentationSamples", []))
             if args.kind == "physical":  # the warm standard (perfcore.WARM_STANDARD); an unset limit is said loudly
                 try:
-                    record["metrics"]["warmStandard"] = perfcore.warm_verdict("android", warm["samples"])
+                    record["metrics"]["warmStandard"] = perfcore.warm_verdict("android", warm.get("attempts", warm["samples"]))
                 except perfcore.LimitNotSet as exc:
                     record["metrics"]["warmStandard"] = {"verdict": "LIMIT NOT SET", "why": str(exc), "method": "the warm-start standard has placeholder limits"}
 
@@ -811,6 +848,8 @@ def measure_android(args, dev, stamp, keeper, host, log, popen=None):
                     "Mac's CPU circuit breaker (3 cores for 10 s, sampled every 2 s)",
             "waits": len(waits), "totalWaitSeconds": round(sum(w["waitedSeconds"] for w in waits), 1),
             "notQuiet": sum(1 for w in waits if w.get("quiet") is False)}
+    if live:
+        perfcore.note_missing_blank_check(record)
     record["notMeasured"].extend(android_gaps(record, args))
     samples = len((record["metrics"].get("coldLaunch") or {}).get("samplesMs") or [])
     record["acceptance"] = perfcore.acceptance(args.kind, not build["debuggable"], samples)
@@ -877,12 +916,12 @@ def parse_args(argv):
     a.add_argument("--stamp", help="the build stamp (perf.py stamp) of the installed APK")
     a.add_argument("--expect-commit", help="refuse unless the installed build was made, clean, from this commit")
     a.add_argument("--out", help="write the record here (default stdout)")
-    a.add_argument("--only", help="comma-separated phases: seed,cold (with cold-blank),cold-blank,cold-live,idle-conversation,idle-settings,"
+    a.add_argument("--only", help="comma-separated phases: seed,cold (with cold-blank when requested),cold-blank,cold-live,idle-conversation,idle-settings,"
                                   "warm,scroll,tap,typing,streaming,background,idle-pairing")
     a.add_argument("--cold", type=int, default=20)
-    a.add_argument("--blank-starts", type=int, default=10,
+    a.add_argument("--blank-starts", type=int, default=None,
                    help="cold starts from a tap on the home-screen icon, screen-recorded and judged by blank.py "
-                        "(phase cold-blank, run with cold; 20 or more are judged by p95, fewer by the median; 0 skips)")
+                        "(phase cold-blank, run with cold; 20 or more are judged by p95, fewer by the median; default 0 on phones and 10 on emulators)")
     a.add_argument("--live-spot-check", type=int, default=3)
     a.add_argument("--warm", type=int, default=20)
     a.add_argument("--away", type=float, default=2.0)
@@ -892,14 +931,15 @@ def parse_args(argv):
     a.add_argument("--background-seconds", type=float, default=60.0)
     a.add_argument("--background-settle", type=float, default=5.0)
     a.add_argument("--settle", type=float, default=2.0)
+    a.add_argument("--lab", help="paired chat lab.json for a physical phone")
     a.add_argument("--conversation", choices=("fixture", AS_INSTALLED), default="fixture",
                    help="fixture (default): seed the made-up conversation and record the condition (condition.py); "
-                        "as-installed: measure whatever the app holds, recorded as uncontrolled and never compared")
+                        "as-installed is available only on an emulator")
     a.add_argument("--rows", "--history", dest="rows", type=int, default=None,
                    help=f"rows in the seeded conversation (default {condition.FILE_DEFAULT_ROWS} seeded into the app's files, "
                         f"{condition.BRIDGE_DEFAULT_ROWS} through the Debug bridge: the counts the benchmarks were taken with)")
     a.add_argument("--mac", choices=condition.MAC_STATES, default="unreachable",
-                   help="the Mac's state while measured (default unreachable; reachable only through the Debug bridge)")
+                   help="use reachable with --lab on a phone or choose the scripted Mac state on a Debug emulator")
     a.add_argument("--seed-twin", metavar="DEBUG_APK",
                    help="seed a release build through its debuggable twin (same commit, SAME SIGNING KEY): `adb install -r` "
                         "the twin over the app (data kept), write the fixture with run-as, `install -r` the stamped release APK "
@@ -957,17 +997,14 @@ def parse_args(argv):
                    help="an argument for the app's launches (a Debug fixture on a simulator; none on a phone)")
     i.add_argument("--background-seconds", type=float, default=60.0)
     i.add_argument("--background-settle", type=float, default=5.0)
+    i.add_argument("--lab", help="paired chat lab.json for a physical phone")
     i.add_argument("--conversation", choices=("fixture", AS_INSTALLED), default="fixture",
-                   help="fixture (default): Android's made-up conversation written as the app's saved state (rios "
-                        "perf-seed), on a simulator into its data container, on an iPhone with devicectl after a copy of "
-                        "the phone's own state is taken; checked on screen after the launches; the app's own state put "
-                        "back and read back after. as-installed: whatever the app holds, recorded as uncontrolled and "
-                        "never compared")
+                   help="fixture (default) uses the paired lab on a phone or the offline seed on a simulator. "
+                        "as-installed is available only on a simulator.")
     i.add_argument("--rows", type=int, default=None,
                    help=f"rows in the seeded conversation (default {condition.FILE_DEFAULT_ROWS}, Android's benchmark count)")
     i.add_argument("--mac", choices=condition.MAC_STATES,
-                   help="the Mac's state while measured: unreachable by construction when seeded; with --conversation "
-                        "as-installed, as the operator set it")
+                   help="use reachable with --lab on a phone. The simulator fixture is unreachable.")
     i.add_argument("--benchmark", help="the benchmark file the record is judged against (default: the private benchmark file, see benchmark.py)")
     ir = sub.add_parser("ios-restore", help="put an iPhone app's own saved state back from the copy a killed seeded run kept")
     ir.add_argument("--device", required=True, help="the iPhone the copy was taken from")
@@ -1007,7 +1044,10 @@ def parse_args(argv):
     dc.add_argument("--declared-by", required=True)
     dc.add_argument("--date", help="default today (UTC)")
     dc.add_argument("--out", help="write the declaration here (default stdout); keep it private beside the benchmark file")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.cmd == "android" and args.blank_starts is None:
+        args.blank_starts = 0 if args.kind == "physical" else 10
+    return args
 
 
 def default_evidence_dir(out):
