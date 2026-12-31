@@ -5523,7 +5523,7 @@ dependencies = [
 
 [[package]]
 name = "richos-tauri"
-version = "1.4.1"
+version = "1.4.1-nightly.20261231.193"
 dependencies = [
  "base64 0.22.1",
  "block2",
