@@ -102,6 +102,100 @@ class PhoneChatsTest {
         }
     }
 
+    private suspend fun RichCore.openLease() {
+        frame("hello", JsonObject(hello + mapOf(
+            "capabilities" to JsonArray(listOf("text", "chats", "attachments").map(::JsonPrimitive)),
+            "attachment_limits" to JsonObject(emptyMap()),
+            "thread_id" to JsonPrimitive("thr_lease"),
+        )))
+        dispatch(Action.SelectThread("thr_lease"))
+    }
+
+    private suspend fun RichCore.event(name: String, json: String) = frame(name, Json.parseToJsonElement(json))
+
+    @Test fun replyFinishesBehindAnUnsentNewChat() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        core.dispatch(Action.Network(true))
+        core.event("message", """{"id":"reply","thread_id":"thr_lease","cursor":11,"role":"rich","complete":false}""")
+        core.dispatch(Action.NewChat("north"))
+        core.dispatch(Action.Compose("draft"))
+        core.event("delta", """{"message_id":"reply","thread_id":"thr_lease","cursor":11,"text":"Unit"}""")
+        core.event("message", """{"id":"reply","thread_id":"thr_lease","cursor":11,"role":"rich","text":"Unit 4B","complete":true}""")
+        assertTrue(Transcript.of(core.state).isEmpty())
+        assertEquals("draft", core.state.draft)
+        val lease = core.dispatch(Action.SelectThread("thr_lease"))
+        assertEquals("Unit 4B", Transcript.of(lease).single().text)
+        assertTrue(lease.messages.single().complete)
+    }
+
+    @Test fun sentJustBeforeThePenAppearsOnlyOnceAfterTheEcho() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        core.dispatch(Action.Compose("once"))
+        core.dispatch(Action.Send)
+        val id = core.state.outbox.single().clientId
+        core.dispatch(Action.NewChat("lumen"))
+        core.dispatch(Action.Network(true))
+        core.event("message", """{"id":"row","client_id":"$id","thread_id":"thr_lease","cursor":1,"role":"ceo","text":"once"}""")
+        assertTrue(Transcript.of(core.state).isEmpty())
+        assertEquals("thr_lease", dev.export().receipts.single().threadId)
+        assertEquals(listOf(id), dev.export().calls)
+        assertEquals("once", Transcript.of(core.dispatch(Action.SelectThread("thr_lease"))).single().text)
+    }
+
+    private val file = Attachment("file", "note.pdf", "application/pdf", 4, "a".repeat(64))
+
+    @Test fun sharesLeaveTheOpenNewChatAlone() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        core.dispatch(Action.NewChat("north"))
+        core.dispatch(Action.Compose("draft"))
+        core.dispatch(Action.Share("t", "thr_lease", "words", companyId = "lumen"))
+        core.dispatch(Action.Share("f", "thr_lease", "note", listOf(file), "lumen"))
+        assertEquals("draft", core.state.draft)
+        assertTrue(Transcript.of(core.state).isEmpty())
+        assertEquals(listOf("thr_lease", "thr_lease"), core.state.outbox.map {
+            Json.parseToJsonElement(it.wire!!).jsonObject.getValue("thread_id").jsonPrimitive.content
+        })
+        val lease = core.dispatch(Action.SelectThread("thr_lease"))
+        assertEquals(listOf("words", "note"), Transcript.of(lease).map { it.text })
+    }
+
+    @Test fun anotherChatsLiveReplyIsThereWhenOpenedOffline() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        core.dispatch(Action.Network(true))
+        core.frame("recent", vectors.getValue("recent").jsonObject.getValue("frame").jsonObject.getValue("data"))
+        core.event("message", """{"id":"reply","thread_id":"thr_catalog","cursor":13,"role":"rich","text":"Delivered."}""")
+        core.event("chats", """{"chats":[{"id":"thr_catalog","title":"Spring catalog reorder","company_id":"north","last_at":"2026-12-29T16:00:00Z","last_words":"Delivered.","state":"new"}]}""")
+        core.dispatch(Action.Network(false))
+        assertTrue(Transcript.of(core.state).isEmpty())
+        val catalog = core.dispatch(Action.SelectThread("thr_catalog"))
+        assertEquals("Delivered.", Transcript.of(catalog).last().text)
+    }
+
+    @Test fun removingARefusedFirstMessageLetsTheNextOneCreateTheChat() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        core.dispatch(Action.Network(true))
+        core.dispatch(Action.NewChat("lumen"))
+        // The test transport refuses attachments permanently and accepts text.
+        core.dispatch(Action.SendAttachments(listOf(file)))
+        val refused = core.state.outbox.single()
+        assertEquals(OutboxState.BLOCKED, refused.state)
+        core.dispatch(Action.Discard(refused.clientId))
+        core.dispatch(Action.ChooseCompany("north"))
+        core.dispatch(Action.Compose("replacement"))
+        val state = core.dispatch(Action.Send)
+        assertTrue(state.outbox.isEmpty())
+        assertEquals("north", state.currentChat?.companyId)
+        assertFalse(state.currentChat!!.local)
+        assertEquals("replacement", dev.export().receipts.single().text)
+    }
+
     @Test fun everyListChangeIsIdempotent() = runTest {
         val dev = DevRuntime.create()
         val core = dev.core
