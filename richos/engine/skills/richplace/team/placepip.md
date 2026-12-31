@@ -17,7 +17,7 @@ In the animatic, block the performance on articulated proxies. After the action 
 
 For a skinned adult performance, `performers.js` and the `human` stock group provide fitted clothes, a skeleton, fingers and inverse kinematics. See PRODUCTION.md for the interface. Fit the character and inspect the required angles before using it in a final shot.
 
-Use `cloth.js` from the project starter for drape and body contact. Set pin trajectories from the rig, then sample the cached deformation at the same time as the skeleton in `trace.js`. Check around the joints at the extremes of the move.
+Use `cloth.js` from the project starter for drape and body contact. Set pin trajectories from the rig, then sample the cached deformation at the same scene time as the skeleton in every render pass. Check around the joints at the extremes of the move.
 
 Anchor contact in scene coordinates. Track the moving contact point against the surface through approach, load and release. Coordinate cast and contact shadows with Cole through Stan. Inspect eyes, fingers, fabric, support and reflections across the move at delivery size. Give Max the rig and action and identify any performance the available assets cannot support.
 

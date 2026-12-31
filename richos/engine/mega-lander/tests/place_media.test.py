@@ -91,6 +91,7 @@ sys.stdout.buffer.write(bytes([187,62,42,255])*options["width"]*options["height"
             reader.write_text("""#!/usr/bin/env python3
 import json,sys
 request=json.load(sys.stdin)
+assert request["trace"] is False
 assert request["fps"]==30 and request["frames"]==5400
 assert len(request["files"]["data"])>24*1024*1024
 """)
