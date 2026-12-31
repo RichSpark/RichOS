@@ -42,6 +42,18 @@ A CONTROL: run against a build without the 2026-11-14 change (same pin, same com
 fails at `after` with "the setup sheet came up", which is the CEO's screenshot.
   quit       the next app quit by its pid and gone from the guest's process table
 
+THE OLD ENGINES (--old-engines N, 2026-12-31: 47 of them, 21 GB, on one Mac). Before the update the
+walk puts N earlier copies beside the installed engine, clones named as setup.rs's swap names them:
+one holds a file the user wrote, one is the working folder of a running process, and a retired
+skill's link leads from the installed engine through one copy into another. Then, after `after`:
+  old-engines  only the engine this update replaced and the copy in use are left, and the user's file
+             is in "Saved from earlier RichOS versions"; the process ends, the app is started again
+             and the last one goes too; a message sent then is answered
+
+--local-engine ASSET serves this branch's own engine asset (make-engine-asset.sh) to the app's own
+download, for a next bundle pinned to https://127.0.0.1:8443/engine.tar.gz (branch-bundle.sh
+--engine-url): a server in the guest, and a .curlrc in the walk's home that accepts its certificate.
+
 Evidence: <out>/report.json, the frames, <out>/from.log and <out>/next.log. Exit 0 only when every
 step passes. run-walk.py's stop.sh quits whatever instance is recorded and removes the guest.
 """
@@ -54,6 +66,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -75,6 +88,16 @@ FAILED = '[richos] engine update FAILED'
 REPLY_WORDS = 'Reply with one word: received.'
 TO_MODEL = 'reply timing: visible input sent to the model'  # native.rs, once per turn sent
 SWAPPED = '[richos] setup: engine '
+LOCAL_ENGINE = 'https://127.0.0.1:8443/engine.tar.gz'
+SAVED = 'Saved from earlier RichOS versions'
+SERVE = """import http.server, os, ssl, sys
+os.chdir(sys.argv[1])
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 8443), http.server.SimpleHTTPRequestHandler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain('cert.pem', 'key.pem')
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+"""
 
 
 def voice_asked_after_swap(text):
@@ -104,6 +127,8 @@ class EngineUpdateWalk(new_user.NewUserWalk):
     def __init__(self, a):
         super().__init__(a)
         self.stamp = self.home + '/Library/Application Support/RichOS/engine/INSTALLED-FROM'
+        self.engines = self.home + '/Library/Application Support/RichOS'
+        self.next_app = None
         self.next_log = None
         self.next_pid = None
 
@@ -129,11 +154,93 @@ class EngineUpdateWalk(new_user.NewUserWalk):
         app = guest(self.vm, 'find ' + shlex.quote(guest_dir) + ' -maxdepth 1 -name "*.app" -type d -print').splitlines()
         if not app:
             raise StepFailed('the next bundle holds no .app')
+        if self.a.local_engine:
+            self.serve_engine()
+        if self.a.old_engines:
+            self.make_old_engines()
         # relaunch() quits the recorded FROM app by its pid first (quit_app), then starts this one.
         # RICHOS_ENGINE_DIR empty is unset to the app (engine.rs and setup.rs drop a blank one).
         started = relaunch(self.vm, app[0], {'RICHOS_ENGINE_DIR': ''})
-        self.next_log, self.next_pid = started['log'], started['pid']
+        self.next_app, self.next_log, self.next_pid = app[0], started['log'], started['pid']
         return {'app': app[0], 'pid': self.next_pid, 'log': self.next_log}
+
+    def serve_engine(self):
+        """This branch's engine asset over https in the guest, and the walk's home told to accept it."""
+        site = self.payload + '/engine-site'
+        guest(self.vm, 'mkdir -p ' + shlex.quote(site))
+        new_user.command([HERE / 'guest.sh', self.vm, '--push', self.a.local_engine, site + '/engine.tar.gz'], 600)
+        serve = self.out / 'serve.py'
+        serve.write_text(SERVE)
+        new_user.command([HERE / 'guest.sh', self.vm, '--push', serve, site + '/serve.py'], 60)
+        # The delivered Python: a guest has no other. Its engine is the one the update moves aside.
+        python = self.engines + '/engine/runtime/python/bin/python3'
+        guest(self.vm, 'cd {s} && openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem '
+              '-days 2 -subj /CN=127.0.0.1 2>/dev/null && printf "insecure\\n" > {h}/.curlrc && '
+              '(nohup {p} -B serve.py {s} > serve.log 2>&1 < /dev/null &)'.format(
+                  s=shlex.quote(site), h=shlex.quote(self.home), p=shlex.quote(python)))
+        for _ in range(20):
+            if guest(self.vm, 'curl -ksI ' + LOCAL_ENGINE + ' | head -1 || true'):
+                return
+            time.sleep(.5)
+        raise StepFailed('the engine server did not start: ' + guest(self.vm, 'cat ' + shlex.quote(site + '/serve.log')))
+
+    def make_old_engines(self):
+        """N earlier copies beside the installed engine, oldest last (see THE OLD ENGINES above)."""
+        copies = ['engine.previous.' + str(uuid.uuid4()) for _ in range(self.a.old_engines)]
+        lines = ['set -e', 'cd ' + shlex.quote(self.engines)]
+        for n, name in enumerate(copies):
+            lines += ['cp -Rcp engine ' + name,
+                      'touch -t $(date -v-%dd +%%Y%%m%%d%%H%%M.%%S) %s/INSTALLED-FROM' % (n + 1, name)]
+        his, busy, near, far = copies[1:5]
+        lines += ['mkdir -p {0}/ceo-wiki && echo "my own notes" > {0}/ceo-wiki/walk-notes.md'.format(his),
+                  'mkdir -p {0}/app/skills/walk-retired && echo helper > {0}/app/skills/walk-retired/tool'.format(far),
+                  'ln -s "$PWD/{0}/app/skills/walk-retired" {1}/app/skills/walk-retired'.format(far, near),
+                  'ln -s "$PWD/{0}/app/skills/walk-retired" engine/app/skills/walk-retired'.format(near),
+                  'cd {0} && (nohup sleep 7200 > /dev/null 2>&1 < /dev/null & echo $!)'.format(busy)]
+        self.busy, self.busy_pid = busy, int(guest(self.vm, '\n'.join(lines), 600).split()[-1])
+        self.made = copies
+
+    def old_engines_on_disk(self):
+        return guest(self.vm, 'cd ' + shlex.quote(self.engines) + ' && ls -d engine.previous.* 2>/dev/null || true').split()
+
+    def wait_for_old_engines(self, left, seconds=180):
+        """Wait until only the engine this update replaced and `left` remain; the seconds it took."""
+        began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            now = self.old_engines_on_disk()
+            if [n for n in now if n in self.made] == left and len(now) == len(left) + 1:
+                return round(time.monotonic() - began, 1)
+            time.sleep(2)
+        raise StepFailed('after %d s these copies are there: %s; expected the replaced engine and %s'
+                         % (seconds, now, left))
+
+    def old_engines(self):
+        first = self.wait_for_old_engines([self.busy])
+        sweeps = [l for l in self.read_log(self.next_log).splitlines() if 'cleanup at' in l]
+        saved = guest(self.vm, 'cd {0} && find {1} -type f -exec cat {{}} +'.format(
+            shlex.quote(self.engines), shlex.quote(SAVED)))
+        if 'my own notes' not in saved:
+            raise StepFailed("the user's file was not saved: %r" % saved)
+        guest(self.vm, 'kill %d' % self.busy_pid)
+        started = relaunch(self.vm, self.next_app, {'RICHOS_ENGINE_DIR': ''})
+        self.next_log, self.next_pid = started['log'], started['pid']
+        again = self.wait_for_old_engines([])
+        end = time.monotonic() + 60
+        while time.monotonic() < end and not self.by_id('home-enter'):
+            time.sleep(1)
+        self.ax('click', '--id', 'home-enter', '--first')
+        time.sleep(3)
+        words = 'Reply with one word: here.'
+        outcome, _ = self.send(words, 'reply-after-cleanup', self.a.turn_within)
+        text = self.read_log(self.next_log)
+        (self.out / 'relaunched.log').write_text(text)
+        if not outcome or outcome.get('state') != 'completed' or not outcome.get('rich_wrote'):
+            raise StepFailed('Rich did not answer after the cleanup: ' + json.dumps(outcome))
+        return {'made': len(self.made), 'gone_after_update_s': first, 'last_gone_after_start_s': again,
+                'left': self.old_engines_on_disk(), 'saved': saved.strip(), 'reply': outcome,
+                'sweeps': sweeps + [l for l in text.splitlines() if 'cleanup at' in l],
+                'reaper_log': guest(self.vm, "grep -h 'class=app-old-engine' " + shlex.quote(self.home)
+                                    + '/.claude/state/scratch-reaper.log || true').splitlines()}
 
     def send(self, words, name, seconds):
         """new-user-walk.py's send: typed with real keys and sent with ONE Return, as a person
@@ -289,14 +396,20 @@ def main():
     p.add_argument('--next-sha256', required=True, help="the next build's engine pin digest")
     p.add_argument('--within', type=float, default=1200, help='seconds for first setup, and for the update')
     p.add_argument('--turn-within', type=float, default=240, help='seconds for the message sent during the install')
+    p.add_argument('--local-engine', type=Path, help='the engine asset to serve at ' + LOCAL_ENGINE)
+    p.add_argument('--old-engines', type=int, default=0, metavar='N',
+                   help='put N earlier engine copies in place before the update and check the cleanup (5 or more)')
     a = p.parse_args()
+    if a.old_engines and a.old_engines < 5:
+        p.error('--old-engines needs 5 or more: the newest, one with a file, one in use and two linked')
+    steps = STEPS[:-1] + ['old-engines'] * bool(a.old_engines) + STEPS[-1:]
     a.from_sha256, a.next_sha256 = a.from_sha256.lower(), a.next_sha256.lower()
     if a.from_sha256 == a.next_sha256:
         p.error('the two builds pin the same engine, so there is no update to walk')
     walk = EngineUpdateWalk(a)
     report = {'vm': a.vm, 'expect_sha': a.expect_sha, 'steps': []}
     ok = True
-    for step in STEPS:
+    for step in steps:
         began = time.monotonic()
         row = new_user.run_step(walk, step)
         ok = ok and row['outcome'] == 'PASS'
@@ -306,7 +419,7 @@ def main():
         print(f"{step}: {row['outcome']}" + (f" — {row.get('detail')}" if row['outcome'] != 'PASS' else ''), flush=True)
         if not ok:
             break
-    report['complete'] = [row['step'] for row in report['steps']] == STEPS
+    report['complete'] = [row['step'] for row in report['steps']] == steps
     (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     return 0 if ok else 1
 
