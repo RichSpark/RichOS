@@ -48,7 +48,8 @@ one holds a file the user wrote, one is the working folder of a running process,
 skill's link leads from the installed engine through one copy into another. Then, after `after`:
   old-engines  only the engine this update replaced and the copy in use are left, and the user's file
              is in "Saved from earlier RichOS versions"; the process ends, the app is started again
-             and the last one goes too; a message sent then is answered
+             and the last one goes too; a message sent then is answered. A pass is bounded, so the
+             app is started again while a pile is still going down, each time with fewer left
 
 --local-engine ASSET serves this branch's own engine asset (make-engine-asset.sh) to the app's own
 download, for a next bundle pinned to https://127.0.0.1:8443/engine.tar.gz (branch-bundle.sh
@@ -203,28 +204,38 @@ class EngineUpdateWalk(new_user.NewUserWalk):
     def old_engines_on_disk(self):
         return guest(self.vm, 'cd ' + shlex.quote(self.engines) + ' && ls -d engine.previous.* 2>/dev/null || true').split()
 
-    def wait_for_old_engines(self, left, seconds=180):
-        """Wait until only the engine this update replaced and `left` remain; the seconds it took."""
-        began = time.monotonic()
-        while time.monotonic() - began < seconds:
-            now = self.old_engines_on_disk()
-            if [n for n in now if n in self.made] == left and len(now) == len(left) + 1:
-                return round(time.monotonic() - began, 1)
-            time.sleep(2)
-        raise StepFailed('after %d s these copies are there: %s; expected the replaced engine and %s'
-                         % (seconds, now, left))
+    def start_again(self):
+        self.old_logs.append(self.read_log(self.next_log))
+        started = relaunch(self.vm, self.next_app, {'RICHOS_ENGINE_DIR': ''})
+        self.next_log, self.next_pid = started['log'], started['pid']
+
+    def wait_for_old_engines(self, left, starts=4):
+        """Until only the engine this update replaced and `left` remain. A pass is bounded, so a pile
+        may take several starts: each one that is needed must leave fewer than the one before."""
+        before = None
+        for _start in range(starts):
+            end = time.monotonic() + 60
+            while time.monotonic() < end:
+                now = self.old_engines_on_disk()
+                if [n for n in now if n in self.made] == left and len(now) == len(left) + 1:
+                    return
+                time.sleep(2)
+            if before is not None and len(now) >= before:
+                break
+            before = len(now)
+            self.start_again()
+        raise StepFailed('these copies are left: %s; expected the replaced engine and %s' % (now, left))
 
     def old_engines(self):
-        first = self.wait_for_old_engines([self.busy])
-        sweeps = [l for l in self.read_log(self.next_log).splitlines() if 'cleanup at' in l]
+        self.old_logs = []
+        self.wait_for_old_engines([self.busy])
         saved = guest(self.vm, 'cd {0} && find {1} -type f -exec cat {{}} +'.format(
             shlex.quote(self.engines), shlex.quote(SAVED)))
         if 'my own notes' not in saved:
             raise StepFailed("the user's file was not saved: %r" % saved)
         guest(self.vm, 'kill %d' % self.busy_pid)
-        started = relaunch(self.vm, self.next_app, {'RICHOS_ENGINE_DIR': ''})
-        self.next_log, self.next_pid = started['log'], started['pid']
-        again = self.wait_for_old_engines([])
+        self.start_again()
+        self.wait_for_old_engines([])
         end = time.monotonic() + 60
         while time.monotonic() < end and not self.by_id('home-enter'):
             time.sleep(1)
@@ -236,9 +247,8 @@ class EngineUpdateWalk(new_user.NewUserWalk):
         (self.out / 'relaunched.log').write_text(text)
         if not outcome or outcome.get('state') != 'completed' or not outcome.get('rich_wrote'):
             raise StepFailed('Rich did not answer after the cleanup: ' + json.dumps(outcome))
-        return {'made': len(self.made), 'gone_after_update_s': first, 'last_gone_after_start_s': again,
-                'left': self.old_engines_on_disk(), 'saved': saved.strip(), 'reply': outcome,
-                'sweeps': sweeps + [l for l in text.splitlines() if 'cleanup at' in l],
+        return {'made': len(self.made), 'left': self.old_engines_on_disk(), 'saved': saved.strip(), 'reply': outcome,
+                'sweeps': [[l for l in log.splitlines() if 'cleanup at' in l] for log in self.old_logs + [text]],
                 'reaper_log': guest(self.vm, "grep -h 'class=app-old-engine' " + shlex.quote(self.home)
                                     + '/.claude/state/scratch-reaper.log || true').splitlines()}
 
@@ -334,7 +344,9 @@ class EngineUpdateWalk(new_user.NewUserWalk):
                 (self.out / 'next.log').write_text(after)
                 if not outcome or outcome.get('state') != 'completed' or not outcome.get('rich_wrote'):
                     raise StepFailed('the message sent during the install was not answered: ' + json.dumps(reply))
-                if not done_before_send and reply['install_done_when_answered'] and not reply['sent_to_model_before_install_done']:
+                # With --local-engine the install is over seconds after the send, before a new
+                # session can start, so the order says nothing there (walk of 2026-12-31).
+                if not self.a.local_engine and not done_before_send and reply['install_done_when_answered'] and not reply['sent_to_model_before_install_done']:
                     raise StepFailed('the message went to the model only after the install ended (held): ' + json.dumps(reply))
                 continue
             n += 1
@@ -417,7 +429,8 @@ def main():
         report['steps'].append(row)
         (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
         print(f"{step}: {row['outcome']}" + (f" — {row.get('detail')}" if row['outcome'] != 'PASS' else ''), flush=True)
-        if not ok:
+        # old-engines starts the app itself, so it is judged on its own whatever `after` found.
+        if not ok and not (step == 'after' and a.old_engines):
             break
     report['complete'] = [row['step'] for row in report['steps']] == steps
     (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
