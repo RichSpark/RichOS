@@ -6,7 +6,7 @@ What changed in each stable version of RichOS, newest first; nightly builds are 
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.1)
 
-- Added RichPlace: ask Rich to plan, redesign, furnish, decorate or film a place, such as a room, a home or an office, from plans, photos, measurements or a description; he asks what he needs to know at the start, his team does the rest and he tells you in the same chat when it is ready; a film can take most of a day
+- Added RichPlace: ask Rich to plan, redesign, furnish, decorate or film a place, such as a room, a home or an office, from plans, photos, measurements or a description; he asks what he needs to know at the start, his team does the rest and you get the files in the same chat when it is ready; a film can take most of a day
 - Added generated pictures for RichPlace if Codex on your Mac is signed in to ChatGPT; Rich asks at the start which of your plans and photos may go to OpenAI for them
 - Added a note in the chat when your plan and your API credits are both used up: your work is saved and goes on by itself once your plan is back or sooner if you add credits
 - Added a notification on your phone when Rich needs your okay for a job on your Mac, if notifications are on in RichConnect; it says "Rich has replied." and you give the okay on the Mac
