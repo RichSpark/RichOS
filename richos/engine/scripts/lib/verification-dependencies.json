@@ -15550,7 +15550,7 @@
         {
           "root": "repository",
           "path": "richos/mobile/native-ios/bin/rios",
-          "sha256": "d434c289014e53b6b48daee5a7b49ba6a5a7514bae9f1d0890213691813925a1",
+          "sha256": "a87595b25517f6f8f6d83c3a837c871d84dc997cc0d6e3012f3377a83a48a61a",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {

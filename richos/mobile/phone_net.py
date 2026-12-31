@@ -292,6 +292,8 @@ def ensure_path(device, say):
     ok, detail = internet_path(device)
     if ok:
         return True, detail, False
+    if os.environ.get("RICHOS_PHONE_NO_REBOOT") == "1":
+        return False, "The phone has no working Wi-Fi connection. Stopped without restarting it.", False
     say(detail + "; restarting the phone once before anything is opened on it")
     ok, detail, _ = restart_and_wait(device, say)
     return ok, detail, True
@@ -388,6 +390,8 @@ def preflight(say, device=None):
         return
     ok, detail, restarted = ensure_path(device, say)
     if not ok:
+        if os.environ.get("RICHOS_PHONE_NO_REBOOT") == "1":
+            raise Unreachable(detail)
         raise Unreachable(FIX + f" (the phone's Wi-Fi: {detail})")
     result = launch_check(device)
     if result["state"] == "untrusted" and restarted:

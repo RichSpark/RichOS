@@ -113,6 +113,8 @@ if [ "${1:-}" = "device" ]; then
       [ "$#" -ge 1 ] || { echo '{"ok":false,"error":"rios device hold -- <command>"}' >&2; exit 2; }
       exec "${HOLDN[@]}" "$@" ;;
     perf)
+      # No extra starts around a measured series. Keep the paired session alive until preflight.
+      export RICHOS_PHONE_CHECK_APP=none RICHOS_PHONE_NO_REBOOT=1
       shift
       # Unless a stamp is named: the store's Release bytes for this checkout's committed app tree
       # (`device stamp`, never a build; --expect-commit compares that commit's tree).
