@@ -40,6 +40,10 @@ class AppTest {
     fun `useful content is reported fully drawn once the saved state is on screen`() {
         compose.waitUntil(5_000) { compose.activity.richStore.states.value != null }
         compose.onNodeWithTag("app").assertExists()
+        drawLocalScreen()
+    }
+
+    private fun drawLocalScreen() {
         // The report runs on the next DRAWN frame, and Robolectric draws nothing: stand in for the
         // renderer's draw pass (the view tree's own on-draw dispatch) a frame at a time, moving the
         // main looper's clock with it, for at most five simulated seconds.
@@ -58,6 +62,9 @@ class AppTest {
     fun `the production app runs one connection owner, idle until paired`() {
         compose.waitUntil(5_000) { compose.activity.richStore.states.value != null }
         val app = ApplicationProvider.getApplicationContext<RichApplication>()
+        // The launch icon is not a useful frame. Connection work can start after the saved screen.
+        assertEquals(null, app.owner)
+        drawLocalScreen()
         compose.waitUntil(5_000) { app.owner != null }
         assertEquals(false, app.store.states.value?.paired)
     }
