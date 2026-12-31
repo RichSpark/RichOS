@@ -57,6 +57,16 @@ class ChatNavigationTest {
         return core
     }
 
+    @Test fun uncachedChatExplanationIsCenteredAboveTheComposer() {
+        show()
+        compose.onNodeWithText("Lease renewal").performClick()
+        compose.runOnIdle { screen = screen!!.copy(online = false, cachedChats = emptySet()) }
+        val title = compose.onNodeWithText("Not on this phone yet").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val body = compose.onNodeWithText("This chat opens", substring = true).fetchSemanticsNode().boundsInRoot
+        val screenHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
+        assertEquals(0.5f, (title.top + body.bottom) / (2 * screenHeight), 0.08f)
+    }
+
     @Test fun reconnectingKeepsTheReassuranceTogetherBelowTheTitle() {
         show()
         compose.runOnIdle {

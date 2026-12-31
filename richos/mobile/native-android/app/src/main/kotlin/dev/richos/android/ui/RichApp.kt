@@ -421,7 +421,10 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
         if (app.newChat && app.chats.companies.size > 1) {
             CompanyPicker(app, onEvent, freshArea)
         } else if (app.missingHistory && thread.isEmpty()) {
-            Box(freshArea.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Column(
+                freshArea.fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+            ) {
                 if (app.online) EmptyHint("Loading this chat…", "")
                 else EmptyHint("Not on this phone yet", "This chat opens when your Mac is back. You can write now. Your message waits here until then.")
             }
