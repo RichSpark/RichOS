@@ -23,10 +23,11 @@ struct PhotoView: View {
 /// Decode only visible media, off the main actor, with a bounded shared pixel cache.
 private struct FileThumbnail: View {
     let url: URL
+    var mode: ContentMode = .fill
     @State private var image: UIImage?
     var body: some View {
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: mode) }
             else { Color(hex: 0x141E34) }
         }
         .task(id: url) {
@@ -459,6 +460,8 @@ struct AttachViewer: View {
     let sentAt: Int64
     let calendar: Calendar
     let send: (Intent) -> Void
+    var picture: URL? = nil
+    @Environment(\.screenClock) private var clock
     @State private var drag: CGFloat = 0
     @State private var shown = false
     private let ink = Color(hex: 0xDFE4EE)
@@ -476,6 +479,9 @@ struct AttachViewer: View {
                     }
                     .padding(24)
                     .environment(\.palette, .sovereign)
+                } else if let picture {
+                    FileThumbnail(url: picture, mode: .fit)
+                        .accessibilityLabel(caption ?? "Picture")
                 } else if photos.indices.contains(index) {
                     PhotoView(photo: photos[index])
                         .aspectRatio(photos[index].aspect, contentMode: .fit)
@@ -501,7 +507,23 @@ struct AttachViewer: View {
                     .buttonStyle(PressScale())
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("viewer.close")
+                    if picture != nil {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Rich").type(Typography.body.weight(600))
+                            let date = Date(timeIntervalSince1970: Double(sentAt) / 1000)
+                            let day = DayLabel.text(for: date, calendar: calendar, now: clock.now)
+                            Text("\(day), \(DayLabel.time(sentAt, calendar: calendar))").type(Typography.read)
+                        }.foregroundStyle(ink)
+                    }
                     Spacer()
+                    if let picture {
+                        ShareLink(item: picture) {
+                            IconView(.share, size: 22)
+                                .foregroundStyle(ink).frame(width: 52, height: 52)
+                                .background(Circle().fill(Color.white.opacity(0.12)))
+                        }
+                        .accessibilityLabel("Share")
+                    }
                 }
                 .padding(.horizontal, 14).padding(.top, 8)
                 Spacer()
@@ -509,7 +531,9 @@ struct AttachViewer: View {
                     if let caption, !caption.isEmpty {
                         Text(caption).type(Typography.body).foregroundStyle(ink).multilineTextAlignment(.center)
                     }
-                    Text("You, \(DayLabel.time(sentAt, calendar: calendar))").type(Typography.read).foregroundStyle(ink.opacity(0.78))
+                    if picture == nil {
+                        Text("You, \(DayLabel.time(sentAt, calendar: calendar))").type(Typography.read).foregroundStyle(ink.opacity(0.78))
+                    }
                     if photos.count > 1 {
                         HStack(spacing: 6) {
                             ForEach(photos.indices, id: \.self) { i in
@@ -544,6 +568,7 @@ struct AttachViewer: View {
         .onAppear {
             withAnimation(Motion.outQuint(360)) { shown = true }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { send(.closeViewer) }
         .accessibilityIdentifier("viewer")

@@ -1169,6 +1169,9 @@ def chat_launch():
              sign_row(1_015_000_000, "Commit", CA, "End"), sign_row(1_015_050_000, "input-ready")]
     assert ios.launch_sample(launch_tables(marks=marks))["durationMs"] == 653
     assert raises(perfcore.Unmeasurable, ios.launch_sample, launch_tables(marks=marks[1:]))
+    root = os.path.join(MOBILE, "native-ios", "App")
+    assert "ReadinessMarks.chatsReady()" in open(os.path.join(root, "Features/Conversation/ChatViews.swift")).read()
+    assert 'name: "chats-ready"' in open(os.path.join(root, "Platform/PerformanceMarks.swift")).read()
 
 
 @case("I14 the tool's mark names are the app's: every one is emitted by PerformanceMarks.swift")

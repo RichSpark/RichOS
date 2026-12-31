@@ -23,6 +23,7 @@ public struct ChatBook: Codable, Equatable, Sendable {
     public var local: [Chat] = []
     public var job: MacJob?
     public var stopping: String?
+    public var answerTitle: String?
     var windows: [String: ChatWindow] = [:]
     var loaded: Set<String> = []
     var visited: [String] = []
@@ -37,7 +38,7 @@ public struct ChatBook: Codable, Equatable, Sendable {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return (local + chats).filter { chat in
             if !term.isEmpty {
-                return chat.name.localizedCaseInsensitiveContains(term) || chat.companyName.localizedCaseInsensitiveContains(term)
+                return chat.name.localizedCaseInsensitiveContains(term)
             }
             return chat.visible && (filter == nil || chat.company_id == filter)
         }.sorted(by: Chat.precedes)

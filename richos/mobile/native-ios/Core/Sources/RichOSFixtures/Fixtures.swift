@@ -17,7 +17,8 @@ public struct Fixture: Sendable {
     public var state: AppState
 
     public static func named(_ name: String?) throws -> Fixture {
-        if let name, ["chats-list", "chats-away", "chats-job", "chats-picture"].contains(name) {
+        if let name, ["chats-list", "chats-away", "chats-job", "chats-job-full", "chats-picture", "chats-legacy", "chats-paused",
+                      "chats-second", "chats-lost", "chats-question", "chats-one", "chats-many"].contains(name) {
             return try chats(name)
         }
         guard let name, let fixture = all.first(where: { $0.name == name }) else {
@@ -40,13 +41,16 @@ public struct Fixture: Sendable {
          "chats":[
           {"id":"blankets","title":"Moving blankets for Dayton","company":"Harbor & Pine","company_id":"harbor","state":"needs_you","last_at":"2026-09-22T14:51:00.000Z"},
           {"id":"menu","title":"Spring menu prices","company":"Keel & Lantern","company_id":"keel","state":"working","last_at":"2026-09-22T15:10:00.000Z"},
-          {"id":"insurer","title":"Answers to the insurer","company":"Northgate Dental","company_id":"north","state":"new","last_words":"The draft is ready.","last_at":"2026-09-22T14:40:00.000Z"},
+          {"id":"insurer","title":"Answers to the insurer","company":"Northgate Dental","company_id":"north","state":"new","last_words":"The draft is ready. Two answers are complete, one needs a number from you.","last_at":"2026-09-22T14:40:00.000Z"},
           {"id":"lease","title":"Dayton lease renewal","company":"Harbor & Pine","company_id":"harbor","last_at":"2026-09-22T14:12:00.000Z"},
-          {"id":"chairs","title":"New chairs for room 3","company":"Northgate Dental","company_id":"north","last_words":"The Harlan.","last_at":"2026-09-22T11:30:00.000Z"},
+          {"id":"chairs","title":"New chairs for room 3","company":"Northgate Dental","company_id":"north","last_words":"The Harlan. It costs $900 more, but the warranty is five years instead of two.","last_at":"2026-09-22T11:30:00.000Z"},
           {"id":"brunch","title":"Sunday brunch bookings","company":"Keel & Lantern","company_id":"keel","last_at":"2026-09-22T10:05:00.000Z"},
           {"id":"delivery","title":"Thursday’s delivery to Lena","company":"Harbor & Pine","company_id":"harbor","last_at":"2026-09-22T09:20:00.000Z"},
           {"id":"inventory","title":"Year-end inventory","company":"Harbor & Pine","company_id":"harbor","pinned":true,"last_at":"2025-12-22T09:20:00.000Z"},
           {"id":"forklift","title":"Forklift repair quote","company":"Harbor & Pine","company_id":"harbor","last_at":"2026-09-21T12:00:00.000Z"},
+          {"id":"photos","title":"Website photos","company":"Northgate Dental","company_id":"north","last_words":"Four of eleven. The team photo still shows Dr. Hale.","last_at":"2026-09-20T18:32:00.000Z"},
+          {"id":"hygiene","title":"Hygienist interviews","company":"Northgate Dental","company_id":"north","last_words":"I would see Maya Torres and Ben Okafor.","last_at":"2025-12-21T15:24:00.000Z"},
+          {"id":"phones","title":"Phone hours over the holidays","company":"Northgate Dental","company_id":"north","last_words":"“We are closed from December 24 to 28. In an emergency please call 555 0142.”","last_at":"2025-12-18T10:12:00.000Z"},
           {"id":"archive","title":"Old lease","company":"Harbor & Pine","company_id":"harbor","archived":true}
          ]}
         """
@@ -55,17 +59,56 @@ public struct Fixture: Sendable {
         act(.snapshot(["chats", "jobs", "file-previews"], frame, "lease", nil))
         let page = #"{"thread_id":"insurer","messages":[{"id":"r","cursor":1,"thread_id":"insurer","role":"rich","text":"The draft is ready.","created_at":"2026-09-22T14:40:00.000Z"}],"more":false}"#
         act(.recent(try CoreJSON.decode(RecentChat.self, from: Data(page.utf8))))
-        if name == "chats-away" {
+        if name == "chats-legacy" {
+            let legacy = #"{"chats":[{"id":"lease","title":"Dayton lease renewal"},{"id":"insurer","title":"Answers to the insurer"}]}"#
+            act(.snapshot(["text"], try CoreJSON.decode(ChatFrame.self, from: Data(legacy.utf8)), "lease", nil))
+        } else if name == "chats-one" {
+            state.book?.companies.removeLast(2)
+            state.book?.chats.removeAll { $0.company_id != "harbor" }
+        } else if name == "chats-many" {
+            for i in 4...12 {
+                let company = try CoreJSON.decode(Company.self, from: Data("{\"id\":\"c\(i)\",\"name\":\"Company \(i)\"}".utf8))
+                state.book?.companies.append(company)
+            }
+        } else if name == "chats-away" {
             state = Reducer.reduce(state, .networkChanged(online: false, at: 1)).state
-        } else if name == "chats-job" || name == "chats-picture" {
+        } else if name != "chats-list" {
             act(.open("lease"))
             state.messages = [me("ask", "On my Mac, get a satellite picture of our Dayton warehouse in Google Maps and email it to Lena.", Conversation.at(15, 12))]
-            if name == "chats-job" {
+            if name == "chats-second" {
+                let job = """
+                {"id":"job","thread_id":"lease","state":"second_okay","changed_at":"2026-09-22T15:15:00.000Z",
+                 "okay":{"id":"email","kind":"second","title":"Send this email?",
+                 "rows":[["Company","Harbor & Pine"],["App","Google Chrome"],["Email","lena@harborandpine.example"],["Subject","Dayton warehouse from above"],["Message","Lena, here is the Dayton warehouse from above. The truck court is on the south side."]],"foot":"Cancel sends nothing.",
+                 "preview":true,"choices":[{"id":"yes","label":"Send"},{"id":"cancel","label":"Cancel"}]}}
+                """
+                act(.job(try CoreJSON.decode(MacJob.self, from: Data(job.utf8))))
+            } else if ["chats-lost", "chats-question", "chats-paused"].contains(name) {
+                let status = name == "chats-lost" ? "working" : name == "chats-question" ? "question" : "paused"
+                if status == "question" {
+                    state.mac?.questionAnswers = true
+                    let wire = #"{"id":"building","thread_id":"lease","text":"We have two buildings in Dayton. Which one should it be?","options":[{"id":"ford","label":"Wagner Ford Road","description":"The warehouse with the loading docks"},{"id":"kettering","label":"Kettering Boulevard","description":"The showroom"}],"multiple":false,"free_answer":false,"state":"open","revision":0,"delivered":false,"asker":"Rich"}"#
+                    let question = try CoreJSON.decode(QuestionCard.self, from: Data(wire.utf8))
+                    var row = rich(question.id, question.text, Conversation.at(15, 13))
+                    row.question = question
+                    state.messages.append(row)
+                }
+                let raw = """
+                {"id":"job","thread_id":"lease","state":"\(status)","changed_at":"2026-09-22T15:13:00.000Z"}
+                """
+                act(.job(try CoreJSON.decode(MacJob.self, from: Data(raw.utf8))))
+                if name == "chats-lost" {
+                    state = Reducer.reduce(state, .networkChanged(online: false, at: 1)).state
+                }
+            } else if name == "chats-job" || name == "chats-job-full" {
+                let note = name == "chats-job-full"
+                    ? "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything."
+                    : "You handle sign-in. Move the pointer or press Esc to interrupt."
                 let job = """
                 {"id":"job","thread_id":"lease","state":"waiting","changed_at":"2026-09-22T15:12:00.000Z",
-                 "okay":{"id":"permission","kind":"first","title":"Let Rich use your Mac for this job?",
+                 "okay":{"id":"\(name == "chats-job-full" ? "full" : "permission")","kind":"first","title":"Let Rich use your Mac for this job?",
                   "rows":[["Company","Harbor & Pine"],["Your request","Get a satellite picture of our Dayton warehouse and email it to Lena."],["Apps","Safari, Mail"],["Goes to","Lena"]],
-                  "foot":"You handle sign-in. Move the pointer or press Esc to interrupt.",
+                  "foot":"\(note)",
                   "choices":[{"id":"once","label":"Allow once","covers":"This job only"},
                     {"id":"time","label":"Allow all for the next 2 hours","length":2,"unit":"hours","minutes":{"min":1,"max":99},"hours":{"min":1,"max":24}},
                     {"id":"always","label":"Always allow","covers":"Every job, until you end it in Settings"},{"id":"cancel","label":"Cancel"}]}}

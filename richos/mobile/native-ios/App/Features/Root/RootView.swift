@@ -70,6 +70,7 @@ struct ScreenView: View {
     @State private var showsLatest = false
     @State private var jumpToken = 0
     @State private var questionJumpToken = 0
+    @State private var visiblePrompt: String?
     @State private var questionJumpID: String?
     @State private var aboveHeight: CGFloat = 0
     /// The cards' region's height as laid out, so the cards can be told how much more room they have.
@@ -95,8 +96,25 @@ struct ScreenView: View {
                 // Drawn beneath the opaque takeover and only marked hidden, the empty conversation, the
                 // message field, Attach and Record stayed in VoiceOver's tree on first launch (I01).
                 if model.takeover == nil {
-                    conversation(root: root, safeTop: safeTop)
-                        .accessibilityHidden(model.dialog != nil || model.scanner != nil || model.attach.viewer != nil)
+                    Group {
+                        if let book = model.book, book.showingList {
+                            ChatsView(model: model, book: book, now: clock.now, send: send)
+                                .transition(.move(edge: .leading))
+                        } else {
+                            conversation(root: root, safeTop: safeTop)
+                                .id(model.chatID)
+                                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+                                    if model.book != nil, drag.startLocation.x < 24, drag.translation.width > 75,
+                                       abs(drag.translation.height) < drag.translation.width {
+                                        send(.chat(.list))
+                                    }
+                                })
+                                .transition(.move(edge: .trailing))
+                        }
+                    }
+                    .animation(Motion.outQuint(320), value: model.book?.showingList)
+                    .onChange(of: model.chatID) { _, _ in showsLatest = false; visiblePrompt = nil }
+                    .accessibilityHidden(model.dialog != nil || model.scanner != nil || model.attach.viewer != nil || model.fileViewer != nil)
                 }
                 if let dialog = model.dialog {
                     DialogView(dialog: dialog, send: send)
@@ -128,10 +146,18 @@ struct ScreenView: View {
                 }
                 // A file Rich attached, once it is on this phone and was tapped (round 36 "Phone: opened").
                 if let file = model.fileViewer {
-                    RichFileViewer(url: file.url) { send(.closeRichFile(id: file.id)) }
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                        .zIndex(8)
+                    Group {
+                        if let name = file.picture {
+                            AttachViewer(photos: [], file: nil, index: 0, caption: name, sentAt: file.sentAt,
+                                         calendar: clock.calendar, send: { _ in send(.closeRichFile(id: file.id)) },
+                                         picture: file.url)
+                        } else {
+                            RichFileViewer(url: file.url) { send(.closeRichFile(id: file.id)) }
+                                .ignoresSafeArea()
+                        }
+                    }
+                    .transition(.opacity)
+                    .zIndex(8)
                 }
             }
             .frame(width: root.size.width, height: root.size.height)
@@ -172,18 +198,34 @@ struct ScreenView: View {
                 let lowest = regionBottom - emptyHeight
                 let highest = max(0, headerBottom - safeTop) + 8
                 EdgeCuedScroll(id: "empty") {
-                    EmptyConversation()
+                    Group {
+                        if model.missing {
+                            VStack(spacing: 8) {
+                                if model.online || model.connection == nil {
+                                    Text("Loading this chat…").type(Typography.read)
+                                } else {
+                                    Text("Not on this phone yet").type(Typography.emptyTitle)
+                                    Text("This chat opens when your Mac is back. You can write now. Your message waits here until then.")
+                                        .foregroundStyle(palette.inkSoft).frame(maxWidth: 300)
+                                        .type(Typography.read).multilineTextAlignment(.center)
+                                }
+                            }.foregroundStyle(palette.ink).padding(24)
+                        } else if let book = model.book, model.creating, book.companies.count > 1 {
+                            CompanyPicker(book: book, focused: model.composer.focused, send: send)
+                        } else { EmptyConversation() }
+                    }
                         .frame(maxWidth: .infinity)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { emptyHeight = $0 }
                 }
-                .padding(.top, max(highest, min(safeTop + root.size.height * 0.30, lowest)))
+                .padding(.top, model.book == nil ? max(highest, min(safeTop + root.size.height * 0.30, lowest))
+                                                  : max(highest, (highest + lowest) / 2 + 6))
                 .padding(.bottom, max(0, safeTop + root.size.height - zoneTop) + 20)
                 .frame(maxHeight: .infinity, alignment: .top)
             } else {
                 TranscriptView(
                     transcript: model.thread, palette: palette,
                     topInset: headerBottom + 16, bottomInset: max(0, fullHeight - zoneTop) + 20,
-                    calendar: clock.calendar, now: clock.now, jumpToken: jumpToken, questionJumpToken: questionJumpToken, questionJumpID: questionJumpID, send: send,
+                    calendar: clock.calendar, now: clock.now, jumpToken: jumpToken, questionJumpToken: questionJumpToken, questionJumpID: questionJumpID, jobPrompt: model.jobPrompt, visiblePrompt: { visiblePrompt = $0 }, send: send,
                     onShowsLatest: { shows in
                         DispatchQueue.main.async { withAnimation(Motion.latest) { showsLatest = shows } }
                     })
@@ -204,8 +246,14 @@ struct ScreenView: View {
                 // The out-of-reach line belongs to the header's measured block, so the list starts
                 // below it and it is never drawn under the header's fade (I02). The header holds it, so
                 // when the block is taller than the room left, it scrolls with the connection line.
-                ConversationHeader(connection: model.connection,
-                                   outOfReach: model.thread.cached && !model.thread.isEmpty, send: send)
+                Group {
+                    if let book = model.book {
+                        ChatHeader(model: model, book: book, send: send)
+                    } else {
+                        ConversationHeader(connection: model.connection,
+                                           outOfReach: model.thread.cached && !model.thread.isEmpty, send: send)
+                    }
+                }
                 .background(GeometryReader { p in
                     Color.clear.onAppear { headerBottom = p.frame(in: .global).maxY }
                         .onChange(of: p.frame(in: .global).maxY) { _, y in headerBottom = y }
@@ -260,7 +308,7 @@ struct ScreenView: View {
             }
             VStack(spacing: 8) {
                 let openQuestions = model.thread.rows.filter { if case .question(let q, _, let saved, _) = $0.body { return q.state == "open" && saved == nil }; return false }
-                if let oldest = openQuestions.first {
+                if model.job == nil, let oldest = openQuestions.first {
                     Button("\(openQuestions.count) question\(openQuestions.count == 1 ? "" : "s") open") {
                         send(.setFollowing(false))
                         questionJumpID = oldest.listID
@@ -307,6 +355,16 @@ struct ScreenView: View {
                             DispatchQueue.main.async { withAnimation(Motion.card) { region.scrollTo(raised) } }
                         }
                     }
+                }
+                if model.companyRequired { ToastView(text: "Choose a company first.") }
+                if let job = model.job {
+                    JobLine(job: job, stopping: model.stopping, online: model.online || model.connection == nil,
+                            visible: visiblePrompt == model.jobPrompt, send: send) {
+                        if let id = model.jobPrompt {
+                            questionJumpID = id
+                            questionJumpToken += 1
+                        }
+                    }.id(job.id)
                 }
                 ComposerView(composer: model.composer, voice: model.voice, pending: model.attach.pending,
                              attachMenuOpen: model.attach.menuOpen, send: send)

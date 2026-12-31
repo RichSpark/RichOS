@@ -21,6 +21,7 @@ enum Screen {
         if let notifications { app.launchArguments += ["-rios-notifications", notifications] }
         if interactive {
             app.launchArguments += ["-rios-interactive-fixture", "YES"]
+            if mac == "chats" { app.launchArguments += ["-rios-now", fixtureNow] }
             // The interactive fixture's stand-in for the OS's microphone answer (granted by default).
             if let microphone { app.launchArguments += ["-rios-microphone", microphone] }
             // A stand-in Mac for the wait for the press on the Mac (`DevBridgeFixtureMac`).

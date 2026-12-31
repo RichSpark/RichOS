@@ -71,12 +71,13 @@ extension ConversationReducer {
                              company: book.companies.first { $0.id == selected }?.name)
             s.book?.local.append(entry)
             select(&s, id, &effects)
-            s.composerFocused = true
+            s.composerFocused = selected != nil
         case .choose(let id):
             guard s.creating, let company = s.book?.companies.first(where: { $0.id == id }),
                   let i = s.book?.local.firstIndex(where: { $0.id == s.chatID }) else { return }
             s.book?.local[i].company_id = id
             s.book?.local[i].company = company.name
+            s.composerFocused = true
             s.companyRequired = false
         case .created(let client, let thread, let hash, let at):
             created(&s, client: client, thread: thread, hash: hash, at: at, &effects)

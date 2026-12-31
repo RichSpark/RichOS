@@ -11,6 +11,11 @@ extension ConversationReducer {
     static func updateJob(_ s: inout AppState, _ proposed: MacJob?, _ effects: inout [Effect]) {
         let job = s.book?.hasJobs == true ? proposed : nil
         let previous = s.book?.job
+        if let answer = job?.answered, previous?.okay?.id == answer.okay_id {
+            s.book?.answerTitle = previous?.okay?.title
+        } else if previous?.answered?.okay_id != job?.answered?.okay_id {
+            s.book?.answerTitle = nil
+        }
         if let id = previous?.okay?.id, id != job?.okay?.id {
             s.previews["okay_" + id] = nil
             s.outbox.removeAll { $0.okayID == id && $0.state != .sending }

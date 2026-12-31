@@ -172,6 +172,17 @@ extension PhoneChatsTests {
 }
 
 extension PhoneChatsTests {
+    @Test func failedStartClearsThePermissionAndTheJobLine() throws {
+        let waiting = try Fixture.named("chats-job").state
+        let card = try #require(waiting.currentJob?.okay)
+        let frame: JobFrame = try decode(["thread_id": "lease", "job": NSNull()])
+        let cleared = Reducer.reduce(waiting, .chat(.job(frame.job))).state
+        #expect(cleared.currentJob == nil)
+        #expect(cleared.book?.stopping == nil)
+        let late = Action.chat(.okay(id: card.id, answer: "once", length: nil, unit: nil, client: "tap", at: 1))
+        #expect(Reducer.reduce(cleared, late).state.outbox.isEmpty)
+    }
+
     @Test func lateFramesAndApprovalBelongToTheVisibleChat() throws {
         var state = try Fixture.named("chats-job").state
         let card = try #require(state.currentJob?.okay)
@@ -256,5 +267,15 @@ extension PhoneChatsTests {
         #expect(s.waitingChatIDs == ["thr_lease"])
         s = Reducer.reduce(s, .chat(.open("thr_lease"))).state
         #expect(s.messages.last?.delivery == .waiting)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func companyMatchesOnceAndChatSearchIncludesTheArchive() throws {
+        let s = try Fixture.named("chats-list").state
+        let book = try #require(s.book)
+        #expect(book.list(search: "de").map(\.id) == ["delivery"])
+        #expect(book.list(search: "lease").map(\.id) == ["lease", "archive"])
+        #expect(book.list().allSatisfy { $0.id != "archive" })
     }
 }

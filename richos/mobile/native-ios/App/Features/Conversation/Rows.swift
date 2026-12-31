@@ -110,7 +110,7 @@ struct TranscriptItemView: View {
         case .beginning:
             VStack(spacing: 8) {
                 MarkView().frame(width: 34, height: 34).opacity(0.9)
-                Text("This is the beginning of your conversation with Rich.")
+                Text("This is the beginning of this chat.")
                     .type(Typography.read)
                     .foregroundStyle(palette.inkSoft)
                     .multilineTextAlignment(.center)
@@ -181,7 +181,7 @@ struct MessageRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var mine: Bool { row.author == .me }
-    private var isQuestion: Bool { if case .question = row.body { return true }; return false }
+    private var isQuestion: Bool { switch row.body { case .question, .okay, .settled: return true; default: return false } }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -202,7 +202,7 @@ struct MessageRow: View {
     /// 290 pt; a file 78% up to 300 pt (round-12 `attach.css`).
     private var fixedWidth: CGFloat? {
         switch row.body {
-        case .question: return width * 0.92
+        case .question, .okay, .settled: return width * 0.92
         case .voice: return width * 0.74
         case .album: return min(width * 0.74, 290)
         case .file: return min(width * 0.78, 300)
@@ -213,7 +213,7 @@ struct MessageRow: View {
     /// A bubble with its own controls keeps them reachable one by one; a text bubble reads as one.
     private var hasControls: Bool {
         switch row.body {
-        case .voice, .album, .file, .question: return true
+        case .voice, .album, .file, .question, .okay, .settled: return true
         default: return row.audio != nil || row.reference != nil || !row.richFiles.isEmpty
         }
     }
@@ -222,6 +222,10 @@ struct MessageRow: View {
         let shape = BubbleShape(tail: tail ? (mine ? .right : .left) : nil)
         Group {
             switch row.body {
+            case .okay(let card, let preview, let pending):
+                JobCard(card: card, preview: preview, pending: pending, narrow: width < 360, send: send).id(card.id)
+            case .settled(let answer, let title):
+                AnswerRow(answer: answer, title: title)
             case .question(let q, let pending, let savedAnswer, let canEditLocal):
                 QuestionCardView(question: q, pending: pending, savedAnswer: savedAnswer, canEditLocal: canEditLocal, send: send)
             case .text(let text):
@@ -232,8 +236,13 @@ struct MessageRow: View {
                             .padding(.bottom, 4)
                     }
                     if !text.isEmpty || row.richFiles.isEmpty {
-                        Text(text)
-                            .type(mine ? Typography.body.lineHeight(1.5) : Typography.answer)
+                        Group {
+                            if mine {
+                                Text(text).type(Typography.body.lineHeight(1.5))
+                            } else {
+                                ReplyProse(text: text)
+                            }
+                        }
                             .foregroundStyle(palette.ink)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
@@ -363,8 +372,12 @@ struct MessageRow: View {
         case .needsAttention?: delivery = ", not sent, needs attention"
         }
         switch row.body {
+        case .okay(let card, _, _): return card.title
+        case .settled(let answer, let title): return title ?? answer.answer
         case .question(let q, _, _, _): return q.text
         case .text(let text):
+            let text = mine ? text : text.replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: #"(?m)^#{1,6} "#, with: "", options: .regularExpression)
             let files = row.richFiles.map(\.file.name).joined(separator: ", ")
             return "\(who), \(time)\(delivery): \(text)" + (files.isEmpty ? "" : (text.isEmpty ? "" : ". ") + "Files: \(files)")
         case .voice(let ms, _): return "\(mine ? "Your" : "Rich's") voice message, \(DayLabel.spokenDuration(ms)), \(time)\(delivery)"
@@ -519,7 +532,9 @@ struct StreamingText: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
             let on = reduceMotion || Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
-            (Text(text + " ") + Text(Image(uiImage: Self.caret(on ? UIColor(palette.signal) : .clear))).baselineOffset(-3))
+            let words = text.replacingOccurrences(of: "**", with: "")
+            let partial = words.last == "*" ? String(words.dropLast()) : words
+            (Text(partial + " ") + Text(Image(uiImage: Self.caret(on ? UIColor(palette.signal) : .clear))).baselineOffset(-3))
                 .type(Typography.answer)
                 .foregroundStyle(palette.ink)
         }
@@ -583,3 +598,84 @@ struct BubbleLayout: Layout {
 
 struct TrailingInBubble: LayoutValueKey { static let defaultValue = false }
 struct FullWidthInBubble: LayoutValueKey { static let defaultValue = false }
+
+/// The Mac's reply subset. Group table rows so their width belongs to a horizontal
+/// scroll view and never widens the transcript or the surrounding paragraphs.
+private struct ReplyProse: View {
+    let text: String
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.palette) private var palette
+
+    private var blocks: [[String]] {
+        var result: [[String]] = []
+        for line in text.components(separatedBy: "\n") {
+            if line.hasPrefix("|"), result.last?.first?.hasPrefix("|") == true {
+                result[result.count - 1].append(line)
+            } else {
+                result.append([line])
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        let rows = blocks
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows.indices, id: \.self) { index in
+                let lines = rows[index]
+                if lines.count > 1 {
+                    table(lines)
+                } else if let line = lines.first {
+                    paragraph(line)
+                }
+            }
+        }
+        .type(Typography.answer)
+    }
+
+    @ViewBuilder private func paragraph(_ line: String) -> some View {
+        if let range = line.range(of: #"^#{1,6} "#, options: .regularExpression) {
+            inline(String(line[range.upperBound...]), role: .init(.sans, 19.08, weight: 600, style: .body, lineHeight: 1.5))
+        } else if let range = line.range(of: #"^(\d+\.|[-*]) "#, options: .regularExpression) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(line.first?.isNumber == true ? String(line[range].dropLast()) : "•")
+                    .monospacedDigit().frame(minWidth: 22, alignment: .trailing)
+                inline(String(line[range.upperBound...]))
+            }
+        } else if line.isEmpty {
+            Color.clear.frame(width: 1, height: 10)
+        } else {
+            inline(line)
+        }
+    }
+
+    private func inline(_ line: String, role: Typography.Role = Typography.answer) -> Text {
+        let parts = line.components(separatedBy: "**")
+        return parts.indices.reduce(Text("")) { result, index in
+            let face = index % 2 == 1 ? role.weight(600) : role
+            return result + Text(verbatim: parts[index]).font(Font(Typography.uiFont(face, size)))
+        }
+    }
+
+    private func table(_ lines: [String]) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                ForEach(lines.indices, id: \.self) { i in
+                    if lines[i].contains(where: { !" |:-".contains($0) }) {
+                        let cells = lines[i].dropFirst().dropLast(lines[i].last == "|" ? 1 : 0)
+                            .split(separator: "|", omittingEmptySubsequences: false)
+                        GridRow {
+                            ForEach(cells.indices, id: \.self) { j in
+                                inline(cells[j].trimmingCharacters(in: .whitespaces),
+                                       role: i == 0 ? Typography.answer.weight(600) : Typography.answer)
+                            }
+                        }
+                    } else {
+                        Divider().gridCellUnsizedAxes(.horizontal)
+                    }
+                }
+            }
+            .fixedSize().padding(.vertical, 6)
+        }
+    }
+}

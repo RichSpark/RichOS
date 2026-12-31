@@ -9,6 +9,7 @@
 // the simulator the CLI created) and reads `<uuid>.response.json`.
 #if DEBUG
 import Foundation
+import UIKit
 import RichOSCore
 import RichOSFixtures
 
@@ -47,6 +48,30 @@ extension AppStore: CommandHost {
 }
 
 enum DevBridge {
+    /// A local image with a roof, a road and parking spaces. The viewer opens the same file.
+    @MainActor private static func warehouse() throws -> Data {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 228)).image { canvas in
+            func fill(_ color: UIColor, _ rect: CGRect) {
+                color.setFill()
+                canvas.fill(rect)
+            }
+            fill(UIColor(red: 0.35, green: 0.42, blue: 0.28, alpha: 1), CGRect(x: 0, y: 0, width: 400, height: 228))
+            fill(.darkGray, CGRect(x: 32, y: 15, width: 332, height: 180))
+            fill(.gray, CGRect(x: 0, y: 175, width: 400, height: 24))
+            for i in 0..<24 {
+                fill(.white, CGRect(x: 54 + i * 12, y: 139, width: 1, height: 20))
+            }
+            fill(.lightGray, CGRect(x: 60, y: 36, width: 218, height: 92))
+            fill(.white, CGRect(x: 60, y: 36, width: 218, height: 46))
+            for i in 0..<6 {
+                fill(.gray, CGRect(x: 82 + i * 32, y: 49, width: 10, height: 10))
+            }
+        }
+        let data = image.pngData()!
+        try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("warehouse.png"))
+        return data
+    }
+
     static let directoryName = "rios-commands"
     /// `-rios-fixture <name>` on the launch command line starts the app in that fixture — how UI
     /// tests and `bin/rios sim launch <fixture>` reach a screen with no navigation.
@@ -77,6 +102,9 @@ enum DevBridge {
         if let name = UserDefaults.standard.string(forKey: fixtureArgument) {
             do {
                 _ = try await store.replace(with: try Fixture.named(name).state)
+                if ["chats-picture", "chats-second"].contains(name), let data = try? warehouse() {
+                    _ = try await store.dispatch(.chat(.preview(id: name == "chats-picture" ? "warehouse" : "okay_email", thread: "lease", data: data)))
+                }
                 if interactiveFixture {
                     store.effectsSuspended = false
                     _ = try await store.dispatch(.microphonePermission(interactiveMicrophone))

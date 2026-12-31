@@ -80,6 +80,14 @@ struct RichOSNativeApp: App {
             .frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
     }
 
+    private func followPhone(_ store: AppStore?, _ appearance: Appearance) {
+        #if DEBUG
+        // The interactive chat walk captures both palettes on a single leased simulator.
+        if PinnedAppearance.scheme(for: Palette.for(appearance)) != nil { return }
+        #endif
+        store?.followPhone(appearance)
+    }
+
     private func mirrorPermissions(into store: AppStore) {
         #if DEBUG
         if DevBridge.interactiveFixture { return }
@@ -111,7 +119,7 @@ struct RichOSNativeApp: App {
                             case .active:
                                 networkMonitor.start(store: store)
                                 mirrorPermissions(into: store)
-                                store.followPhone(SystemAppearance.current())
+                                followPhone(store, SystemAppearance.current())
                                 store.becameActive(at: SystemClock().nowMs())
                                 updates?.start()
                                 Task { await ShareIntake.takeWaiting(into: store, nowMs: SystemClock().nowMs()) }
@@ -146,7 +154,7 @@ struct RichOSNativeApp: App {
                     LaunchRoot(quietAfter: Boot.quietBudget())
                 }
             }
-            .modifier(PhoneAppearanceMirror { appearance in store?.followPhone(appearance) })
+            .modifier(PhoneAppearanceMirror { appearance in followPhone(store, appearance) })
             .task {
                 guard store == nil else { return }
                 // Started at the app's first line of code (Boot), so usually already loaded here.
@@ -189,7 +197,7 @@ struct RichOSNativeApp: App {
                 await DevBridge.start(store: loaded)
                 #endif
                 // Before the first frame, so a phone set to light never flashes dark.
-                loaded.followPhone(SystemAppearance.current())
+                followPhone(loaded, SystemAppearance.current())
                 LaunchTiming.record("store-ready")
                 store = loaded
                 await ShareIntake.takeWaiting(into: loaded, nowMs: SystemClock().nowMs())
