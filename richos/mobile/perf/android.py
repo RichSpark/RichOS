@@ -165,12 +165,6 @@ def parse_input_events(trace, pid):
     return events
 
 
-# A start the phone's own report could not time (an OEM that leaves a frame out of framestats or never fills in its
-# present time) is rejected and one more start is run in its place, up to this many in a series; every judged
-# start is still timed, and a series that still falls short of its timed starts gets no verdict (§104).
-UNTIMED_RETRIES = 10
-
-
 def merge_frame_rows(*reads):
     """Framestats rows from several reads of one launch, each frame once (a later read of the same
     frame wins: its present time may have been filled in), in draw order."""
@@ -1057,9 +1051,11 @@ class Measure:
 
     def cold(self, trials, newest_text=None, physical=False):
         first, useful, rejected, details = [], [], [], []
-        budget, i = trials, -1
-        while i + 1 < budget:
-            i += 1
+        attempts = []
+        if physical:
+            perfcore.phone_start_budget(trials, 0)
+        for i in range(trials):
+            attempts.append(None)
             self.pace()
             self.d.sh(f"am force-stop {PACKAGE}")
             self.d.sleep(1.0)
@@ -1069,14 +1065,14 @@ class Measure:
                     if launch["launchState"] != "COLD": raise Unmeasurable("not a cold launch")
                     first.append(launch["totalMs"]); useful.append(detail["usefulMs"]); details.append(detail)
                     self.log(f"cold {i + 1}/{trials}: first frame {launch['totalMs']} ms, useful frame presented {detail['usefulMs']} ms")
-                    if perfcore.cold_should_stop("android", useful):  # §104: starts 2-5 over the limit end the run at once
-                        self.log(f"cold start {len(useful)} over the {perfcore.COLD_STANDARD['android']['earlyMs']} ms limit: stopping")
+                    attempts[i] = detail["usefulMs"]
+                    if perfcore.cold_should_stop("android", attempts):  # §104: starts 2-5 over the limit end the run at once
+                        self.log(f"cold start {i + 1} over the {perfcore.COLD_STANDARD['android']['earlyMs']} ms limit: stopping")
                         break
                 except Unmeasurable as error:
                     rejected.append({"trial": i + 1, "why": str(error)})
                     self.log(f"cold {i + 1}/{trials}: REJECTED, {error}")
                     if len(rejected) >= 2 and not useful: break
-                    if budget < trials + UNTIMED_RETRIES: budget += 1  # the start was not timed: one more start takes its place
                 self.d.sleep(self.settle_s)
                 continue
             since = self.d.uptime_epoch()
@@ -1104,7 +1100,7 @@ class Measure:
             nodes = self.dump_ui()
             check = {"composerOnScreen": find_node(nodes, desc="Message Rich") is not None,
                      "newestMessageOnScreen": find_node(nodes, contains=newest_text) is not None}
-        return {"first": first, "useful": useful, "rejected": rejected, "screenCheck": check, "presentationSamples": details}
+        return {"attempts": attempts, "first": first, "useful": useful, "rejected": rejected, "screenCheck": check, "presentationSamples": details}
 
     # -- warm resume -----------------------------------------------------------------------------
     def warm(self, trials, away_s=2.0, physical=False):
@@ -1115,11 +1111,14 @@ class Measure:
         samples, states_seen, rejected, states = [], [], [], {}
         destroyed = None
         details = []
-        self.foreground()
-        self.d.sleep(self.settle_s)
-        budget, i = trials, -1
-        while i + 1 < budget:
-            i += 1
+        attempts = []
+        if physical:
+            perfcore.phone_start_budget(0, trials)
+        else:
+            self.foreground()
+            self.d.sleep(self.settle_s)
+        for i in range(trials):
+            attempts.append(None)
             self.pace()
             pid = self.d.pid()
             since = self.d.uptime_epoch()
@@ -1133,7 +1132,6 @@ class Measure:
                     rejected.append({"trial": i + 1, "why": str(error)})
                     self.log(f"warm {i + 1}/{trials}: REJECTED, {error}")
                     if len(rejected) >= 2 and not samples: break
-                    if budget < trials + UNTIMED_RETRIES: budget += 1  # the start was not timed: one more start takes its place
                     continue
             else: launch = self.foreground()
             after = self.d.pid()
@@ -1152,8 +1150,9 @@ class Measure:
                 self.log(f"warm {i + 1}/{trials}: {samples[-1]} ms ({state})")
                 if physical:  # the warm standard: starts 2-5 over the limit end the run at once; unset limits judge later, loudly
                     try:
-                        if perfcore.warm_should_stop("android", samples):
-                            self.log(f"warm start {len(samples)} over the limit: stopping")
+                        attempts[i] = samples[-1]
+                        if perfcore.warm_should_stop("android", attempts):
+                            self.log(f"warm start {i + 1} over the limit: stopping")
                             break
                     except perfcore.LimitNotSet:
                         pass
@@ -1162,7 +1161,7 @@ class Measure:
                     destroyed = [l.split("wm_destroy_activity: ", 1)[1].strip() for l in events.splitlines()
                                  if "wm_destroy_activity" in l and PACKAGE in l][:3]
             self.d.sleep(self.settle_s)
-        return {"presentationSamples": details, "samples": samples, "states": states_seen, "rejected": rejected, "launchStates": states,
+        return {"attempts": attempts, "presentationSamples": details, "samples": samples, "states": states_seen, "rejected": rejected, "launchStates": states,
                 "firstRecreation": destroyed}
 
     # -- tap to feedback -------------------------------------------------------------------------

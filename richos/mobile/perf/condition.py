@@ -35,6 +35,7 @@ import datetime
 import hashlib
 import json
 import os
+import time
 
 FILE_FIXTURE = "synthetic-conversation/1"
 CHAT_FIXTURE = "synthetic-chats/1"
@@ -111,6 +112,38 @@ def for_chats(build, seeded_by):
     """The 20-chat condition. Each phone separately proves its live pairing and saved files."""
     files = chat_fixture()
     return seeded(CHAT_FIXTURE, FILE_DEFAULT_ROWS, _manifest_sha256(files), "reachable", build, seeded_by, files)
+
+
+def require_lab(path, phone):
+    """Both releases must already be displaying the fixed chat list from a live, single-use lab."""
+    if not isinstance(phone, dict) or phone.get("paired") is not True:
+        raise ConditionError("Pair the test app with the lab Mac first.")
+    if not phone.get("chats"):
+        raise ConditionError("The test app has no chats.")
+    if phone.get("showingList") is not True:
+        raise ConditionError("Open Chats in the test app first.")
+    try:
+        with open(path, "rb") as stream:
+            lab = json.load(stream)
+    except (OSError, ValueError, TypeError):
+        raise ConditionError("The lab Mac is out of reach.") from None
+    if not isinstance(lab, dict) or not isinstance(lab.get("origin"), str):
+        raise ConditionError("The lab Mac is out of reach.")
+    if hashlib.sha256(lab["origin"].encode()).hexdigest() != phone.get("originSha256"):
+        raise ConditionError("Pair the test app with this lab Mac first.")
+    at = lab.get("connectedAt")
+    # iOS checks the signed stream by device ID. Android also observes online in the resumed activity.
+    if "deviceId" in phone and phone["deviceId"] != lab.get("deviceId"):
+        raise ConditionError("Pair the test app with this lab Mac first.")
+    if (not (phone.get("online") is True or phone.get("deviceId")) or lab.get("pairedDevices") != 1 or lab.get("activeStreams") != 1
+            or not isinstance(at, int) or not 0 <= time.time() * 1000 - at <= 5000):
+        raise ConditionError("The test app is not connected to the lab Mac.")
+    files = chat_fixture()
+    if (lab.get("messages") != json.loads(files["history.json"])["rows"][_THREAD]
+            or lab.get("chats") != 20 or phone.get("chats") != 20 or phone.get("companies") != 3
+            or phone.get("largestCachedRows") != FILE_DEFAULT_ROWS or not phone.get("cachedChats")):
+        raise ConditionError("Wait for the test app to save 3 companies, 20 chats and 100 messages.")
+    return json.loads(files["chats.json"])["chats"][0]["title"]
 
 
 def file_fixture_marker(rows):
