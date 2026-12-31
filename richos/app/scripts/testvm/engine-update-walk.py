@@ -54,6 +54,8 @@ skill's link leads from the installed engine through one copy into another. Then
 --local-engine ASSET serves this branch's own engine asset (make-engine-asset.sh) to the app's own
 download, for a next bundle pinned to https://127.0.0.1:8443/engine.tar.gz (branch-bundle.sh
 --engine-url): a server in the guest, and a .curlrc in the walk's home that accepts its certificate.
+It answers after 150 s, because a real download takes minutes and `after` judges what the app does
+while one runs; an instant one was over before a new session could start (2026-12-31).
 
 Evidence: <out>/report.json, the frames, <out>/from.log and <out>/next.log. Exit 0 only when every
 step passes. run-walk.py's stop.sh quits whatever instance is recorded and removes the guest.
@@ -91,9 +93,13 @@ TO_MODEL = 'reply timing: visible input sent to the model'  # native.rs, once pe
 SWAPPED = '[richos] setup: engine '
 LOCAL_ENGINE = 'https://127.0.0.1:8443/engine.tar.gz'
 SAVED = 'Saved from earlier RichOS versions'
-SERVE = """import http.server, os, ssl, sys
+SERVE = """import http.server, os, ssl, sys, time
 os.chdir(sys.argv[1])
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 8443), http.server.SimpleHTTPRequestHandler)
+class Slow(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        time.sleep(150)
+        super().do_GET()
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 8443), Slow)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain('cert.pem', 'key.pem')
 server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -344,9 +350,7 @@ class EngineUpdateWalk(new_user.NewUserWalk):
                 (self.out / 'next.log').write_text(after)
                 if not outcome or outcome.get('state') != 'completed' or not outcome.get('rich_wrote'):
                     raise StepFailed('the message sent during the install was not answered: ' + json.dumps(reply))
-                # With --local-engine the install is over seconds after the send, before a new
-                # session can start, so the order says nothing there (walk of 2026-12-31).
-                if not self.a.local_engine and not done_before_send and reply['install_done_when_answered'] and not reply['sent_to_model_before_install_done']:
+                if not done_before_send and reply['install_done_when_answered'] and not reply['sent_to_model_before_install_done']:
                     raise StepFailed('the message went to the model only after the install ended (held): ' + json.dumps(reply))
                 continue
             n += 1
@@ -429,8 +433,8 @@ def main():
         report['steps'].append(row)
         (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
         print(f"{step}: {row['outcome']}" + (f" — {row.get('detail')}" if row['outcome'] != 'PASS' else ''), flush=True)
-        # old-engines starts the app itself, so it is judged on its own whatever `after` found.
-        if not ok and not (step == 'after' and a.old_engines):
+        # old-engines starts the app itself, so it and the quit are judged whatever `after` found.
+        if not ok and not (step in ('after', 'old-engines') and a.old_engines):
             break
     report['complete'] = [row['step'] for row in report['steps']] == steps
     (a.out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
