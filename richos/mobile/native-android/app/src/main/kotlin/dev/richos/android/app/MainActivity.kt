@@ -30,12 +30,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +45,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -127,7 +131,7 @@ class MainActivity : ComponentActivity() {
             // Useful content, for the launch measurement (PRD 2026-09-24 §7, J1): the platform's own
             // "fully drawn" launch event fires on the first frame drawn after the saved state is read,
             // i.e. the conversation (or, on a first install, pairing) with its composer, never the
-            // bare ground below. One report per activity; it observes nothing after that.
+            // launch icon. One report per activity; it observes nothing after that.
             ReportDrawnWhen { state != null }
             // The app follows the phone's light/dark setting (the CEO, 2026-09-24: "Follow the
             // phone"); the system bar icons with it.
@@ -203,8 +207,15 @@ class MainActivity : ComponentActivity() {
                 // Keep the launch mark until local state is ready. No network or login gate.
                 if (refusal != null) AppRoot(null, theme, problem = refusal)
                 else dev.richos.android.design.RichTheme(theme) {
+                    // Match Android's 160 dp masked launcher icon, including its contrasting ground.
+                    val icon = remember { getDrawable(applicationInfo.icon)!! }
                     Box(Modifier.fillMaxSize().background(dev.richos.android.design.Rich.colors.ground),
-                        contentAlignment = Alignment.Center) { dev.richos.android.design.Mark(48.dp, fixed = true) }
+                        contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.size(160.dp)) {
+                            icon.setBounds(0, 0, size.width.toInt(), size.height.toInt())
+                            drawIntoCanvas { icon.draw(it.nativeCanvas) }
+                        }
+                    }
                 }
             }
         }
