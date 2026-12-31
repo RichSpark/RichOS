@@ -320,8 +320,11 @@ pub fn active_team(engine: &Path, data: &Path) -> Result<std::collections::BTree
 /// The user's own definition files, by name, as saved: the files [`active_team`] registers
 /// from [`USER_TEAM`], under the same rules.
 fn user_definitions(data: &Path) -> Result<Vec<(String, String)>, RuntimeError> {
-    let folder = data.join(USER_TEAM);
-    let entries = match std::fs::read_dir(&folder) {
+    definitions_in(&data.join(USER_TEAM))
+}
+
+fn definitions_in(folder: &Path) -> Result<Vec<(String, String)>, RuntimeError> {
+    let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(RuntimeError(format!("the team folder could not be read: {e}"))),
@@ -534,16 +537,23 @@ pub fn with_resource_access(body: &str) -> String {
 /// (`scripts/lib/resolve-roots.sh` `resolve_agent_def`, `mega-lander/app.py` `active_definition`).
 pub const AGENT_ROSTER_ENV: &str = "RICHOS_AGENT_ROSTER";
 
-fn render_team(engine:&Path, data:&Path, coordination:&Path, plugin:&Path, preserve_loaded:bool, company:Option<&str>)->Result<Vec<String>,RuntimeError> {
+fn render_team(engine:&Path, data:&Path, coordination:&Path, plugin:&Path, preserve_loaded:bool, binding:Option<&crate::entity::ThreadBinding>)->Result<Vec<String>,RuntimeError> {
     // The governed repositories' current definitions reach the team first (`team_sync.rs`); a
     // failure there never stops a lease, the team as it stands runs.
-    match crate::team_sync::sync(data, company) {
+    match crate::team_sync::sync(data, binding.map(|b|b.entity_id().as_str())) {
         Ok(report) if report.changed() || !report.kept_edited.is_empty() => eprintln!("[richos] {}", report.summary()),
         Ok(_) => {}
         Err(e) => eprintln!("[richos] the team could not be brought up to date: {e}"),
     }
-    let team=active_team(engine,data)?;
-    for root in [plugin.join("agents"),coordination.join(".claude/agents")] {
+    let mut team=active_team(engine,data)?;
+    // The shared roster belongs to ordinary sessions. Only Stan's private
+    // plugin contains the studio, including when his session is refreshed.
+    for root in [coordination.join(".claude/agents"),plugin.join("agents")] {
+        if binding.is_some_and(|b| b.is_production()) && root == plugin.join("agents") {
+            for (name,body) in definitions_in(&engine.join("skills/richplace/team"))? {
+                if name.starts_with("place") {team.entry(name).or_insert(body);}
+            }
+        }
         for (name,body) in &team {
             let path=root.join(format!("{name}.md"));
             if !preserve_loaded || !path.exists() {write(&path,&with_resource_access(body))?;}
@@ -564,7 +574,7 @@ fn render_team(engine:&Path, data:&Path, coordination:&Path, plugin:&Path, prese
 impl EngineProfile {
     pub fn refresh_team(&self)->Result<Vec<String>,RuntimeError> {
         let data=self.state.parent().ok_or_else(||RuntimeError("Missing app data directory".into()))?;
-        render_team(&self.engine,data,&self.coordination,&self.plugin,true,self.work_scope.as_ref().map(|(entity,_)|entity.as_str()))
+        render_team(&self.engine,data,&self.coordination,&self.plugin,true,self.search_binding.as_ref())
     }
 
     /// The app's lease profile: this install's machine settings, the user's own settings
@@ -860,7 +870,12 @@ impl EngineProfile {
         // The team this lease runs is the company's own: its governed repository's definitions
         // first (`team_sync.rs`), re-rendered into this lease's own plugin before it starts.
         let data = self.state.parent().ok_or_else(|| RuntimeError("Missing app data directory".into()))?;
-        render_team(&self.engine, data, &self.coordination, &self.plugin, false, Some(binding.entity_id().as_str()))?;
+        render_team(&self.engine, data, &self.coordination, &self.plugin, false, Some(binding))?;
+        if binding.is_production() {
+            if let (Some(folder), Some(root)) = (&self.user.folder, &self.user.standing) {
+                crate::user_settings::standing_for(folder, &self.engine.join("app"), root, true)?;
+            }
+        }
         // The attachments folder exists before the session starts, because the session is
         // given it as a read root and a file attached later in the conversation lands in it.
         // Private like the desk's own folders, and never a redirect.
@@ -1046,6 +1061,11 @@ impl EngineProfile {
         // values of both were removed with every other `RICHOS_` name above.
         if let Some(home) = machine_claude_home() {
             command.env("RICHOS_CLAUDE_HOME", home);
+        }
+        // Preserve the app's explicit override separately. Even setting the default
+        // path explicitly changes the login item Claude Code looks up for Account 1.
+        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+            command.env("RICHOS_CLAUDE_ORIGINAL_CONFIG_DIR", dir);
         }
         if let Some(folder) = self.claude_account.as_ref().and_then(|a| a.folder.as_ref()) {
             command.env("CLAUDE_CONFIG_DIR", folder).env("RICHOS_CLAUDE_ACCOUNT_DIR", folder);

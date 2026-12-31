@@ -109,11 +109,15 @@ def main():
                         "speaker: nothing reaches this Mac's microphone or speakers")
     p.add_argument('--no-audio',action='store_true',
                    help='accepted so older command lines parse: no host passthrough is the default')
+    p.add_argument('--no-login',action='store_true',
+                   help='skip host login checks and both account copies for a disposable --no-app stand-in walk')
     p.add_argument('--new-user',action='store_true',
                    help='launch the app as a new user does: HOME only, no harness claude path, login or engine '
                         '(run.sh --new-user; new-user-walk.py)')
     p.add_argument('command',nargs=argparse.REMAINDER)
     a=p.parse_args();command=a.command[1:] if a.command[:1]==['--'] else a.command
+    if a.no_login and (not a.no_app or a.tailnet or a.new_user):
+        p.error('--no-login is only for a --no-app stand-in walk without provisioning')
     if not command:p.error('a scenario command is required after --')
     if bool(a.bundle)==a.no_app:p.error('give --bundle <app> or --no-app: exactly one of them')
     retired=RETIRED.get(Path(command[0]).name)
@@ -164,6 +168,7 @@ def main():
             # Give each subprocess a group so interruption cannot strand the SSH
             # command. stop.sh subsequently reaps the captured VM process.
             boot=boot_argv(vm,a.bundle,a.home,a.engine,a.tailnet,a.new_user,a.audio)
+            if a.no_login:boot.append('--no-login')
             active_scope=uuid.uuid4().hex
             child=subprocess.Popen(boot,start_new_session=True,
                                    env={**env,proc_tree.SCOPE_ENV:env[proc_tree.SCOPE_ENV]+':'+active_scope})

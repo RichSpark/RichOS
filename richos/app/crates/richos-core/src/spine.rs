@@ -324,7 +324,7 @@ impl StuReport {
     }
 }
 
-enum LimitRetry { Model, Account, Credits }
+enum LimitRetry { Model, Account, Credits, Balance }
 
 struct Delivery {
     limit_retry: Option<LimitRetry>,
@@ -361,7 +361,9 @@ impl Delivery {
         let (Some(plan), Some(account)) = (&self.connection, self.account.as_deref()) else { return };
         if self.persist_err.is_some() || plan.control.stop_claim_for(&self.turn_id).is_some() { return; }
         let Some(quota) = plan.factory.as_ref().and_then(|factory| factory.quota()) else { return };
-        if quota.fable_limit_reached(account, self.model, limit) {
+        if limit.window == crate::claude_accounts::LimitWindow::Balance {
+            self.limit_retry = Some(LimitRetry::Balance);
+        } else if quota.fable_limit_reached(account, self.model, limit) {
             self.limit_retry = Some(LimitRetry::Model);
         } else if quota.recover_limit(self.binding.thread_id(), account, limit.resets_at, |line| {
             self.limit_notices.push(line.to_string());
@@ -369,6 +371,9 @@ impl Delivery {
             self.limit_retry = Some(if crate::quota::credits::is_api(&quota.billing_account().id) {
                 LimitRetry::Credits
             } else { LimitRetry::Account });
+        } else if quota.balance_paused() {
+            // The last plan just refused the remaining room after early handoff.
+            self.limit_retry = Some(LimitRetry::Balance);
         }
     }
 }
@@ -621,12 +626,26 @@ mod title_tests {
     }
 }
 fn prepare_delivery_io(state: &mut impl PreparationState, delivery: &mut Delivery) {
-    let Some(plan) = delivery.connection.as_ref() else {
+    let Some(plan) = delivery.connection.as_mut() else {
         return;
     };
     let intake_id = state.state(|s| s.ledger.turn(&delivery.turn_id).and_then(|turn| turn.intake_id));
     let stopped = || plan.control.stop_claim().is_some_and(|claim| claim.covers(&delivery.turn_id, intake_id));
     if stopped() { delivery.stopped_before_prompt = true; return; }
+    // Wait on the delivery worker, outside the shared spine and lease locks.
+    // This covers a new team report arriving while another turn is on hold too.
+    if let Some(quota) = plan.factory.as_ref().and_then(|factory| factory.quota()) {
+        if !quota.wait_for_balance(&stopped) {
+            delivery.stopped_before_prompt = true;
+            return;
+        }
+        // Only a verified top-up permits replay on the refused credit lease.
+        // A switch still uses the ordinary safe rotation boundary below.
+        if plan.refused_account.as_deref().is_some_and(|id|
+            crate::quota::credits::is_api(id) && quota.billing_account().id == id) {
+            plan.refused_account = None;
+        }
+    }
     if let Some((wait, clock)) = delivery.retry_wait.take() {
         if let Some(refused) = plan.refused_account.as_deref() {
             // A command can finish before its supervisor's next snapshot. Keep
@@ -3289,7 +3308,7 @@ impl Spine {
         }
         if let (Err(error), Some(retry)) = (&stop, &delivery.limit_retry) {
             self.ledger.interrupt_turn(turn_id, &error.to_string())?;
-            if !matches!(retry, LimitRetry::Model) {
+            if !matches!(retry, LimitRetry::Model | LimitRetry::Balance) {
                 self.raise_quota_notices(Some(thread_id));
                 let reason = if matches!(retry, LimitRetry::Credits) {
                     "Continuing with Claude API credits."
@@ -3298,7 +3317,11 @@ impl Spine {
                     reason: reason.into(), at: now_millis() });
             }
             self.emit_live(self.turn_status_event(binding, turn_id, TurnStatus::Recovering, None));
-            let refused = if matches!(retry, LimitRetry::Model) { None } else { delivery.account.as_deref() };
+            let refused = delivery.account.as_deref().filter(|id| match retry {
+                LimitRetry::Model => false,
+                LimitRetry::Balance => crate::quota::credits::is_api(id),
+                _ => true,
+            });
             return self.retry_saved_input(turn_id, binding, text, std::time::Duration::ZERO, refused);
         }
 

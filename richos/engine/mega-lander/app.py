@@ -10,6 +10,7 @@ import errno
 import fcntl
 import hashlib
 import importlib.util
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import time
 import uuid
 
 ENGINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ENGINE / "scripts/lib"))
 sys.path.insert(0, str(ENGINE / "ecs/core"))
 sys.path.insert(0, str(ENGINE / "ecs/adapters"))
 from ecs_core import work_unit_identity
@@ -37,6 +39,20 @@ FENCES = load("richos_app_review_fences", ENGINE / "scripts/lib/operator_fences.
 CLOSURE = load("richos_scope_closure", ENGINE / "scripts/lib/scope_closure.py")
 ONCE = load("richos_notice_once", ENGINE / "scripts/lib/notice_once.py")
 ROSTER = load("richos_agent_roster", ENGINE / "scripts/lib/agent_roster.py")
+
+
+@cache
+def place():
+    return load("richos_place", ENGINE / "mega-lander/place.py")
+
+
+@cache
+def media():
+    return load("richos_place_media", ENGINE / "skills/richplace/media.py")
+
+
+def place_specialist(request):
+    return (request.get("teammate") or "").startswith("place") and place().specialist(request)
 
 
 def bounded(path, limit=1024 * 1024):
@@ -1186,8 +1202,8 @@ def never_dispatched(record):
 # Frank could not run at all on a job that changes none -- Dean's activation of a shelf
 # teammate included. A consult is spawned against the coordination folder alone, which is
 # the session's own repository, so `spawn.py` creates no workspace for it (native isolation
-# only, the same as any spawn); `worker_context` refuses its file edits as it refuses a
-# reviewer's; `observe` keeps its final message on the receipt, where `inspect` hands it back.
+# only, the same as any spawn). RichPlace specialists can edit their assigned project only.
+# Other consults are read-only. The receipt carries the answer back to Stu.
 DUTIES = {"worker": ENGINE / "mega-lander/duties/worker.md", "reviewer": ENGINE / "mega-lander/duties/reviewer.md",
           "consult": ENGINE / "mega-lander/duties/consult.md"}
 # What a consult may not name: it has no repository, so nothing about one applies to it.
@@ -1553,9 +1569,14 @@ def prepare(scope_path, scope, args):
     else:
         repo, repos_all = connected_repositories(scope, args)
     teammate = text(args,"teammate",64)
-    chosen = text(args,"model",16) if args.get("model") is not None else None
+    studio = place_specialist({"teammate": teammate, "role": role})
+    if studio and os.environ.get("RICHOS_PLACE_PRODUCTION") == "1":
+        # Use the same pair for the saved request, dispatch name and Agent call.
+        chosen, effort = "opus", "high"
+    else:
+        chosen = text(args,"model",16) if args.get("model") is not None else None
+        effort = args.get("effort")
     model = job_model(teammate, chosen)
-    effort = args.get("effort")
     if effort is not None and effort not in EFFORT_LEVELS:
         raise ValueError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
     title, brief = text(args,"title",256), sent_text(args,"brief",BRIEF_LIMIT)
@@ -1749,6 +1770,12 @@ def prepare(scope_path, scope, args):
         # brief, so it holds INSTRUCTIONS.PLACEHOLDER, and the section waits beside the receipt
         # for `dispatch_intent` to put in its place once the dispatch is admitted.
         duty = DUTIES[role].read_text(encoding="utf-8").strip()
+        if studio:
+            project_root = place().project(root, obligation)
+            duty = (f"Your RichPlace project is {project_root}. Work directly in this shared folder with "
+                    "your ordinary tools. Create and change project files here only. Use the media skills "
+                    "for video and audio. Use richos-app-engine:richplace for shared procedures. Respect the assignment, sources, permissions and Stop. Change no "
+                    "repository. Return the resulting file paths, findings and remaining issues to Stan.")
         head = reviewer_words_block(words) + "\n\n" if role == "reviewer" else ""
         body = head + duty + "\n\n" + (INSTRUCTIONS.PLACEHOLDER + "\n\n" if instructions else "") + brief
         with os.fdopen(fd,"w") as out: out.write(body); out.flush(); os.fsync(out.fileno())
@@ -2114,8 +2141,29 @@ def worker_context(scope, payload):
         # list them), never by this gate.
         if browser_reader(payload.get("tool_name")):
             return None
+        if payload.get("tool_name") == "mcp__richos_work__place_draw":
+            if "continue_from" in payload.get("tool_input", {}):
+                raise ValueError("only Stan can continue an earlier project")
+            if place().job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
+                raise ValueError("open only this assignment's project")
+            return None
         if str(payload.get("tool_name", "")).startswith("mcp__richos_"):
             raise ValueError("CEO-scoped continuity, onboarding and orchestration tools are not worker tools")
+        if place_specialist(record["request"]):
+            project_root = place().project(root, record["request"]["obligation_id"])
+            if payload.get("tool_name") in WRITE_TOOLS:
+                args = payload.get("tool_input", {})
+                raw = args.get("file_path") or args.get("notebook_path")
+                if not raw:
+                    raise ValueError("expected a project file")
+                path = Path(raw)
+                if not path.is_absolute():
+                    path = Path(payload["cwd"]) / path
+                if not path.is_relative_to(project_root):
+                    raise ValueError("write only inside the assigned RichPlace project")
+                place().local(project_root, str(path.relative_to(project_root)))
+            return assignment_notice(payload, f"Work only inside the shared RichPlace project {project_root}. "
+                                     "Use ordinary file tools here. Shell commands follow native permissions.")
         if record["request"]["role"] == "consult":
             # Read-only, as for a reviewer, and with no target workspace at all.
             if payload.get("tool_name") in WRITE_TOOLS:
@@ -3413,6 +3461,23 @@ def call(scope_path, name, args):
         return {"message_payload": payload, "delivered": False,
                 ("resume_confirmed" if resume else "pause_confirmed"): ok, "hold": line}
     if name == "repositories": return {"repositories":repositories(scope)}
+    if name == "place_draw":
+        job = place().job(carried_obligation(scope), args)
+        if "continue_from" in args:
+            previous = text(args, "continue_from")
+            source = assignment_record(scope, previous)
+            if not source or (source.get("state") not in ("settled", "failed")
+                              and source.get("user_stop_requested_at_ms") is None):
+                raise ValueError("select a completed, failed or stopped project from this conversation")
+            def check_destination():
+                current = assignment_record(scope, job)
+                if (not current or current.get("user_stop_requested_at_ms") is not None
+                        or current.get("state") not in ("registered", "preparing", "running", "blocked")):
+                    raise ValueError("continue into a new active assignment in this conversation")
+            check_destination()
+            place().continue_project(folder(scope), previous, job, check_destination)
+        return place().draw(folder(scope), state(), scope["binding"]["thread_id"], job, args, media(),
+                          lambda: require_not_stopped(scope, job), save)
     if name == "prepare": return prepare(scope_path,scope,args)
     if name == "integrate": return integrate(scope_path,scope,args)
     if name == "complete": return complete(scope_path,scope,args)
@@ -3485,17 +3550,20 @@ def call_read_only(scope_path, name, args):
 TOOLS = [
     {"name":"pause_message","description":"Pause a teammate: this tool first freezes it (its running commands suspended, its next ones wait), then returns the one standard pause message. pause_confirmed says whether the hold is in place and hold says what was done; a refused or lost message never undoes it. Submit message_payload unchanged to SendMessage: it tells the teammate to wait. Do not write, append or summarize pause instructions yourself. Nothing is ended and no message is sent by this tool.","inputSchema":{"type":"object","properties":{"to":{"type":"string"},"reason":{"type":"string","enum":["manual","quota"]},"reset":{"type":"string","pattern":"^(?:[01][0-9]|2[0-3]):[0-5][0-9]Z$"}},"required":["to"],"additionalProperties":False}},
     {"name":"resume_message","description":"Resume a paused teammate: this tool first releases its hold (its suspended commands run again, its next ones run), then returns the one standard resume message. resume_confirmed says whether the hold is gone and hold says what was done; a refused or lost message never undoes it. Submit message_payload unchanged to SendMessage: it tells the teammate to carry on. Do not write your own resume instructions.","inputSchema":{"type":"object","properties":{"to":{"type":"string"}},"required":["to"],"additionalProperties":False}},
-    {"name":"complete","description":"Close a code assignment in ECS only after every requirement is satisfied and every final worker has a passing independent review, verified local integration and completed cleanup. For independent Stu sessions, supply the obligation_id returned by the operational record or background_work. A legacy assignment-bound connection derives it from its host scope. Never invent one. Supply all final worker receipts, across every repository. Unresolved execution or omitted work is refused. Do not use this to claim unrelated or unverified business outcomes. For an assignment without implementation work, supply answer with your verified outcome instead of worker_ids. Unresolved execution and code work refuse this answer-only path. Completion updates the operational record but never sends Rich a message. Local completion never means publication.","inputSchema":{"type":"object","properties":{"obligation_id":{"type":"string"},"answer":{"type":"string","minLength":1,"maxLength":262144},"worker_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50}},"required":[],"additionalProperties":False}},
+    {"name":"complete","description":"Close a code assignment in ECS only after every requirement is satisfied and every final worker has a passing independent review, verified local integration and completed cleanup. For independent Stu sessions, supply the obligation_id returned by the operational record or background_work. Stan and other assignment-bound connections derive it from the host scope. Never invent one. Supply all final worker receipts, across every repository. Unresolved execution or omitted work is refused. Do not use this to claim unrelated or unverified business outcomes. For an assignment without implementation work, supply answer with your verified outcome instead of worker_ids. Unresolved execution and code work refuse this answer-only path. Completion updates the operational record but never sends Rich a message. Local completion never means publication.","inputSchema":{"type":"object","properties":{"obligation_id":{"type":"string"},"answer":{"type":"string","minLength":1,"maxLength":262144},"worker_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50}},"required":[],"additionalProperties":False}},
     {"name":"report","description":"Keep the selected operational assignment current: running when you begin handling it, or failed when you cannot complete it. Supply the real obligation_id from the record. This never dispatches work or sends Rich a message. Completion uses complete and its evidence checks.","inputSchema":{"type":"object","properties":{"obligation_id":{"type":"string"},"state":{"type":"string","enum":["running","failed"]},"detail":{"type":"string","maxLength":4096}},"required":["obligation_id","state","detail"],"additionalProperties":False}},
     {"name":"repositories","description":"List repositories explicitly connected to this company. A company folder alone grants no execution access.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}},
-    {"name":"prepare","description":"Prepare a named teammate as the worker (role worker: implements), the reviewer (role reviewer: reviews) or a consultant (role consult: answers, changing no repository) for the selected obligation. A consult takes no repo, repos, integration, base, review_of or continue_of, gets no workspace and may not edit files; its final message is its deliverable, which inspect returns as consult_answer once its run has ended. Set teammate to the name of the active teammate whose role fits the job best, as your Agent tool lists them; a name that is not active is refused with the names that are. The teammate runs with its own definition, on its definition's model unless you set model for this one job and at the effort level you name in effort, which every new job needs, and the duty's app instructions are put at the top of your brief for you. For independent Stu sessions, supply the obligation_id returned by the operational record or background_work. A legacy assignment-bound connection derives it from its host scope. Never invent one. Persists intent before workspace creation. Returns a short receipt, with agent_call only while no dispatch has been attempted: submit that exact JSON to Agent once. Its prompt names the brief this tool stored, which the teammate receives in full, so never write the brief again in the Agent call. Preparation is not dispatch or completion. Reuse request_id for retries; uncertain work must be inspected first. A preparation that never ran is settled when a new request_id prepares a replacement for the same duty, if it failed, its dispatch was refused after registration, or it belongs to an earlier provider session. To replace a draft Pierce refused, set revises to that receipt's id, keep the same duty and change the brief. The draft is settled only after the revision is prepared. A settled draft's workspace is withdrawn only when it holds no commit and no uncommitted file. Anything else is kept and reported. A preparation from an earlier turn in the same provider session can still dispatch unchanged. To continue settled work, set continue_of to its worker receipt: the new worker starts at its actual saved commit. Dirty work is preserved and refused until its uncommitted files are reconciled. Never reset or discard those files to bypass the refusal. If this same worker also needs a workspace in other connected repositories, name them in repos; each gets its own isolated workspace, all under the one worker. Its reviewer and any continuation name the same repos, and review, integration and cleanup then cover every one of those repositories.","inputSchema":{"type":"object","properties":{**{key:{"type":"string"} for key in ("request_id","obligation_id","repo","title","brief","role","teammate","integration","base","review_of","continue_of","revises")},"repos":{"type":"array","items":{"type":"string"},"maxItems":8},"model":{"type":"string","description":"Optional: the model this one job runs on instead of the teammate's own, one of the user's allowed models. A model above the user's cost ceiling is refused unless the brief has a line `model-ceiling-ack: <why this one job needs it>`; a model below the teammate's own needs a line `model-downgrade-ack: <why this job needs less>`."},"effort":{"type":"string","enum":list(EFFORT_LEVELS),"description":"The effort level this one job runs at. Every new job names one; the teammate's name carries it. A request without it is refused."}},"required":["request_id","title","brief","teammate"],"additionalProperties":False}},
+    {"name":"prepare","description":"Prepare a named teammate as the worker (role worker: implements), the reviewer (role reviewer: reviews) or a consultant (role consult: answers, changing no repository) for the selected obligation. A consult takes no repo, repos, integration, base, review_of or continue_of and gets no repository workspace. RichPlace specialists may create and edit files in their assigned shared project only. Other consults are read-only. After the run, inspect returns the final message as consult_answer. Set teammate to the name of the active teammate whose role fits the job best, as your Agent tool lists them; a name that is not active is refused with the names that are. The teammate runs with its own definition, on its definition's model unless you set model for this one job and at the effort level you name in effort, which every new job needs, and the duty's app instructions are put at the top of your brief for you. For independent Stu sessions, supply the obligation_id returned by the operational record or background_work. A legacy assignment-bound connection derives it from its host scope. Never invent one. Persists intent before workspace creation. Returns a short receipt, with agent_call only while no dispatch has been attempted: submit that exact JSON to Agent once. Its prompt names the brief this tool stored, which the teammate receives in full, so never write the brief again in the Agent call. Preparation is not dispatch or completion. Reuse request_id for retries; uncertain work must be inspected first. A preparation that never ran is settled when a new request_id prepares a replacement for the same duty, if it failed, its dispatch was refused after registration, or it belongs to an earlier provider session. To replace a draft Pierce refused, set revises to that receipt's id, keep the same duty and change the brief. The draft is settled only after the revision is prepared. A settled draft's workspace is withdrawn only when it holds no commit and no uncommitted file. Anything else is kept and reported. A preparation from an earlier turn in the same provider session can still dispatch unchanged. To continue settled work, set continue_of to its worker receipt: the new worker starts at its actual saved commit. Dirty work is preserved and refused until its uncommitted files are reconciled. Never reset or discard those files to bypass the refusal. If this same worker also needs a workspace in other connected repositories, name them in repos; each gets its own isolated workspace, all under the one worker. Its reviewer and any continuation name the same repos, and review, integration and cleanup then cover every one of those repositories.","inputSchema":{"type":"object","properties":{**{key:{"type":"string"} for key in ("request_id","obligation_id","repo","title","brief","role","teammate","integration","base","review_of","continue_of","revises")},"repos":{"type":"array","items":{"type":"string"},"maxItems":8},"model":{"type":"string","description":"Optional: the model this one job runs on instead of the teammate's own, one of the user's allowed models. A model above the user's cost ceiling is refused unless the brief has a line `model-ceiling-ack: <why this one job needs it>`; a model below the teammate's own needs a line `model-downgrade-ack: <why this job needs less>`."},"effort":{"type":"string","enum":list(EFFORT_LEVELS),"description":"The effort level this one job runs at. Every new job names one; the teammate's name carries it. A request without it is refused."}},"required":["request_id","title","brief","teammate"],"additionalProperties":False}},
     {"name":"integrate","description":"When the automatic independent handover review passes, integrate with worker_id alone. Do not prepare a routine reviewer agent: the watcher uses Codex when enabled and available, otherwise Claude automatically. reviewer_id is accepted for an existing explicit reviewer. Merge the exact reviewed commit into the recorded clean integration branch with git merge, so the repository's own merge checks run and its land fence, where on, sees a land that holds its lease; then clean up through Mega Lander. If the branch moved since the work started, it is merged only when Git merges the two without a conflict. A refusal by the repository's checks lands nothing and is returned in their own words. No push, rebase or conflict resolution. Dirty targets and conflicting changes are preserved and refused. This verifies one work result; it does not close the entire obligation.","inputSchema":{"type":"object","properties":{"worker_id":{"type":"string"},"reviewer_id":{"type":"string"}},"required":["worker_id"],"additionalProperties":False}},
     {"name":"team","description":"Read the shelf and the user's saved team, or save a teammate definition. list returns names, descriptions, models and activated copies. show returns the full definition by name. save writes team/<name>.md from name and text. The definition requires YAML front matter with matching name, description and model. Names contain lowercase ASCII letters and digits, at most 16 characters: Anne-Marie is annemarie, Renée is renee, Bjørn is bjorn. Saving an existing copy requires replace=true. New teammates become available to Agent after this turn through the native plugin reload, without replacing Stu or stopping running workers; RichOS then sends a team_reloaded message: carry on there with the work that waited for them. Changes to an existing definition take effect in a new Stu session.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","show","save"]},"name":{"type":"string"},"text":{"type":"string"},"replace":{"type":"boolean"}},"required":["action"],"additionalProperties":False}},
     {"name":"inspect","description":"Reconcile scoped dispatch receipts against actual provider and workspace observations. A run ending is not task completion. Inspect unresolved work before retrying after a restart. Without id it returns jobs: one line per job of this conversation, its name, its state (WORKING, PENDING, LANDABLE, PAUSED, FINISHED...) and why, exactly the lines the terminal's workspaces.sh status shows for them; a landed job has no line. Pass id (the job name a line shows, a receipt id or a request id) to read its record in full, brief and consult_answer included.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":False}},
     {"name":"settle","description":"Settle one receipt whose worker never ran, with your reason: a preparation you replaced in this same turn, or one you will not dispatch. Receipts that never ran are already settled by themselves when a new request replaces failed or refused work for the same duty, when the work a review was for is integrated, and when the assignment completes; use this only for the rest. A receipt whose run started is refused. Its worktree and branch are removed only when they hold no commit and no uncommitted file; anything else is kept and reported in settled.retained, never discarded. With registry_record instead of request_id, it removes one record the workspace registry reports as unreadable, only when no workspace lifecycle wrote it (a stray test fixture); it is moved aside, never deleted, and a record that could own a workspace is refused. With superseded_by (a commit already integrated that redid this receipt's work) and request_id, it settles a receipt whose run ENDED and whose branch was redone elsewhere: the replaced tip is recorded, not merged, and the receipt's chain is landed, so complete can close the assignment. A commit that is not integrated, or that touches none of the branch's files, is refused.","inputSchema":{"type":"object","properties":{"request_id":{"type":"string"},"registry_record":{"type":"string"},"superseded_by":{"type":"string","maxLength":64},"reason":{"type":"string","minLength":10,"maxLength":2000}},"required":["reason"],"additionalProperties":False}},
 ]
 def available_tools(read_only=False):
-    if not read_only: return TOOLS
+    if not read_only:
+        if os.environ.get("RICHOS_PLACE_PRODUCTION") == "1":
+            return [place().DRAW, *TOOLS]
+        return TOOLS
     result = []
     for tool in TOOLS:
         if tool["name"] not in ("inspect", "repositories", "team"): continue

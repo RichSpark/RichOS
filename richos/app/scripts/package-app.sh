@@ -317,6 +317,8 @@ verify_bundle() {
     [ -x "$exe" ] || failures+=("Contents/MacOS/$exe_name is missing or not executable")
   fi
   # Meeting notes' capture companion: without it the app runs with no meeting prompts at all.
+  [ -x "$app/Contents/MacOS/richplace-render" ] \
+    || failures+=("Contents/MacOS/richplace-render is missing or not executable")
   [ -x "$app/Contents/MacOS/richos-companion" ] \
     || failures+=("Contents/MacOS/richos-companion is missing or not executable (meeting notes would be off)")
 
@@ -1839,6 +1841,10 @@ richfiles_sign=(--sign - --timestamp=none)
 if [ "$sign_mode" = "developer-id" ]; then
   richfiles_sign=(--sign "$wanted" --options runtime --timestamp)
 fi
+place_renderer="$app_bundle/Contents/MacOS/richplace-render"
+bash "$here/package-richplace.sh" "$place_renderer" || exit 1
+codesign --force "${richfiles_sign[@]}" "$place_renderer" || exit 1
+codesign --verify --strict "$place_renderer" || exit 1
 codesign --force "${richfiles_sign[@]}" "$app_bundle/Contents/Frameworks/libRichFilesIntegration.dylib" || exit 1
 codesign --force "${richfiles_sign[@]}" "$richfiles_app/Contents/MacOS/richfiles-archive" || exit 1
 glance_app="$richfiles_app/Contents/Applications/RichGlance.app"

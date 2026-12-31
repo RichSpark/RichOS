@@ -1,0 +1,396 @@
+{
+  "coffee_table_round_01": {
+    "coffee_table_round_01.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/coffee_table_round_01/coffee_table_round_01.bin",
+      131112,
+      "9605a0c156bff4ec87e8717a79978d85d4e750d21b3193a3d08bed16e8666035"
+    ],
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/coffee_table_round_01/coffee_table_round_01_1k.gltf",
+      2776,
+      "58fe785584f8999f760e590b04ce74f83962d42c9440ab9415910f63a31165dc"
+    ],
+    "textures/coffee_table_round_01_arm_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/coffee_table_round_01/coffee_table_round_01_arm_1k.jpg",
+      721708,
+      "7221b03af475555092abd650798facbb945bf4acf02e48f8697f012d8515bf52"
+    ],
+    "textures/coffee_table_round_01_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/coffee_table_round_01/coffee_table_round_01_diff_1k.jpg",
+      447037,
+      "422b4a24a4459e1fd6d121aae4f1097dd3e467c7a8036bb1d003f955302f1d28"
+    ],
+    "textures/coffee_table_round_01_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/coffee_table_round_01/coffee_table_round_01_nor_gl_1k.jpg",
+      260520,
+      "a5912db1918b1ec925efb19179675cafc8832b082f80b2ea35c3a58b45e1aec4"
+    ]
+  },
+  "mid_century_lounge_chair": {
+    "mid_century_lounge_chair.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/mid_century_lounge_chair/mid_century_lounge_chair.bin",
+      171384,
+      "26346cdc548ad74b1b6db5734c8c231c3c740656b012de2cc3bbc2b3b975200c"
+    ],
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/mid_century_lounge_chair/mid_century_lounge_chair_1k.gltf",
+      2884,
+      "47c5769ee4dfa350e2506a6a76d8ef58a1e1060344acda35c503ddff46645d26"
+    ],
+    "textures/mid_century_lounge_chair_arm_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/mid_century_lounge_chair/mid_century_lounge_chair_arm_1k.jpg",
+      636493,
+      "9fa5fa4af5306576a3a27886767feec5431f41d94df9119f2ccced8f0b024f1a"
+    ],
+    "textures/mid_century_lounge_chair_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/mid_century_lounge_chair/mid_century_lounge_chair_diff_1k.jpg",
+      627298,
+      "ae1f80e964426b49f70b402403c444a655bdaa363d8d43fee5b57fcb3b492c54"
+    ],
+    "textures/mid_century_lounge_chair_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/mid_century_lounge_chair/mid_century_lounge_chair_nor_gl_1k.jpg",
+      648960,
+      "4bb4b325e4478f5d9063e4e061cf34bc6ccc3067abda608c1548c4a367f50397"
+    ]
+  },
+  "modern_arm_chair_01": {
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/modern_arm_chair_01/modern_arm_chair_01_1k.gltf",
+      5121,
+      "d31be520add2603447b43acedbdacf9516866f7c89e9ea9230c9edbac9cc6e6a"
+    ],
+    "modern_arm_chair_01.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_arm_chair_01/modern_arm_chair_01.bin",
+      240728,
+      "8755f2f498c0bb165660379d1b045465751c16bbeaf553c8dd76bb14c16d1ff6"
+    ],
+    "textures/modern_arm_chair_01_legs_arm_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/modern_arm_chair_01/modern_arm_chair_01_legs_arm_1k.jpg",
+      577931,
+      "c76b65200a52cf649a865baf7f879dc34277b923edaac7ec8164eaf7c51c935d"
+    ],
+    "textures/modern_arm_chair_01_legs_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/modern_arm_chair_01/modern_arm_chair_01_legs_diff_1k.jpg",
+      460937,
+      "6291421a8db6cd9bbbc8c141aa087465d698427249f813d24c6e5ccdbf0bf536"
+    ],
+    "textures/modern_arm_chair_01_legs_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/modern_arm_chair_01/modern_arm_chair_01_legs_nor_gl_1k.jpg",
+      560864,
+      "af328e8530884907cf0d38a675338bb4e2b03c56ed2d21eb5abf505bb67c11de"
+    ],
+    "textures/modern_arm_chair_01_pillow_arm_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/modern_arm_chair_01/modern_arm_chair_01_pillow_arm_1k.jpg",
+      321223,
+      "fec333290ddfd70e78428251874d30d5410d6d0a956dd84922b0d3f3596e4b7a"
+    ],
+    "textures/modern_arm_chair_01_pillow_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/modern_arm_chair_01/modern_arm_chair_01_pillow_diff_1k.jpg",
+      228851,
+      "f1935436b460ad5c03ac7ff9d1e1b4aaedcdc9a503d79c257beb8cdac2e9e1f7"
+    ],
+    "textures/modern_arm_chair_01_pillow_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/modern_arm_chair_01/modern_arm_chair_01_pillow_nor_gl_1k.jpg",
+      302377,
+      "2717b9d22e1d3533e3c7436a0230b00b1d25bf396246679825c8db08edaba0a8"
+    ]
+  },
+  "oak_wood_planks": {
+    "Diffuse.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/oak_wood_planks/oak_wood_planks_diff_1k.jpg",
+      696814,
+      "f715ed3e4346e94f971ef8dd61221ff6cc774886c20f65381e01e1dc0bb0a634"
+    ],
+    "Rough.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/oak_wood_planks/oak_wood_planks_rough_1k.jpg",
+      845590,
+      "10ced559145df3c537bf1ccef6dc767ef6c47e134c21a9650bab261fa95ecacf"
+    ],
+    "nor_gl.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/oak_wood_planks/oak_wood_planks_nor_gl_1k.jpg",
+      392213,
+      "b4272cb2818f8f33f2620a2dc093c962f34920e9d485a4e132eb6d69de1ba950"
+    ]
+  },
+  "plank_flooring_03": {
+    "Diffuse.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/plank_flooring_03/plank_flooring_03_diff_1k.jpg",
+      852244,
+      "59ddc1c1d488c82d455e994c2053b107d24e4eca0a80d63c925b65a97f874057"
+    ],
+    "Rough.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/plank_flooring_03/plank_flooring_03_rough_1k.jpg",
+      440326,
+      "3297836d57e7bfe3c72aca34d4b0ba54988480c8d8f1979057519c63d12dbc43"
+    ],
+    "nor_gl.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/plank_flooring_03/plank_flooring_03_nor_gl_1k.jpg",
+      908142,
+      "ca11d4298e20aaa360679f19678f54107095c9b061b4749c28ba0fb97003cce1"
+    ]
+  },
+  "potted_plant_02": {
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/potted_plant_02/potted_plant_02_1k.gltf",
+      6653,
+      "c533dcce0d1aa4379eb7db04601a04983f8df2422b28578de922655a416e64a9"
+    ],
+    "potted_plant_02.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/potted_plant_02/potted_plant_02.bin",
+      1852244,
+      "9c9812482c78a59789ed32fa842b4cbd9365e09c900c31ebb998e5efe627fe97"
+    ],
+    "textures/potted_plant_02_leaves_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_02/potted_plant_02_leaves_diff_1k.jpg",
+      167700,
+      "3643dce6e6c0a9f40129bd837ec1a11802e8f43ea43cb29e58219d82e0ac632b"
+    ],
+    "textures/potted_plant_02_leaves_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_02/potted_plant_02_leaves_nor_gl_1k.jpg",
+      127232,
+      "e0fe090ff7a511729c9bbe59df7288b400430fdab178529443dec75e0f06007d"
+    ],
+    "textures/potted_plant_02_leaves_rough_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_02/potted_plant_02_leaves_rough_1k.jpg",
+      102396,
+      "ac8959f70c0e91e77f3cd6fd3f73578b8aed64ac6c33fc34ac027a4e88276960"
+    ],
+    "textures/potted_plant_02_pot_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_02/potted_plant_02_pot_diff_1k.jpg",
+      155244,
+      "684949bf24821d7e951d46915366b5a388d2e4ccaaa9d5284e718c83604705e9"
+    ],
+    "textures/potted_plant_02_pot_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_02/potted_plant_02_pot_nor_gl_1k.jpg",
+      108343,
+      "981a68721c8b7b9ac26b96d0210334599d5e8f529362f505082c071a0a58e86c"
+    ],
+    "textures/potted_plant_02_pot_rough_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_02/potted_plant_02_pot_rough_1k.jpg",
+      114886,
+      "4e92ad8ee0f098050785d9a025e2c5a7d55bc7a7f7e1916cc7627fc7824a938f"
+    ]
+  },
+  "potted_plant_04": {
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/potted_plant_04/potted_plant_04_1k.gltf",
+      7081,
+      "b3a3bc3e97da75844999c4da07b7104b6c023f729a7c045979929b9504184339"
+    ],
+    "potted_plant_04.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/potted_plant_04/potted_plant_04.bin",
+      241800,
+      "158c1d27503d4845eb3573f00c01ae3f4f77f1d6ca8754c67bf1762745946f7f"
+    ],
+    "textures/potted_plant_04_arm_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_04/potted_plant_04_arm_1k.jpg",
+      478413,
+      "7f3288345570ef700c851ea382ed267490ffc8c901ccc31f2ec5507e4d098e48"
+    ],
+    "textures/potted_plant_04_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_04/potted_plant_04_diff_1k.jpg",
+      577545,
+      "8693a971557fbafb12a24a2e23c1a04ab6b04ecdc4d26808c5ad3516a4971f24"
+    ],
+    "textures/potted_plant_04_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/potted_plant_04/potted_plant_04_nor_gl_1k.jpg",
+      817786,
+      "66e4627f6691a2d8104a6c53a39b41daddbd5bad8103e73f372c39166a3dcb07"
+    ]
+  },
+  "sofa_02": {
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/sofa_02/sofa_02_1k.gltf",
+      4183,
+      "5df114209f9b956ccd4831eaeef469a81339ab371d0056eb6d5d29eee08eb431"
+    ],
+    "sofa_02.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/sofa_02/sofa_02.bin",
+      74864,
+      "cb337e03211be0309afa1ded2b6cbb2d402c0f794aaf8828fba559d27a42d3f5"
+    ],
+    "textures/sofa_02_arm_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/sofa_02/sofa_02_arm_1k.jpg",
+      121752,
+      "f2813f32cd9ec42a9080590d0953ac9e272d9baa0b22fdb5910bf325157393c6"
+    ],
+    "textures/sofa_02_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/sofa_02/sofa_02_diff_1k.jpg",
+      86514,
+      "4ff65c782578b52eee89cb96cc4e258ce1b6848e1a7655019af1f7207c749840"
+    ],
+    "textures/sofa_02_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/sofa_02/sofa_02_nor_gl_1k.jpg",
+      139858,
+      "c97a359703a8ce1cee62cbd9dc4013b611d821afb7769810983b464ebc5d0cfe"
+    ]
+  },
+  "sofa_03": {
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/sofa_03/sofa_03_1k.gltf",
+      4465,
+      "123f491bef4e9bda153bda770a5d12810bfc9b87ce56aa5973aed041ea17fd92"
+    ],
+    "sofa_03.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/sofa_03/sofa_03.bin",
+      228984,
+      "e524350933d3d2a84c28f13bc042888a4768adeef88d630111015caede1c2e98"
+    ],
+    "textures/sofa_03_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/sofa_03/sofa_03_diff_1k.jpg",
+      151815,
+      "c0bc221e4cacc3de75aff7744dab1600d008bcf70b5c67fb10ad6847b695a84e"
+    ],
+    "textures/sofa_03_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/sofa_03/sofa_03_nor_gl_1k.jpg",
+      112563,
+      "b961f9e9f38233bd58cdc5275614d3a1b37d5304f5ab86fd19d110657d386025"
+    ],
+    "textures/sofa_03_rough_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/sofa_03/sofa_03_rough_1k.jpg",
+      170206,
+      "b03b45c92365cddf787db158d7499915d6ba0d67ec51947453f6598f51361e47"
+    ]
+  },
+  "spruit_sunrise": {
+    "environment.hdr": [
+      "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/spruit_sunrise_1k.hdr",
+      1500948,
+      "38199a31e945906f6778431e989256a92d9d78b0cfc0f902accad9f5244bf50f"
+    ]
+  },
+  "throw_pillows_01": {
+    "model.gltf": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/throw_pillows_01/throw_pillows_01_1k.gltf",
+      4548,
+      "dd3f985a4446c82035028392ae905b9d996b8be10316a4572a870561a57f76fa"
+    ],
+    "textures/throw_pillows_01_diff_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/throw_pillows_01/throw_pillows_01_diff_1k.jpg",
+      299887,
+      "1d52fb47f06b88b5079f20a99309ae1e94547e778a5f89614d70f842c0696412"
+    ],
+    "textures/throw_pillows_01_nor_gl_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/throw_pillows_01/throw_pillows_01_nor_gl_1k.jpg",
+      404720,
+      "074da9df1286aecf0d107bdd0839f0ec382fa99b16313626c7f6690d2765b4d7"
+    ],
+    "textures/throw_pillows_01_rough_1k.jpg": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/throw_pillows_01/throw_pillows_01_rough_1k.jpg",
+      339241,
+      "05518d80893cd4b0a1390ccf1330e94ecae7f386b60e2b55761a1e9856e29f9b"
+    ],
+    "throw_pillows_01.bin": [
+      "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/throw_pillows_01/throw_pillows_01.bin",
+      146012,
+      "cac134c38612894a301d265a0b2ad4ddbe57d15d7473d57592c397d445366476"
+    ]
+  },
+  "human": {
+    "base.obj": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/3dobjs/base.obj",
+      1749303,
+      "8e761e6624b8f54536409135d1636da63b32486a90d4897f84e121d144f6fb4c"
+    ],
+    "default.mhskel": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/rigs/default.mhskel",
+      117790,
+      "99f179bce0aa850b45d4191a1d0d234c5851f881c057439470ded3bddf729a24"
+    ],
+    "default_weights.mhw": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/rigs/default_weights.mhw",
+      897521,
+      "0f3641d651ae3d00ad6b4ccee43142edb109d3bd909d27d9e4139ef1beed8625"
+    ],
+    "african-female-young.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/african-female-young.target",
+      411735,
+      "92d61eeb3c164b421fd5a7c3537ee45e7e1a51de4d49bf312e19c3df2be1d8fc"
+    ],
+    "african-male-young.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/african-male-young.target",
+      406170,
+      "894abc1fbb3d28543a51fef16f89d5d4bdf9aa2e1534413339811a3d47818b7d"
+    ],
+    "asian-female-young.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/asian-female-young.target",
+      435553,
+      "095fe79694fa19e1fe98d93009ec116199bd524e081c640351a10eccf2cca1eb"
+    ],
+    "asian-male-young.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/asian-male-young.target",
+      421040,
+      "ed2e8c191cb6b87b4a2d97c80486acb2604fa549316c7aa2a738a5d5a14334dc"
+    ],
+    "caucasian-female-young.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/caucasian-female-young.target",
+      420559,
+      "118379f6e8ba9266247fdb8788a20e1df40a239f97ced0b9905bcbcc74f6e820"
+    ],
+    "caucasian-male-young.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/caucasian-male-young.target",
+      396479,
+      "70e228ba7164737dae664454394536fc5935fa48d333c1a97d77e2dc6eacc5f5"
+    ],
+    "female-young-averagemuscle-averageweight-idealproportions.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target",
+      349563,
+      "0a3bd099b7a88150d56d68b69c07d3d3538cb57279e0e775d13f19d3dc3e339d"
+    ],
+    "male-young-averagemuscle-averageweight-idealproportions.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/proportions/male-young-averagemuscle-averageweight-idealproportions.target",
+      164124,
+      "7bbd790604c908417ff8ca11e566e3577508d92a4f397a2ace0f89f4cc3aa373"
+    ],
+    "universal-female-young-averagemuscle-averageweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-female-young-averagemuscle-averageweight.target",
+      604,
+      "4ba5396ddabda448ece15650a566fbebfbb10239256ccb201e8f883429e12249"
+    ],
+    "universal-female-young-averagemuscle-maxweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-female-young-averagemuscle-maxweight.target",
+      124481,
+      "3648e7f9b34d947726161b563b90ba92b29860bac4c4f82aea3cec37bad2bb4e"
+    ],
+    "universal-female-young-averagemuscle-minweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-female-young-averagemuscle-minweight.target",
+      147131,
+      "e53a4afc87ac2703460a59e8290b1111478aeee5c02ece6735328c1f8c62eb63"
+    ],
+    "universal-female-young-maxmuscle-averageweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-female-young-maxmuscle-averageweight.target",
+      138225,
+      "2e56b09b44a8497b927585447fdaac5ea7293521d1f3a3df1059495873c53f4e"
+    ],
+    "universal-female-young-minmuscle-averageweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-female-young-minmuscle-averageweight.target",
+      100650,
+      "ab588aadac1ce474969f38b3dbc08c2dc081e861a223f70250e5cae135d054a3"
+    ],
+    "universal-male-young-averagemuscle-averageweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-male-young-averagemuscle-averageweight.target",
+      604,
+      "4ba5396ddabda448ece15650a566fbebfbb10239256ccb201e8f883429e12249"
+    ],
+    "universal-male-young-averagemuscle-maxweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-male-young-averagemuscle-maxweight.target",
+      155861,
+      "3e77ff5a07a9b870db5226507e1cf8a295f0e09c109fb72142770f5f50427b5e"
+    ],
+    "universal-male-young-averagemuscle-minweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-male-young-averagemuscle-minweight.target",
+      147071,
+      "fac0d53b7051f4d1f06230d0b419e916eb5bae5ce67c031a9998fdde05229755"
+    ],
+    "universal-male-young-maxmuscle-averageweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-male-young-maxmuscle-averageweight.target",
+      147110,
+      "c171ff9cc95e96273beb3e3b1969a01988c2d4982ebc6fe04bf81cf72ee3b295"
+    ],
+    "universal-male-young-minmuscle-averageweight.target": [
+      "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets/macrodetails/universal-male-young-minmuscle-averageweight.target",
+      155256,
+      "aa2bd57c3d82cbcbaee3f35e75c7d03952bbb9624003d7ee6f1aa50e04bfa5ba"
+    ]
+  }
+}

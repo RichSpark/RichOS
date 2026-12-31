@@ -112,7 +112,20 @@ async function run() {
       await railRow(page, "ecs").click();
       await page.locator(".chat-band").waitFor({ state: "visible" });
       assert((await page.locator(".chat-band").textContent()).includes("Continues by itself at about"), "resume time reaches the composer");
-      await set(page, "ecs", { paused: false, resume_at: null });
+      await page.evaluate(() => syncWaitBand({ turnId: "balance-test", status: "working", startedAt: Date.now() - 46000 }));
+      await page.locator("#turn-wait").waitFor({ state: "visible" });
+      await set(page, "ecs", { balance_pause: { signIn: false }, team_working: true });
+      assertEqual(await page.locator("#turn-wait").count(), 0, "no thinking sign during a balance pause");
+      assertEqual(await page.locator(".chat-band-accounts").count(), 1, "account settings are within reach");
+      const notice = await page.locator(".chat-band").textContent();
+      assert(/credits are used up/i.test(notice) && /saved/.test(notice) && /Add credits/.test(notice)
+        && /plan/.test(notice) && /at about/.test(notice), notice);
+      await set(page, "ecs", { balance_pause: { signIn: true }, resume_at: null });
+      const missing = await page.locator(".chat-band").textContent();
+      assert(/credits are used up/i.test(missing) && /sign in/i.test(missing) && !/send again|working on/.test(missing), missing);
+      await set(page, "ecs", { paused: false, balance_pause: null, team_working: false, resume_at: null });
+      await page.locator("#turn-wait").waitFor({ state: "visible" });
+      await page.evaluate(() => syncWaitBand({ turnId: "balance-test", status: "completed" }));
       assertEqual(await markOf(page, "ecs"), "Working", "quota reset returns the job to Working");
       await set(page, "ecs", { recovering: true });
       assert((await page.locator(".chat-band").textContent()).includes("picking this back up"));

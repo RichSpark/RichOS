@@ -391,12 +391,23 @@ window.RichChatList = (() => {
       : chat.resume_at ? " Continues by itself at about " + when(chat.resume_at, true) + ". Nothing is lost."
       : " Continues by itself when usage is available. Nothing is lost.") : " · " + elapsed(Date.now() - chat.working_since);
     const copy = node("span", "chat-band-text");
-    if (!paused && chat.recovering) {
+    if (chat.balance_pause) {
+      const next = chat.balance_pause.signIn
+        ? "Your plan needs a sign-in. Add credits or sign in to resume automatically."
+        : "Add credits to continue sooner. Otherwise, work resumes automatically when your plan returns" + (chat.resume_at ? " at about " + when(chat.resume_at, true) : "") + ".";
+      copy.append(node("strong", "", "Claude API credits are used up."), document.createTextNode(" Your work is saved. " + next));
+    } else if (!paused && chat.recovering) {
       copy.append(node("strong", "", "Rich is picking this back up."), document.createTextNode(" It was running when RichOS restarted."));
     } else {
       copy.append(node("strong", "", paused ? "Paused." : "Your team is working on this"), document.createTextNode(elapsedText));
     }
     band.replaceChildren(mark(paused ? "paused" : "working"), copy);
+    if (chat.balance_pause) {
+      const accounts = node("button", "chat-band-accounts", "Claude accounts");
+      accounts.type = "button";
+      accounts.addEventListener("click", () => window.RichAccounts.open());
+      band.append(accounts);
+    }
     if (chat.technical && chat.detail) band.append(node("span", "chat-band-tech", chat.detail));
   }
 

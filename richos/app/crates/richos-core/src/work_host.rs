@@ -1,4 +1,5 @@
-//! One independent Stu session per conversation, driven only by its durable inbox.
+//! One Stu session per conversation and one Stan session per commissioned
+//! RichPlace assignment, each driven by its own durable inbox.
 //! Job reports belong to Stu and the existing engine work tools. This host manages
 //! provider connections and transports facts; process lifecycle never changes job state.
 use crate::assignment::{self, Assignment, AssignmentState, PendingNotice};
@@ -70,6 +71,7 @@ struct UsageLimitHold {
     session: String,
     account: String,
     fable_move: bool,
+    balance: bool,
 }
 
 #[derive(Default)]
@@ -212,6 +214,9 @@ pub struct WorkHost {
     state: PathBuf,
     factory: Arc<dyn LeaseFactory>,
     backends: Mutex<std::collections::HashMap<String, Arc<Backend>>>,
+    // Publish one snapshot per conversation without taking a sibling's
+    // operator lock while updating our own activity.
+    activity: Mutex<std::collections::HashMap<(String, String), Vec<AssignmentTurn>>>,
     closing: Mutex<bool>,
     notifier: Arc<dyn WorkNotifier>,
     screen: Mutex<Arc<dyn crate::screen::ScreenSource>>,
@@ -245,6 +250,7 @@ impl WorkHost {
             state: state.into(),
             factory: Arc::from(factory),
             backends: Mutex::new(Default::default()),
+            activity: Mutex::new(Default::default()),
             closing: Mutex::new(false),
             notifier,
             screen: Mutex::new(Arc::new(crate::screen::UnknownScreen)),
@@ -293,9 +299,9 @@ impl WorkHost {
     }
 
     fn begin_attempt(
-        &self, scope: &crate::status_tools::StatusToolScope, input: &str, session: &str,
+        &self, binding: &ThreadBinding, scope: &crate::status_tools::StatusToolScope, input: &str, session: &str,
     ) -> Result<(), String> {
-        crate::session_tools::begin_attempt_in_run(scope, "stu", input, session, self.app_run_id())
+        crate::session_tools::begin_attempt_in_run(scope, binding.work_role(), input, session, self.app_run_id())
     }
 
     /// What [`Self::may_send`] knows about the input: [`crate::turn_gate::Origin`].
@@ -306,7 +312,7 @@ impl WorkHost {
         // finished. The turn given it ended (`acknowledge`) marks it delivered, and an entry kept
         // for a handoff whose job is still open (paused, waiting) then waits like the rest. An
         // older build's entry that names no session is not one either.
-        let begun = crate::session_tools::previous_run_attempt(&scope, "stu", input, self.app_run_id())
+        let begun = crate::session_tools::previous_run_attempt(&scope, binding.work_role(), input, self.app_run_id())
             .ok().flatten()
             .is_some_and(|attempt| attempt["session_id"].is_string() && attempt["delivered"] != true
                 // He chose "Quit and stop the work": what was under way then was stopped.
@@ -316,7 +322,7 @@ impl WorkHost {
                 && attempt["received"] != true);
         if begun {
             Origin::CarriesOn
-        } else if through.is_some_and(|through| crate::session_tools::inbox(&scope, "stu")
+        } else if through.is_some_and(|through| crate::session_tools::inbox(&scope, binding.work_role())
             .is_ok_and(|inbox| crate::turn_gate::arrived(&self.turn_gate, &inbox, through))) {
             Origin::Now
         } else {
@@ -466,9 +472,9 @@ impl WorkHost {
         let scope = self.message_scope(binding);
         for (_, input) in cut {
             let done = match &input {
-                InputReceipt::Peer(through) => crate::session_tools::acknowledge(&scope, "stu", *through),
+                InputReceipt::Peer(through) => crate::session_tools::acknowledge(&scope, binding.work_role(), *through),
                 InputReceipt::Answer(id) => crate::question_work::taken(&self.state, std::slice::from_ref(id), session)
-                    .and_then(|_| crate::session_tools::complete_attempt(&scope, "stu", &input.input_id())),
+                    .and_then(|_| crate::session_tools::complete_attempt(&scope, binding.work_role(), &input.input_id())),
             };
             if let Err(error) = done {
                 eprintln!("[richos] input a cut turn was given stays open: {error}");
@@ -495,6 +501,9 @@ impl WorkHost {
             let lease = slot.as_mut()?;
             let account = lease.account()?.to_string();
             let session = lease.session_id().to_string();
+            if limit.window == crate::claude_accounts::LimitWindow::Balance {
+                return Some(UsageLimitHold { wait: std::time::Duration::ZERO, session, account, fable_move: false, balance: true });
+            }
             let fable = quota.fable_limit_reached(&account, lease.lease_model(), limit);
             if fable && quota.billing_account().id == account {
                 if let Err(error) = crate::cognition::apply_model_for_turn(
@@ -503,7 +512,7 @@ impl WorkHost {
                     eprintln!("[richos] Stu's fallback model could not be applied: {error}");
                     return None;
                 }
-                return Some(UsageLimitHold { wait: std::time::Duration::ZERO, session, account, fable_move: false });
+                return Some(UsageLimitHold { wait: std::time::Duration::ZERO, session, account, fable_move: false, balance: false });
             }
             (account, session, fable)
         };
@@ -526,7 +535,7 @@ impl WorkHost {
         // The Stop checks follow the session he is on now: a move just made is not his session
         // ending (`retry_stopped`).
         let session = backend.inner.lock().unwrap().lease_session.clone().unwrap_or(session);
-        let hold = UsageLimitHold {wait: std::time::Duration::ZERO, session, account, fable_move};
+        let hold = UsageLimitHold {wait: std::time::Duration::ZERO, session, account, fable_move, balance: false};
         if self.usage_limit_lifted(backend, &quota, &hold) {
             return Some(hold);
         }
@@ -574,6 +583,19 @@ impl WorkHost {
         // ending (as in `usage_limit_hold`).
         let session = std::cell::RefCell::new(hold.session.clone());
         let stopped = || self.retry_stopped(backend, binding, message, &session.borrow());
+        if hold.balance {
+            let Some(quota) = quota else { return false };
+            // Only the input that was actually refused needs to wait for
+            // a safe move. A different live lease does not block new input.
+            while quota.wait_for_balance(&stopped) {
+                if quota.billing_account().id == hold.account || backend.lease.lock().unwrap().as_ref()
+                    .is_none_or(|lease| !Self::session_in_use(backend, lease.as_ref())) {
+                    return true;
+                }
+                std::thread::sleep(crate::upstream::SystemRetryClock::POLL);
+            }
+            return false;
+        }
         let clock = self.retry_clock.lock().unwrap().clone();
         let millis = |wait: std::time::Duration| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         let mut wait = hold.wait;
@@ -622,6 +644,11 @@ impl WorkHost {
             "account-switch" => fact["event"] == "account_moved" && fact["after_usage_limit"] == true,
             _ => false,
         }
+    }
+
+    fn balance_refusal(error: &str) -> bool {
+        crate::claude_accounts::UsageLimit::from_error(error)
+            .is_some_and(|l| l.window == crate::claude_accounts::LimitWindow::Balance)
     }
 
     /// A usage limit cut this turn and there is a quota service to answer it with
@@ -678,11 +705,11 @@ impl WorkHost {
                         // replaces the cut attempt with this one.
                         let mut payload: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
                         payload["previous_delivery_attempt"] = serde_json::to_value(
-                            crate::session_tools::previous_attempt(&scope, "stu", &input_id)?).map_err(|e| e.to_string())?;
+                            crate::session_tools::previous_attempt(&scope, binding.work_role(), &input_id)?).map_err(|e| e.to_string())?;
                         text = payload.to_string();
                         backend.inner.lock().unwrap().note_given(&session, *through);
                     }
-                    host.begin_attempt(&scope, &input_id, &session)?;
+                    host.begin_attempt(&binding, &scope, &input_id, &session)?;
                     let completed = host.live_completion_with(&backend, &binding, message.clone(),
                         (input.clone(), Some(session.clone())), text.clone(), false);
                     live.send_input(&uuid::Uuid::new_v4().to_string(), &text, completed)
@@ -719,7 +746,15 @@ impl WorkHost {
         std::thread::Builder::new().name("richos-stu-usage-limit".into()).spawn(move || {
             let (Some(host), Some(backend)) = (host.upgrade(), receiving.upgrade()) else { return };
             // From here on, a move off the refused account is this recovery's one message.
-            backend.inner.lock().unwrap().automatic_recoveries += 1;
+            {
+                let mut inner = backend.inner.lock().unwrap();
+                // Several helpers can hand back the same stalled automatic
+                // turn. One wake-up suffices, with each worker saved separately.
+                if inner.automatic_recoveries > 0 && result.as_ref().is_err_and(|e| Self::balance_refusal(e)) {
+                    return;
+                }
+                inner.automatic_recoveries += 1;
+            }
             let recovering = Recovering(Arc::clone(&backend));
             let error = result.as_ref().err().cloned().unwrap_or_default();
             let Some(hold) = host.usage_limit_hold(&backend, &binding, &error) else {
@@ -736,7 +771,7 @@ impl WorkHost {
                 .and_then(|lease| lease.account().map(str::to_string)).is_some_and(|account| account != hold.account);
             if !moved {
                 let fact = serde_json::json!({"event":"turn_usage_limit","error":error});
-                if let Err(error) = crate::session_tools::observe_overload_retry(&host.message_scope(&binding), &fact) {
+                if let Err(error) = crate::session_tools::observe_overload_retry(binding.work_role(), &host.message_scope(&binding), &fact) {
                     eprintln!("[richos] a usage limit could not be passed to Stu: {error}");
                     return;
                 }
@@ -827,10 +862,10 @@ impl WorkHost {
                 host.note_automatic_turn(&backend, session, false);
             }
             let receipt = match &input {
-                InputReceipt::Peer(through) if succeeded=>crate::session_tools::acknowledge(&scope,"stu",*through),
-                InputReceipt::Peer(through)=>crate::session_tools::accept_live_handoff(&scope,"stu",*through),
+                InputReceipt::Peer(through) if succeeded=>crate::session_tools::acknowledge(&scope,binding.work_role(),*through),
+                InputReceipt::Peer(through)=>crate::session_tools::accept_live_handoff(&scope,binding.work_role(),*through),
                 InputReceipt::Answer(id) if succeeded=>crate::question_work::taken(&host.state,std::slice::from_ref(id),session.as_deref().unwrap_or(""))
-                    .and_then(|_|crate::session_tools::complete_attempt(&scope,"stu",&input_id)),
+                    .and_then(|_|crate::session_tools::complete_attempt(&scope,binding.work_role(),&input_id)),
                 InputReceipt::Answer(_)=>Ok(()),
             };
             if let Err(error) = receipt { eprintln!("[richos] native input receipt remains pending: {error}"); }
@@ -871,7 +906,8 @@ impl WorkHost {
                     });
                     if retry.is_ok() { backend.wake.notify_all(); return; }
                 }
-                if limit_retry && host.usage_limit_answerable(&outcome.result) {
+                if (limit_retry || outcome.result.as_ref().is_err_and(|e| Self::balance_refusal(e)))
+                    && host.usage_limit_answerable(&outcome.result) {
                     match host.retry_live_after_usage_limit(&backend, &binding, message.clone(),
                         (input.clone(), session.clone()), text.clone(), outcome.result.clone()) {
                         Ok(()) => { backend.wake.notify_all(); return; }
@@ -934,22 +970,23 @@ impl WorkHost {
             }
             // Nested results never reach the lead's limit handler. Save one
             // recovery fact and let the usual work loop rotate at a safe boundary.
-            if let Some(account) = account.filter(|id| !crate::quota::credits::is_api(id)) {
+            let balance = limit.window == crate::claude_accounts::LimitWindow::Balance;
+            if let Some(account) = account.filter(|id| balance || !crate::quota::credits::is_api(id)) {
                 let quota = self.quota.lock().unwrap().clone();
                 if let Some(quota) = quota.filter(|q| q.credits_enabled()
                     && limit.window != crate::claude_accounts::LimitWindow::Fable
-                    && crate::quota::credits::confirmed(frame)) {
+                    && (balance || crate::quota::credits::confirmed(frame))) {
                     {
                         let mut inner = backend.inner.lock().unwrap();
                         if inner.closing || inner.lease_session.as_deref()!=Some(session)
                             || !inner.worker_limit_notices.insert(call.to_string()) {return}
                     }
-                    if quota.recover_limit(binding.thread_id(), &account, limit.resets_at, |line| {
+                    if balance || quota.recover_limit(binding.thread_id(), &account, limit.resets_at, |line| {
                         self.notifier.overload_retry(binding.thread_id(), line);
                     }) == crate::claude_accounts::AfterLimit::Continue {
                         let fact=serde_json::json!({"event":"worker_usage_limit",
                             "worker":{"tool_use_id":call,"agent_id":frame.get("agent_id"),"task":task}});
-                        if let Err(error)=crate::session_tools::observe_overload_retry(&self.message_scope(binding),&fact) {
+                        if let Err(error)=crate::session_tools::observe_overload_retry(binding.work_role(), &self.message_scope(binding),&fact) {
                             eprintln!("[richos] worker continuation could not be saved: {error}");
                         } else {
                             let mut inner=backend.inner.lock().unwrap();
@@ -1029,9 +1066,9 @@ impl WorkHost {
             for fact in &facts {
                 let scope = host.message_scope(&binding);
                 let saved = if fact["event"] == "worker_fable_limit" {
-                    crate::session_tools::observe_fable_switch(&scope, fact)
+                    crate::session_tools::observe_fable_switch(binding.work_role(), &scope, fact)
                 } else {
-                    crate::session_tools::observe_overload_retry(&scope, fact)
+                    crate::session_tools::observe_overload_retry(binding.work_role(), &scope, fact)
                 };
                 if let Err(error) = saved {
                     eprintln!("[richos] a recovery fact could not be passed to Stu: {error}");
@@ -1227,11 +1264,11 @@ impl WorkHost {
         let scope = self.message_scope(binding);
         let mut deferred = None;
         let mut check_saved = |through| {
-            let message = crate::session_tools::saved_input(&scope, "stu", through)?;
+            let message = crate::session_tools::saved_input(&scope, binding.work_role(), through)?;
             match crate::session_tools::inactive_codex_input(&scope, &message) {
                 Ok(false) => Ok::<_, String>(Some((message, false))),
                 Ok(true) => {
-                    crate::session_tools::acknowledge(&scope, "stu", through)?;
+                    crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
                     Ok(Some((message, true)))
                 }
                 Err(error) => {
@@ -1252,8 +1289,8 @@ impl WorkHost {
         let cut_off: Vec<u64> = match self.turn_gate.get() {
             None => Vec::new(),
             Some(gate) => backend.cut_off.lock().unwrap()
-                .get_or_insert_with(|| crate::session_tools::open_inputs(&scope, "stu", gate.run_id()).unwrap_or_default().into_iter()
-                    .filter(|(through, delivered)| !delivered || self.handoff_job_was_running(&scope, *through))
+                .get_or_insert_with(|| crate::session_tools::open_inputs(&scope, binding.work_role(), gate.run_id()).unwrap_or_default().into_iter()
+                    .filter(|(through, delivered)| !delivered || !binding.is_production() && self.handoff_job_was_running(&scope, *through))
                     .map(|(through, _)| through).collect())
                 .iter().copied().collect(),
         };
@@ -1295,7 +1332,7 @@ impl WorkHost {
             }
         }
         loop {
-            let Some((message, through)) = crate::session_tools::pending_after_with_held(&scope, "stu", after, |held| {
+            let Some((message, through)) = crate::session_tools::pending_after_with_held(&scope, binding.work_role(), after, |held| {
                 if !given.contains(&held) {
                     backend.held_inputs.lock().unwrap().insert(held);
                 }
@@ -1334,7 +1371,7 @@ impl WorkHost {
     }
 
     pub fn remember_binding(self: &Arc<Self>, binding: &ThreadBinding) {
-        if let Some(backend) = self.backend_for(binding.thread_id()) {
+        if let Some(backend) = self.backend_for(binding.backend_key()) {
             self.restore_receipts(&backend, binding);
             backend.inner.lock().unwrap().binding = Some(binding.clone());
         }
@@ -1345,7 +1382,7 @@ impl WorkHost {
     /// it has one, so no selection in this process runs without it. Read once per back end; a
     /// failure is logged and leaves the open handoffs to be given once, as before.
     fn restore_receipts(&self, backend: &Arc<Backend>, binding: &ThreadBinding) {
-        if backend.inner.lock().unwrap().received.is_some() {
+        if binding.is_production() || backend.inner.lock().unwrap().received.is_some() {
             return;
         }
         let found = crate::session_tools::received_handoffs(&self.message_scope(binding)).unwrap_or_else(|error| {
@@ -1362,9 +1399,58 @@ impl WorkHost {
         inner.received = Some(found.into_iter().map(|(through, _)| through).collect());
     }
 
+    fn balance_paused(&self) -> bool {
+        self.quota.lock().unwrap().as_ref().is_some_and(|q| q.balance_paused())
+    }
+
+    /// Driven by the same inbox watcher as Stu. Only an open assignment
+    /// in this chat can own a production.
+    pub fn wake_productions(self: &Arc<Self>, binding: &ThreadBinding) -> Result<(), String> {
+        let scope = self.message_scope(binding);
+        let inbox = crate::session_tools::inbox(&scope, "stu")?;
+        let entries = match std::fs::read_dir(inbox.parent().unwrap()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut errors = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let Some(role) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_suffix(".jsonl")) else { continue };
+            let Some(id) = crate::session_tools::production_id(role) else { continue };
+            let result = (|| {
+                let Some(job) = crate::session_tools::Production::open(&scope, id)? else {
+                    let row = assignment::read(&self.state, &scope.entity_id, &scope.thread_id, id)
+                        .map_err(|error| error.to_string())?;
+                    self.end_production(&row);
+                    return Ok::<_, String>(());
+                };
+                if crate::session_tools::pending(&scope, role)?.is_some() {
+                    let mut project = binding.clone();
+                    project.production = Some(job);
+                    self.wake_messages(&project);
+                }
+                Ok(())
+            })();
+            if let Err(error) = result { errors.push(error); }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+    }
+
+    fn end_production(&self, row: &Assignment) {
+        let Some(backend) = self.backends.lock().unwrap().remove(&row.seat) else { return };
+        let stopper = {
+            let mut inner = backend.inner.lock().unwrap();
+            inner.closing = true;
+            inner.cancel.clone().or_else(|| inner.peer_stopper.as_ref().map(|(_, handle)| handle.clone()))
+        };
+        backend.wake.notify_all();
+        if let Some(handle) = stopper { handle.shutdown(); }
+    }
+
     pub fn wake_messages(self: &Arc<Self>, binding: &ThreadBinding) {
         if crate::session_tools::terminal_handover_active(&self.message_scope(binding)) { return; }
-        let Some(backend) = self.backend_for(binding.thread_id()) else {
+        let Some(backend) = self.backend_for(binding.backend_key()) else {
             return;
         };
         let _delivery = backend.live_delivery.lock().unwrap();
@@ -1383,14 +1469,15 @@ impl WorkHost {
         };
         backend.wake.notify_all();
         let Some(input) = input else { return };
+        if self.balance_paused() { return; }
         let scope = self.message_scope(binding);
         let result = (|| {
-            if let Some(session)=session.as_deref() {
+            if let Some(session)=session.as_deref().filter(|_| !binding.is_production()) {
                 for answer in crate::question_work::pending(&self.state)?.into_iter().filter(|answer|
                     answer.entity_id==binding.entity_id().as_str() && answer.thread_id==binding.thread_id()
                     && self.may_send(binding, &format!("answer:{}", answer.id), None)) {
                     let input_id=format!("answer:{}",answer.id);
-                    if crate::session_tools::previous_attempt(&scope,"stu",&input_id)?.as_ref()
+                    if crate::session_tools::previous_attempt(&scope,binding.work_role(),&input_id)?.as_ref()
                         .and_then(|attempt|attempt["session_id"].as_str())==Some(session) {continue}
                     let (instruction, assignment) = self.question_answer_input(&answer)?;
                     let message=crate::session_tools::Message {bridge:None,handoff:false,from:"user".into(),text:answer.text.clone(),instruction,work:None};
@@ -1398,12 +1485,12 @@ impl WorkHost {
                     use sha2::Digest;
                     let digest=sha2::Sha256::digest(format!("{}\0{}\0{input_id}",scope.entity_id,scope.thread_id));
                     let id=uuid::Uuid::from_slice(&digest[..16]).unwrap().to_string();
-                    self.begin_attempt(&scope, &input_id, session)?;
+                    self.begin_attempt(binding, &scope, &input_id, session)?;
                     let completed=self.live_completion(&backend,binding,message.clone(),
                         (InputReceipt::Answer(answer.id.clone()),Some(session.to_string())),text.clone());
                     match self.send_live_input(binding, input.as_ref(), &id, &text, assignment.map(|id| (session, Cause::Input(id))), completed) {
                         Ok(true)=>{},
-                        Ok(false)=>{crate::session_tools::complete_attempt(&scope,"stu",&input_id)?;return Ok(())},
+                        Ok(false)=>{crate::session_tools::complete_attempt(&scope,binding.work_role(),&input_id)?;return Ok(())},
                         Err(error)=>{
                             self.observe_turn_result(binding,Some(&message),Some(&input_id),session,&Err(error.clone()))?;
                             return Err(error);
@@ -1431,7 +1518,7 @@ impl WorkHost {
                     backend.inner.lock().unwrap().screen_released.retain(|offset| *offset != through);
                     break (message, through, taken.contains(&through).then_some(through));
                 }
-                crate::session_tools::acknowledge(&scope, "stu", through)?;
+                crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
                 after = after.max(through);
             };
             // A worker continuation belongs on the next safe lease. The
@@ -1451,12 +1538,12 @@ impl WorkHost {
             let id = uuid::Uuid::from_slice(&digest[..16]).unwrap().to_string();
             let mut payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
             payload["previous_delivery_attempt"] = serde_json::to_value(
-                crate::session_tools::previous_attempt(&scope, "stu", &input_id)?,
+                crate::session_tools::previous_attempt(&scope, binding.work_role(), &input_id)?,
             )
             .map_err(|e| e.to_string())?;
             let text = payload.to_string();
             if let Some(session) = &session {
-                self.begin_attempt(&scope, &input_id, session)?;
+                self.begin_attempt(binding, &scope, &input_id, session)?;
             }
             let completed = self.live_completion_with(&backend, binding, message.clone(),
                 (InputReceipt::Peer(through), session.clone()), text.clone(), !Self::usage_limit_retry_spent(&message));
@@ -1528,7 +1615,7 @@ impl WorkHost {
         work: Option<(&str, Cause)>, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>)
         -> Result<bool, String>
     {
-        let Some(((session, assignment), backend)) = work.zip(self.backend(binding.thread_id())) else {
+        let Some(((session, assignment), backend)) = work.zip(self.backend(binding.backend_key())) else {
             return input.send_input(id, text, completed);
         };
         let session = session.to_owned();
@@ -1600,7 +1687,7 @@ impl WorkHost {
         if matches!(refreshed, Ok(true)) {
             owners.extend(inner.assignment_turn.iter().cloned());
             owners.extend(inner.live_assignment_inputs.values().cloned());
-            match crate::session_tools::observe_team_reloaded(&self.message_scope(binding)) {
+            match crate::session_tools::observe_team_reloaded(binding.work_role(), &self.message_scope(binding)) {
                 Ok(through) => { inner.reloads.insert(through, owners); }
                 Err(error) => eprintln!("[richos] the team reload could not be passed to Stu: {error}"),
             }
@@ -1623,6 +1710,18 @@ impl WorkHost {
         binding: &ThreadBinding,
         message: &crate::session_tools::Message,
     ) -> Result<bool, String> {
+        if let Some(job) = &binding.production {
+            let id = crate::session_tools::production_id(&job.role).ok_or("Invalid production inbox")?;
+            if message.work.as_ref().is_some_and(|work| work.assignment_id != id || work.obligation_id != job.obligation) {
+                return Err("Message belongs to a different production".into());
+            }
+            return Ok(crate::session_tools::Production::open(&self.message_scope(binding), id)?.as_ref() != Some(job));
+        }
+        if matches!(message.from.as_str(), "stan" | "stan-result") {
+            let work = message.work.as_ref().ok_or("Production return has no assignment")?;
+            return Ok(crate::session_tools::Production::open(&self.message_scope(binding), &work.assignment_id)?
+                .is_none_or(|job| job.obligation != work.obligation_id));
+        }
         let Some(instruction) = message.instruction.as_ref().filter(|_| message.handoff) else {
             return Ok(false);
         };
@@ -1675,6 +1774,9 @@ impl WorkHost {
             let names: Vec<_> = crate::session_tools::monitored_workers(message).map(str::to_owned).collect();
             return (!names.is_empty()).then_some(Cause::Monitor(names));
         }
+        if !message.handoff {
+            if let Some(work) = &message.work { return Some(Cause::Input(work.assignment_id.clone())); }
+        }
         self.first_handoff(scope, message, turn).map(Cause::Input)
     }
 
@@ -1697,13 +1799,13 @@ impl WorkHost {
         turn: &str,
         assignment: Option<Cause>,
     ) -> Result<String, String> {
-        // One delivery of `message` as a turn of Stu's. Called once, and a second time only
-        // after a usage limit (below), so it is never a retry loop.
+        // One delivery of `message` as a turn of Stu's.
         // The session a delivery's turn ran to a result on (its input is in that transcript).
         let ran: std::cell::RefCell<Option<String>> = Default::default();
         let deliver=|| {
         // This is queue cancellation, not per-tool authority on Stu's session.
         let stopped = || self.handoff_stopped(binding, message);
+        if stopped()? { return Ok(String::new()); }
         self.move_to_account_in_use(backend, binding, true);
         let _ = self.renew_for_engine_or_settings(backend, binding);
         // **Every delivery of saved input names its earlier attempt, on this path as on the
@@ -1713,7 +1815,7 @@ impl WorkHost {
         let mut payload = serde_json::to_value(message).map_err(|e| e.to_string())?;
         if turn.starts_with("peer:") {
             payload["previous_delivery_attempt"] = serde_json::to_value(
-                crate::session_tools::previous_attempt(&self.message_scope(binding), "stu", turn)?,
+                crate::session_tools::previous_attempt(&self.message_scope(binding), binding.work_role(), turn)?,
             )
             .map_err(|e| e.to_string())?;
         }
@@ -1746,7 +1848,7 @@ impl WorkHost {
                     inner.peer_active_through=Some(inner.peer_active_through.unwrap_or(0).max(through));
                 }
             }
-            self.begin_attempt(&self.message_scope(binding), turn, &session)?;
+            self.begin_attempt(binding, &self.message_scope(binding), turn, &session)?;
             // Stop may have arrived during connection/scope preparation, before a
             // native stop handle existed. Never deliver that saved handoff afterward.
             if stopped()? {
@@ -1831,17 +1933,18 @@ impl WorkHost {
             Ok(session)
         }
         };
-        let result = deliver();
-        // A TURN OF STU'S CUT BY A USAGE LIMIT is sent once more, as Rich's is (`spine.rs`,
-        // "FILL-FIRST'S BACKSTOP"): at once on the next account with room, or after the hold
-        // until the refusal is lifted when it cannot go there yet. The wait is the existing retry
-        // clock's, with the overload retry's Stop checks, and it ends early once the refusal is
-        // lifted. Whatever the second delivery comes to is final, and so is the first of a
-        // message that carries on after such a hold (`usage_limit_retry_spent`).
-        let retry = !Self::usage_limit_retry_spent(message);
-        let result = match result.as_ref().err().filter(|_| retry).and_then(|error| self.usage_limit_hold(backend, binding, error)) {
-            Some(hold) => if self.usage_limit_waited(backend, binding, Some(message), &hold) { deliver() } else { result },
-            None => result,
+        // A plan limit has one retry. A balance refusal waits for confirmed
+        // room before the saved input is delivered again.
+        let mut retry = !Self::usage_limit_retry_spent(message);
+        let result = loop {
+            let result = deliver();
+            let Err(error) = &result else { break result };
+            if !Self::balance_refusal(error) {
+                if !retry { break result; }
+                retry = false;
+            }
+            let Some(hold) = self.usage_limit_hold(backend, binding, error) else { break result };
+            if !self.usage_limit_waited(backend, binding, Some(message), &hold) { break result; }
         };
         if result.is_err() {
             if let (Some(cut), Some(input)) = (ran.borrow_mut().take(), InputReceipt::of_turn(turn)) {
@@ -1981,9 +2084,9 @@ impl WorkHost {
                     host.notifier.assignment_activity_changed();
                     continue;
                 }
-                if frame["type"] == "rate_limit_event" {
+                if frame["type"] == "rate_limit_event" || frame["richos_balance"] == true {
                     if let Some(limit) = crate::native::usage_limit_signal(&frame) { *limited.lock().unwrap() = Some(limit); }
-                    continue;
+                    if frame["type"] == "rate_limit_event" { continue; }
                 }
                 if frame["type"] == "system" && frame["subtype"] == "task_notification" {
                     if let Some(backend) = receiving.upgrade() {
@@ -2073,7 +2176,7 @@ impl WorkHost {
     /// (`claude_accounts::Accounts::back_end_on`).
     fn note_back_end(&self, binding: &ThreadBinding, account: Option<&str>) {
         if account.is_none() {
-            if let Some(backend) = self.backend(binding.thread_id()) {
+            if let Some(backend) = self.backend(binding.backend_key()) {
                 let mut inner = backend.inner.lock().unwrap();
                 inner.live_assignment_inputs.clear();
                 inner.reloads.clear();
@@ -2141,6 +2244,7 @@ impl WorkHost {
     /// message asks of him is in his instructions (`stu.md`), never here.
     fn move_to_account_in_use(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding, at_turn_end: bool) {
         let _moving = backend.moving.lock().unwrap();
+        if self.balance_paused() { return; }
         let due = if at_turn_end { self.account_switch_due(backend) } else { self.account_left_behind(backend) };
         if !due { return; }
         let outcome = self.renew_lease(backend, binding);
@@ -2174,7 +2278,7 @@ impl WorkHost {
             }
             Renewal::NotDue | Renewal::Failed => return,
         };
-        if let Err(error) = crate::session_tools::observe_account_switch(&self.message_scope(binding), &fact) {
+        if let Err(error) = crate::session_tools::observe_account_switch(binding.work_role(), &self.message_scope(binding), &fact) {
             eprintln!("[richos] the account switch could not be passed to Stu: {error}");
         }
     }
@@ -2318,7 +2422,7 @@ impl WorkHost {
         let backends: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
         backends.into_iter().any(|backend| {
             let inner = backend.inner.lock().unwrap();
-            if inner.processing || inner.automatic_turn {
+            if inner.processing || inner.automatic_turn || inner.automatic_recoveries > 0 {
                 return true;
             }
             inner.binding.as_ref().is_some_and(|binding| {
@@ -2329,7 +2433,7 @@ impl WorkHost {
                 let held = |through: u64| self.origin_of(binding, &format!("peer:{through}"), Some(through))
                     != crate::turn_gate::Origin::Now && crate::turn_gate::waiting(&self.turn_gate, binding.thread_id());
                 crate::session_tools::pending(&scope, "rich").map(|m| m.is_some()).unwrap_or(true)
-                    || crate::session_tools::undelivered_where(&scope, "stu", &|through| !held(through)).unwrap_or(true)
+                    || crate::session_tools::undelivered_where(&scope, binding.work_role(), &|through| !held(through)).unwrap_or(true)
             })
         })
     }
@@ -2419,6 +2523,13 @@ impl WorkHost {
                     if inner.closing {
                         return;
                     }
+                    // Leave peer messages and worker continuations in the existing
+                    // inbox until a plan or credit route can take the work.
+                    if inner.binding.is_some() && self.balance_paused() {
+                        inner = backend.wake.wait_timeout(inner, std::time::Duration::from_secs(1)).unwrap().0;
+                        inner.move_check = Some(true);
+                        continue;
+                    }
                     // Back ends also wake at turn and account boundaries. Leave pending
                     // input queued while the terminal owns this conversation.
                     let binding = inner.binding.clone().filter(|binding| {
@@ -2437,11 +2548,11 @@ impl WorkHost {
                             .unwrap_or_default()
                             .into_iter()
                             .find(|d| {
-                                d.entity_id == binding.entity_id().as_str()
+                                !binding.is_production() && d.entity_id == binding.entity_id().as_str()
                                     && d.thread_id == binding.thread_id()
                                     && self.may_send(&binding, &format!("answer:{}", d.id), None)
                                     && live_session.as_deref().is_none_or(|session| {
-                                        match crate::session_tools::previous_attempt(&self.message_scope(&binding), "stu", &format!("answer:{}", d.id)) {
+                                        match crate::session_tools::previous_attempt(&self.message_scope(&binding), binding.work_role(), &format!("answer:{}", d.id)) {
                                             Ok(attempt) => attempt.as_ref().and_then(|a| a["session_id"].as_str()) != Some(session),
                                             Err(error) => { eprintln!("[richos] answer receipt remains unreadable: {error}"); false }
                                         }
@@ -2475,7 +2586,7 @@ impl WorkHost {
                         }
                         // "Keep chat alive": nothing is waiting for him and no turn of his own
                         // is running, so a keep-alive that is due goes now (`chat_cache.rs`).
-                        if !inner.automatic_turn && self.keep_alive_claimed(binding.thread_id()) {
+                        if !binding.is_production() && !inner.automatic_turn && self.keep_alive_claimed(binding.thread_id()) {
                             inner.processing = true;
                             break Next::KeepAlive(binding);
                         }
@@ -2509,7 +2620,7 @@ impl WorkHost {
                     }
                     let account = backend.inner.lock().unwrap().lease_account.clone();
                     if let Some(fact) = account.as_deref().and_then(|id| self.fable_switch_fact(&backend, id)) {
-                        if let Err(error) = crate::session_tools::observe_fable_switch(&self.message_scope(&binding), &fact) {
+                        if let Err(error) = crate::session_tools::observe_fable_switch(binding.work_role(), &self.message_scope(&binding), &fact) {
                             backend.inner.lock().unwrap().fable_switch_told = None;
                             eprintln!("[richos] the Fable switch could not be passed to Stu: {error}");
                         }
@@ -2541,7 +2652,7 @@ impl WorkHost {
                     ran.and_then(|_| {
                         crate::session_tools::acknowledge(
                             &self.message_scope(&binding),
-                            "stu",
+                            binding.work_role(),
                             through,
                         )
                     })
@@ -2572,7 +2683,7 @@ impl WorkHost {
                         )?;
                         crate::session_tools::complete_attempt(
                             &self.message_scope(&binding),
-                            "stu",
+                            binding.work_role(),
                             &format!("answer:{}", delivery.id),
                         )
                     }),
@@ -2616,7 +2727,7 @@ impl WorkHost {
             return Ok(format!("work-input:{}", delivery.id));
         }
         let backend = self
-            .backend_for(binding.thread_id())
+            .backend_for(binding.backend_key())
             .ok_or("RichOS is closing")?;
         backend.inner.lock().unwrap().binding = Some(binding.clone());
         self.wake_messages(binding);
@@ -2629,8 +2740,10 @@ impl WorkHost {
         let scope = crate::status_tools::StatusToolScope {
             version: 1, state_root: self.state.clone(), entity_id: entity.into(), thread_id: thread.into(),
         };
-        if let Some(backend) = self.backend(thread) {
+        let operators: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
+        for backend in operators {
             let inner = backend.inner.lock().unwrap();
+            if inner.binding.as_ref().is_none_or(|b| b.thread_id() != thread) { continue; }
             if inner.automatic_turn || inner.processing || inner.move_check == Some(true)
                 || !inner.reloads.is_empty() || !inner.live_assignment_inputs.is_empty() {
                 return true;
@@ -2666,6 +2779,11 @@ impl WorkHost {
             let inner = backend.inner.lock().unwrap();
             (inner.assignment_turns(), inner.peer_stopper.clone())
         });
+        for row in rows {
+            if let Some(manager) = self.backend(&row.seat) {
+                turns.extend(manager.inner.lock().unwrap().assignment_turns());
+            }
+        }
         let hosted = self.lease_sessions();
         turns.retain(|turn| hosted.contains(&turn.session));
         let commands = stopper.filter(|(session, _)| hosted.contains(session))
@@ -2686,9 +2804,16 @@ impl WorkHost {
     }
 
     fn publish_assignment_activity(&self, binding: &ThreadBinding, inner: &Inner) {
-        if let Err(error) = assignment_activity::publish(&self.message_scope(binding), &inner.assignment_turns()) {
+        let mut activity = self.activity.lock().unwrap();
+        let key = (binding.thread_id().to_owned(), binding.work_role().to_owned());
+        let current = inner.assignment_turns();
+        if current.is_empty() { activity.remove(&key); } else { activity.insert(key, current); }
+        let turns: Vec<_> = activity.iter().filter(|((thread, _), _)| thread == binding.thread_id())
+            .flat_map(|(_, records)| records.iter().cloned()).collect();
+        if let Err(error) = assignment_activity::publish(&self.message_scope(binding), &turns) {
             eprintln!("[richos] assignment activity could not be published: {error}");
         }
+        drop(activity);
         self.notifier.assignment_activity_changed();
     }
 
@@ -2769,6 +2894,10 @@ impl WorkHost {
                 if record.reported_state().is_some_and(AssignmentState::waits_for_the_world) && !self.held_from_before(record) {
                     return true;
                 }
+                if let Some(manager) = self.backend(&record.seat) {
+                    let inner = manager.inner.lock().unwrap();
+                    if inner.processing || inner.automatic_turn { return true; }
+                }
                 let Ok(receipts) = launches.as_ref() else { return true };
                 let launched = receipts.by_obligation.get(&record.obligation_id).cloned().unwrap_or_default();
                 // A damaged receipt of this job, or one that could be any job's: unknown is live.
@@ -2839,7 +2968,7 @@ impl WorkHost {
         let mut binding = None;
         if let Some(backend) = self.backend(&scope.thread_id) {
             let inner = backend.inner.lock().unwrap();
-            if inner.processing || inner.automatic_turn {
+            if inner.processing || inner.automatic_turn || inner.automatic_recoveries > 0 {
                 return true;
             }
             binding = inner.binding.clone();
@@ -2909,10 +3038,17 @@ impl WorkHost {
             let commands = desk.handle.own_commands();
             outcomes.extend(stop_own(desk.handle.as_ref(), &commands, &desk_commands(&records, id, &commands)));
         }
-        outcomes.extend(targets.iter().map(|(session, tool)| match &stopper {
-            Some((owner, handle)) if owner == session => handle.stop_worker(tool),
-            _ => CommandStop::NotDelivered,
+        let manager = self.backend(&record.seat).and_then(|b| b.inner.lock().unwrap().peer_stopper.clone());
+        if let Some((_, handle)) = &manager {
+            let commands = handle.own_commands();
+            let keys: Vec<_> = commands.iter().map(|command| command.key().to_string()).collect();
+            outcomes.extend(stop_own(handle.as_ref(), &commands, &keys));
+        }
+        outcomes.extend(targets.iter().map(|(session, tool)| {
+            stopper.iter().chain(manager.iter()).find(|(owner, _)| owner == session)
+                .map_or(CommandStop::NotDelivered, |(_, handle)| handle.stop_worker(tool))
         }));
+        self.end_production(&record);
         assignment::record_stop_observation(
             &self.state,
             entity,
@@ -2975,7 +3111,7 @@ impl WorkHost {
         let backends: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
         for backend in backends {
             let Some(binding) = backend.inner.lock().unwrap().binding.clone() else { continue };
-            if let Err(error) = crate::session_tools::stop_open_attempts(&self.message_scope(&binding), "stu") {
+            if let Err(error) = crate::session_tools::stop_open_attempts(&self.message_scope(&binding), binding.work_role()) {
                 errors.push(error);
             }
         }
@@ -3305,7 +3441,7 @@ fn stop_detail(outcomes: &[CommandStop]) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::assignment::Registration;
     use crate::cognition::WorkAssignment;
@@ -3588,6 +3724,69 @@ mod tests {
 
     fn job(h: &Harness, id: &str) -> Assignment {
         assignment::read(&h.state, "depot", "thread-one", id).unwrap()
+    }
+
+    #[test]
+    fn richplace_two_productions_share_only_the_chat_and_stu() {
+        use crate::session_tools::{bind, pending, send};
+        use serde_json::json;
+        let h = harness(0);
+        let (first, scope) = screen_job(&h, "a", "Plan a place", false);
+        let (second, _) = screen_job(&h, "b", "Redecorate elsewhere", false);
+        let stu = h.state.join("operator.json");
+        bind(&stu, &scope, "operator", "stu", None).unwrap();
+        h.host.wake_messages(&h.binding);
+        until("Stu received both handoffs", || handed_over(&h,"Handoff:") == 2);
+        let assign = |row: &Assignment, text: &str| {
+            send(&stu, &scope, json!({"place_assignment":row.id,"text":text})).unwrap()
+        };
+        assert_eq!(assign(&first,"first production")["already_saved"], false);
+        assert_eq!(assign(&first,"retry first")["already_saved"], true);
+        assert_eq!(assign(&second,"second production")["already_saved"], false);
+        let role = format!("stan-{}", first.id);
+        let stan = h.state.join("manager.json");
+        bind(&stan, &scope, "manager", &role, None).unwrap();
+        assert!(send(&stan, &scope, json!({"place_assignment":second.id,"text":"wrong recipient"})).is_err());
+        assert!(send(&stu, &scope, json!({"place_assignment":"../bad","text":"invalid"})).is_err());
+        h.host.wake_productions(&h.binding).unwrap();
+        until("both Stan sessions consumed their own commissions", ||
+            [&first, &second].iter().all(|row| h.host.backend(&row.seat).is_some_and(|b| {
+                let inner = b.inner.lock().unwrap();
+                inner.completed == 1 && inner.binding.as_ref().unwrap().production.as_ref().unwrap().obligation == row.obligation_id
+            })));
+        assert_eq!(h.spawns.load(Ordering::SeqCst), 3);
+        assert_eq!(handed_over(&h, "retry first"), 0);
+        assert_eq!(send(&stan, &scope, json!({"text":"Which items stay?"})).unwrap()["to"], "stu");
+        h.host.wake_messages(&h.binding);
+        until("Stu receives the intake question", || handed_over(&h, "Which items stay?") == 1);
+        send(&stu,&scope,json!({"place_assignment":first.id,"follow_up":true,"text":"Keep everything"})).unwrap();
+        h.host.wake_productions(&h.binding).unwrap();
+        until("same production receives the answer", || pending(&scope, &role).unwrap().is_none());
+        assert_eq!(handed_over(&h, "Keep everything"), 1);
+        assert_eq!(h.spawns.load(Ordering::SeqCst), 3);
+        h.host.stop_assignment("depot","thread-one",&second.id).unwrap();
+        assert!(h.host.backend(&second.seat).is_none());
+        assert!(!job(&h,&second.id).accepts_input());
+        assert!(h.host.backend(&first.seat).is_some());
+        let result = || send(&stan,&scope,json!({"text":"verified output","result":true})).unwrap();
+        assert_eq!(result()["already_saved"], false);
+        assert_eq!(result()["already_saved"], true);
+        h.host.wake_messages(&h.binding);
+        until("Stu receives one result", || handed_over(&h, "verified output") == 1);
+        send(&stu,&scope,json!({"place_assignment":first.id,"follow_up":true,"text":"Resolve the remaining finding"})).unwrap();
+        h.host.wake_productions(&h.binding).unwrap();
+        until("Stan gets the review", || pending(&scope, &role).unwrap().is_none());
+        let revised = || send(&stan,&scope,json!({"text":"Rechecked the correction","result":true})).unwrap();
+        assert_eq!(revised()["already_saved"], false);
+        assert_eq!(revised()["already_saved"], true);
+        assert_eq!(result()["already_saved"], true);
+        h.host.wake_messages(&h.binding);
+        until("Stu receives the correction", || handed_over(&h, "Rechecked the correction") == 1);
+        assert_eq!(handed_over(&h, "verified output"), 1);
+        assert!(job(&h,&first.id).accepts_input(), "only Stu closes the assignment");
+        assert_eq!(assignment::read_all(&h.state,"depot","thread-one").unwrap().len(),2);
+        h.host.shutdown();
+        std::fs::remove_dir_all(h.root).unwrap();
     }
 
     fn handed_over(h: &Harness, text: &str) -> usize {
@@ -4802,6 +5001,7 @@ mod tests {
     /// A Stu lease on the account it was opened under that is refused by a usage limit, as
     /// `native.rs` reports it, for the first `cut` prompts given to any lease.
     struct LimitedLease {
+        quota: Arc<crate::quota::Service>,
         session: String,
         account: String,
         resets_at: u64,
@@ -4822,6 +5022,15 @@ mod tests {
             if self.cut.fetch_update(Ordering::SeqCst,Ordering::SeqCst,|left|left.checked_sub(1)).is_ok() {
                 let elsewhere=self.before_cut.lock().unwrap().take();
                 if let Some(elsewhere)=elsewhere {elsewhere();}
+                if crate::quota::credits::is_api(&self.account) {
+                    let mut frame = balance_error();
+                    self.quota.observe_billing_frame(&self.account, &mut frame);
+                    let result = serde_json::json!({"type":"result","is_error":true,"errors":["Credit balance is too low"]});
+                    let error = crate::native::turn_usage_limit(crate::native::usage_limit_signal(&frame), &result)
+                        .map(|limit| limit.error("Credit balance is too low"))
+                        .unwrap_or_else(|| crate::native::native_result(&result).unwrap_err().to_string());
+                    return Err(CognitionError::Protocol(error));
+                }
                 return Err(CognitionError::Protocol(crate::claude_accounts::usage_limit_error(Some(self.resets_at),
                     "[\"You've hit your session limit\"]")));
             }
@@ -4835,7 +5044,7 @@ mod tests {
         fn spawn(&self)->Result<Box<dyn Cognition>,CognitionError> {unreachable!()}
         fn spawn_work(&self,_:&ThreadBinding)->Result<Box<dyn Cognition>,CognitionError> {
             let n=self.spawns.fetch_add(1,Ordering::SeqCst);
-            Ok(Box::new(LimitedLease {session:format!("stu-limited-{n}"),account:self.quota.billing_account().id,
+            Ok(Box::new(LimitedLease {quota:self.quota.clone(),session:format!("stu-limited-{n}"),account:self.quota.billing_account().id,
                 resets_at:self.resets_at,cut:self.cut.clone(),prompts:self.prompts.clone(),commands:self.commands.clone(),
                 before_cut:self.before_cut.clone()}))
         }
@@ -4911,6 +5120,149 @@ mod tests {
             self.host.shutdown();
             std::fs::remove_dir_all(&self.h.root).unwrap();
         }
+    }
+
+    // A worker gate cannot tell us whether either lead got its own input.
+    pub(crate) fn check_credit_handoff(quota: Arc<crate::quota::Service>, lead: &str, empty: bool) {
+        use crate::session_tools::{bind, send, undelivered};
+        let refused = lead == "wait" && !empty;
+        let h = harness(0);
+        let (job, scope) = screen_job(&h, "intake", "Plan a place", false);
+        let operator = h.state.join("operator.json");
+        bind(&operator, &scope, "operator", "stu", None).unwrap();
+        let stan = format!("stan-{}", job.id);
+        send(&operator, &scope, serde_json::json!({
+            "place_assignment":job.id, "text":"Film the place"
+        })).unwrap();
+        let trial = stu_with_a_usage_limit(h, quota, usize::from(refused));
+        trial.host.wake_messages(&trial.h.binding);
+        // The clock simulates the provider refusing each lead once at 100%.
+        // Finish the first refusal before arming the second.
+        let completed = |count| {
+            // Hang guard. Only completed inbox turns advance the count.
+            assert!(trial.host.wait_for_completed(count, std::time::Duration::from_secs(30)));
+        };
+        if refused {
+            completed(1);
+            trial.cut.store(1, Ordering::SeqCst);
+        }
+        trial.host.wake_productions(&trial.h.binding).unwrap();
+        assert_eq!(trial.host.balance_paused(), lead == "wait" && empty);
+        if trial.host.balance_paused() {
+            assert!(trial.host.peer_work_pending());
+            assert!(trial.prompts.lock().unwrap().is_empty());
+            for role in ["stu", &stan] {
+                assert!(undelivered(&scope, role).unwrap());
+            }
+            let due = trial.quota.view().api_credits.connections["1"].retry_at.unwrap();
+            trial.quota.check_balance_at(due, || true, |_| true);
+            trial.host.wake_messages(&trial.h.binding);
+            trial.host.wake_productions(&trial.h.binding).unwrap();
+        }
+        completed(2);
+        for (role, text) in [("stu", "Handoff: Plan a place"), (stan.as_str(), "Film the place")] {
+            // Stu retains the delivered handoff until the job closes.
+            assert!(!undelivered(&scope, role).unwrap(), "{role}");
+            if refused {
+                assert_eq!(trial.deliveries(text), ["1", "1"], "{role}");
+            } else {
+                assert_eq!(trial.deliveries(text), [trial.quota.billing_account().id], "{role}");
+            }
+        }
+        if refused {
+            assert_eq!(trial.clock.0.lock().unwrap().len(), 2);
+            assert!(trial.notices.0.lock().unwrap()[0].1.contains("Claude usage limit"));
+        }
+        until("the chat still reports a pending handoff", ||
+            !trial.host.handoff_pending(&scope.entity_id, &scope.thread_id));
+        trial.end();
+    }
+
+    #[test]
+    fn api_credits_stu_finishes_a_refused_handoff_in_the_remaining_plan_room() {
+        let h = harness(0);
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route = crate::quota::credits::fixture(&quota, "1");
+        let now = crate::util::now_millis();
+        quota.before_turn("1", Some((vec![crate::quota::Window {
+            id: "five_hour".into(), label: "5h".into(), used_percent: 94.,
+            resets_at: Some(now + 3_600_000), duration_ms: 18_000_000,
+        }], now)));
+        let stu = stu_with_a_usage_limit(h, quota, 1);
+        stu.send("Finish the draft", 1);
+        assert_eq!(stu.deliveries("Finish the draft"), [route.as_str(), "1"]);
+        assert!(stu.failures().is_empty());
+        stu.end();
+    }
+
+    fn balance_error() -> serde_json::Value {
+        serde_json::json!({"type":"assistant","isApiErrorMessage":true,"error":"billing_error",
+            "apiErrorStatus":400,"message":{"content":[{"type":"text","text":"Credit balance is too low"}]}})
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_balance_resume_once() {
+        for plan in [false, true] {
+            let h = harness(0);
+            let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+            let route = crate::quota::credits::fixture(&quota, "1");
+            quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
+            let stu = stu_with_a_usage_limit(h, quota, 1);
+            let scope = stu.host.message_scope(&stu.h.binding);
+            crate::session_tools::send(&stu.h.root.join("peer-status.json"), &scope,
+                serde_json::json!({"text":"Finish the draft"})).unwrap();
+            stu.host.wake_messages(&stu.h.binding);
+            until("billing refusal", || stu.quota.view().api_credits.connections["1"].stopped.is_some());
+            assert!(!stu.host.wait_for_completed(1, std::time::Duration::from_millis(300)),
+                "the refused turn ended instead of waiting for room");
+            assert_eq!(stu.deliveries("Finish the draft"), [route.as_str()]);
+            if plan {
+                stu.quota.accounts.reset_used("1").unwrap();
+            } else {
+                for _ in 0..6 {
+                    let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+                    stu.quota.check_balance_at(due, || true, |_| false);
+                    assert!(stu.quota.balance_paused());
+                }
+                assert_eq!(stu.deliveries("Finish the draft"), [route.as_str()]);
+                let due = stu.quota.view().api_credits.connections["1"].retry_at.unwrap();
+                stu.quota.check_balance_at(due, || true, |_| true);
+            }
+            assert!(stu.host.wait_for_completed(1, std::time::Duration::from_secs(10)));
+            let expected = if plan { vec![route, "1".into()] } else { vec![route; 2] };
+            assert_eq!(stu.deliveries("Finish the draft"), expected);
+            assert!(stu.failures().is_empty());
+            stu.end();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn api_credits_balance_worker_receipt() {
+        let h = harness(0);
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let route = crate::quota::credits::fixture(&quota, "1");
+        quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
+        let stu = stu_with_a_usage_limit(h, quota, 0);
+        stu.send("Start the draft", 1);
+        let backend = stu.host.backend(stu.h.binding.thread_id()).unwrap();
+        let session = backend.inner.lock().unwrap().lease_session.clone().unwrap();
+        stu.host.note_automatic_turn(&backend, &session, true);
+        let mut frame = balance_error();
+        frame["parent_tool_use_id"] = "call".into();
+        frame["agent_id"] = "worker-id".into();
+        stu.quota.observe_billing_frame(&route, &mut frame);
+        for _ in 0..2 {
+            stu.host.observe_worker(&backend, &stu.h.binding, &session, &frame);
+        }
+        assert!(backend.inner.lock().unwrap().worker_limit_notices.contains("call"), "worker refusal lost");
+        stu.host.note_automatic_turn(&backend, &session, false);
+        assert!(!stu.host.wait_for_completed(2, std::time::Duration::from_millis(300)));
+        stu.quota.accounts.reset_used("1").unwrap();
+        assert!(stu.host.wait_for_completed(2, std::time::Duration::from_secs(10)));
+        assert_eq!(stu.deliveries("worker-id"), ["1"]);
+        stu.end();
     }
 
     #[test]
@@ -5261,6 +5613,28 @@ mod tests {
         assert_eq!(failures.len(),1,"{failures:?}");
         assert!(failures[0].to_string().contains(crate::claude_accounts::USAGE_LIMIT),"{failures:?}");
         stu.end();
+    }
+
+    #[test]
+    fn richplace_quota_return_keeps_the_same_commission() {
+        let h = harness(0);
+        let (job, scope) = screen_job(&h, "intake", "Work on the place", false);
+        let path = h.root.join("stu.json");
+        crate::session_tools::bind(&path, &scope, "operator", "stu", None).unwrap();
+        crate::session_tools::send(&path, &scope, serde_json::json!({
+            "place_assignment":job.id,"text":"Continue the same project"
+        })).unwrap();
+        let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
+        let trial = stu_with_a_usage_limit(h, quota, 1);
+        trial.host.wake_productions(&trial.h.binding).unwrap();
+        let role = format!("stan-{}", job.id);
+        until("Stan acknowledges the original message after a simulated quota reset", ||
+            crate::session_tools::pending(&scope, &role).unwrap().is_none());
+        assert_eq!(trial.clock.0.lock().unwrap().len(), 1);
+        assert_eq!(trial.deliveries("Continue the same project"), ["1","1"]);
+        assert!(trial.failures().is_empty());
+        assert_eq!(crate::session_tools::pending(&scope,"stu").unwrap().unwrap().0.work.unwrap().assignment_id, job.id);
+        trial.end();
     }
 
     #[test]

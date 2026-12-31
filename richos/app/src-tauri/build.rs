@@ -49,6 +49,13 @@ fn main() {
     stage_frontend(Path::new("tauri.conf.json"), Path::new("../ui"));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo::rerun-if-changed=../native/sound.h");
+        println!("cargo::rerun-if-changed=../native/place");
+        println!("cargo::rerun-if-changed=../third-party/three/three.min.js");
+        println!("cargo::rustc-link-lib=framework=WebKit");
+        cc::Build::new()
+            .file("../native/place/render.m")
+            .flag("-fobjc-arc")
+            .compile("richos_place");
         println!("cargo::rerun-if-changed=../native/splash/player.m");
         cc::Build::new()
             .file("../native/splash/player.m")

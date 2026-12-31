@@ -2,7 +2,7 @@
 #
 # branch-bundle.sh — a walkable RichOS.app zip of THIS checkout, for run-walk.py --bundle.
 #
-#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richfiles] [--richdesktop] [--companion] [--cleaner] [--connect]
+#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richplace] [--richfiles] [--richdesktop] [--companion] [--cleaner] [--connect]
 #
 # WHY. A fix is proved on the real app in a guest before it is handed over, and a walk needs a
 # bundle. A release zip is not this branch, and a debug executable copied into a release
@@ -17,6 +17,8 @@
 # refuses with EngineUnpinned), so a first-run walk needs it. Give the pin of the release whose
 # engine the walk should install; a release's executable carries its own (the 1.2.1 walk of
 # 2026-10-21 used engine 1.2.0, sha256 c772156f…).
+#
+# --richplace includes the installed path tracer so a fresh guest needs no developer tools.
 #
 # --richfiles also builds RichFiles from this checkout and puts it where the packaged app has it
 # (package-app.sh's package_richfiles: Contents/Applications/RichFiles.app and
@@ -48,13 +50,14 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
-OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; CLEANER=0; CONNECT=0; PROFILE=()
+OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHPLACE=0; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; CLEANER=0; CONNECT=0; PROFILE=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --engine-version) ENGINE_VERSION="$2"; shift 2 ;;
     --engine-url) ENGINE_URL="$2"; shift 2 ;;
     --engine-sha256) ENGINE_SHA256="$2"; shift 2 ;;
+    --richplace) RICHPLACE=1; shift ;;
     --richfiles) RICHFILES=1; shift ;;
     --richdesktop) RICHDESKTOP=1; shift ;;
     --companion) COMPANION=1; shift ;;
@@ -102,6 +105,11 @@ mkdir -p "$STAGE/RichOS.app/Contents/Resources"
 python3 "$APP_DIR/scripts/chat-sounds.py" --copy "$STAGE/RichOS.app/Contents/Resources"
 install -m 644 "$APP_DIR/ui/assets/app-icons/richbrief-128.png" "$STAGE/RichOS.app/Contents/Resources/RichBrief.png"
 install -m 644 "$APP_DIR/ui/fonts/Inter-Variable.woff2" "$APP_DIR/ui/fonts/Newsreader-Regular.woff2" "$STAGE/RichOS.app/Contents/Resources/"
+if [ "$RICHPLACE" -eq 1 ]; then
+  place_renderer="$STAGE/RichOS.app/Contents/MacOS/richplace-render"
+  bash "$APP_DIR/scripts/package-richplace.sh" "$place_renderer"
+  codesign --force --sign - --timestamp=none "$place_renderer"
+fi
 if [ "$RICHFILES" -eq 1 ]; then
   echo "branch-bundle.sh: building RichFiles from this checkout" >&2
   RICHOS_SUITE_VERSION="$VERSION" bash "$APP_DIR/scripts/package-richfiles.sh" --embedded "$STAGE/richfiles"
@@ -138,4 +146,4 @@ codesign --force -s - "$STAGE/RichOS.app" >/dev/null 2>&1
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 ( cd "$STAGE" && ditto -c -k --keepParent RichOS.app "$OUT" )
-echo "bundle=$OUT commit=$SHA identity=$IDENTIFIER $VERSION engine=$ENGINE_VERSION richfiles=$RICHFILES companion=$COMPANION cleaner=$CLEANER connect=$CONNECT profile=${PROFILE[0]:-debug}"
+echo "bundle=$OUT commit=$SHA identity=$IDENTIFIER $VERSION engine=$ENGINE_VERSION richplace=$RICHPLACE richfiles=$RICHFILES companion=$COMPANION cleaner=$CLEANER connect=$CONNECT profile=${PROFILE[0]:-debug}"

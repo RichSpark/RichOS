@@ -47,6 +47,329 @@ REPOSITORY_INSTRUCTIONS="## The repository's own instructions"
 INSTRUCTION_NAMES={"CLAUDE.md","CLAUDE.local.md","AGENTS.md","AGENTS.override.md"}
 
 class DesktopWork(unittest.TestCase):
+    def test_only_the_production_session_advertises_drawing(self):
+        transport = self.app.load("place_transport", ENGINE/"ecs/adapters/mcp.py")
+        with patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="0"), patch.object(self.app, "load") as loader:
+            self.assertNotIn("place_draw", [tool["name"] for tool in self.app.available_tools()])
+            self.assertFalse(self.app.place_specialist({"role":"consult", "teammate":"frank"}))
+            stream = io.BytesIO(b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"place_draw"}}\n')
+            output = io.StringIO()
+            with patch.object(self.app, "call") as handler:
+                transport.serve(self.scope_path, stream, output, tools=self.app.available_tools(),
+                                handler=handler, server_name="richos_work")
+                handler.assert_not_called()
+            self.assertIn("RichPlace production", json.loads(output.getvalue().splitlines()[-1])["error"]["message"])
+            loader.assert_not_called()
+        with patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="1"):
+            self.assertIn("place_draw", [tool["name"] for tool in self.app.available_tools()])
+            self.assertNotIn("place_draw", [tool["name"] for tool in self.app.available_tools(read_only=True)])
+
+    def test_richplace_render_does_not_block_other_work(self):
+        transport = self.app.load("place_transport", ENGINE/"ecs/adapters/mcp.py")
+        root = Path(self.call("place_draw", dict(obligation_id="fixture-task"))[0]["text"])
+        (root/"scene.js").write_text("fixture")
+        # Neither draw can finish until the other draw and inspection have started.
+        # load-bound: hang guard only. Arrival of all three callbacks proves concurrency.
+        together = threading.Barrier(3, timeout=120)
+        def draw(scripts, assets, first, frames, output, active):
+            together.wait()
+            output.write_bytes(str(first).encode())
+        def handle(scope, name, args):
+            if name == "place_draw":
+                return self.app.call(scope, name, args)
+            together.wait()
+            return {"state":"running"}
+        calls = [dict(method="initialize")]
+        for i in (1, 2):
+            args = dict(obligation_id="fixture-task", scripts=["scene.js"], frame=i, output=f"view{i}.png")
+            calls.append(dict(method="tools/call", params={"name":"place_draw", "arguments":args}))
+        calls.append(dict(method="tools/call", params={"name":"inspect"}))
+        reader = io.BytesIO(b"".join((json.dumps(dict(call, jsonrpc="2.0", id=i))+"\n").encode()
+                                     for i, call in enumerate(calls)))
+        writer = io.StringIO()
+        with patch.object(self.app.media(), "draw", side_effect=draw), \
+                patch.object(self.app.media(), "project_pixels", return_value=b"preview"):
+            transport.serve(self.scope_path, reader, writer, tools=[self.app.place().DRAW],
+                            handler=handle, server_name="richos_work")
+        replies = {row["id"]:row["result"] for row in map(json.loads, writer.getvalue().splitlines())}
+        for i in (1, 2):
+            self.assertFalse(replies[i]["isError"], replies[i])
+            self.assertEqual((root/f"view{i}.png").read_text(), str(i))
+        self.assertFalse(replies[3]["isError"])
+
+    def test_richplace_writers_wait_only_for_matching_output_and_observe_stop(self):
+        place = self.app.place()
+        root = place.project(self.root, "job")
+        other = place.project(self.root, "other")
+        waiting = threading.Event()
+        finished = threading.Event()
+        def writer():
+            with place.writing(root, "view.png", waiting.set):
+                finished.set()
+        def stopped():
+            raise ValueError("stopped")
+        with place.writing(root, "./VIEW.png", lambda: None):
+            thread = threading.Thread(target=writer)
+            thread.start()
+            self.assertTrue(waiting.wait(120))
+            with place.writing(other, "view.png", lambda: None):
+                self.assertFalse(finished.is_set())
+            with self.assertRaisesRegex(ValueError, "stopped"):
+                with place.writing(root, "view.png", stopped):
+                    self.fail("stopped writer started")
+        thread.join(120)
+        self.assertTrue(finished.is_set())
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_richplace_codex_images(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        bridge = self.app.place().place_image
+        state = self.root / "engine-state/place-image.json"
+        brief = "private visual brief"
+        png = b"\x89PNG\r\n\x1a\nfixture"
+        (root/"one.png").write_bytes(png)
+        (root/"escape.png").symlink_to(self.root/"outside.png")
+        with patch.object(bridge, "generate", return_value=png) as make, \
+                patch.object(self.app.media(), "project_pixels", return_value=png) as pixels:
+            for args in (dict(output="one.png"), dict(output="../bad.png"), dict(output="new.jpg"),
+                         dict(output="new.png", scripts=["a.js"]), dict(output="new.png", references=["escape.png"]),
+                         dict(output="new.png", references=["../outside.png"])):
+                with self.assertRaises(ValueError):
+                    draw(generate=brief, **args)
+            make.assert_not_called()
+            blocks = draw(generate=brief, references=["one.png"], transparent=True, output="new.png")
+            self.assertEqual(make.call_args.args[:3], (brief, [(".png", png)], True))
+            self.assertEqual(pixels.call_args_list[0].args[0], root/"one.png")
+            self.assertEqual(blocks[-1]["mimeType"], "image/png")
+            self.assertEqual((root/"new.png").read_bytes(), png)
+            self.assertEqual(json.loads(state.read_text())["outcome"], "ok")
+            self.assertNotIn(brief, state.read_text())
+            make.side_effect = ValueError("the user stopped this assignment")
+            with self.assertRaisesRegex(ValueError, "stopped"):
+                draw(generate=brief, output="stopped.png")
+            self.assertFalse((root/"stopped.png").exists())
+            self.assertEqual(json.loads(state.read_text())["outcome"], "stopped")
+        with patch.object(bridge, "find_codex", return_value=""):
+            with self.assertRaisesRegex(ValueError, "Sign in"):
+                draw(generate=brief, output="absent.png")
+            self.assertEqual(json.loads(state.read_text())["outcome"], "refused")
+
+    def test_richplace_image_protocol(self):
+        bridge = self.app.place().place_image
+        with patch.object(bridge, "find_codex", return_value="fixture"), patch.object(bridge.server, "client") as client:
+            rpc = client.return_value.__enter__.return_value
+            def option(name, effort="high", hidden=False):
+                return dict(model=name, hidden=hidden, supportedReasoningEfforts=[dict(reasoningEffort=effort)])
+            newest = "gpt-6.10-astra"
+            pages = [{"data":[option("gpt-6.9-astra"), option("gpt-7-sol")], "nextCursor":"next"},
+                     {"data":[option(newest), option("gpt-6-astra"), option("gpt-8-astra", hidden=True),
+                              option("gpt-7-astra", "low"), option("gpt-9-astra-preview")]}]
+            def run(account, *events, model=newest, effort="high"):
+                servers = {"test.tool": {"command": "never"}, "other": {"url": "unused"}}
+                rpc.request.side_effect = [{"account":account}, *pages, {"config":{"mcp_servers":servers}},
+                                           {"thread":{"id":"thread"}, "model":model, "reasoningEffort":effort},
+                                           {"turn":{"id":"turn"}}]
+                rpc.receive.side_effect = events
+                return bridge.generate("brief", [], False, lambda: None)
+            with self.assertRaisesRegex(ValueError, "Sign in"):
+                run({"type":"apiKey"})
+            self.assertEqual(rpc.request.call_count, 1)
+            self.assertNotIn("OPENAI_API_KEY", client.call_args.kwargs["env"])
+            def item(thread="thread", turn="turn", **values):
+                return dict(method="item/completed", params=dict(threadId=thread, turnId=turn, item=values))
+            account = {"type":"chatgpt"}
+            value = run(account, item("other"), item(turn="old"), item(type="agentMessage", text="done"),
+                        item(type="imageGeneration", status="completed", result="YWJj"))
+            self.assertEqual(value, b"abc")
+            self.assertEqual(rpc.request.call_args_list[-3].args[0], "config/read")
+            config = rpc.request.call_args_list[-2].args[1]
+            self.assertTrue(config["ephemeral"])
+            self.assertEqual(rpc.request.call_args_list[-4].args, ("model/list", {"cursor":"next"}))
+            self.assertEqual(config["model"], newest)
+            self.assertEqual(rpc.request.call_args.args[1]["effort"], "high")
+            self.assertEqual(config["config"], {"model_reasoning_effort":"high", "mcp_servers": {
+                "test.tool": {"enabled": False}, "other": {"enabled": False}}})
+            for model, effort in [(newest, "medium"), ("gpt-7-sol", "high")]:
+                with self.assertRaisesRegex(bridge.ImageError, "Astra"):
+                    run(account, model=model, effort=effort)
+                self.assertEqual(rpc.request.call_args.args[0], "thread/start")
+            rpc.request.side_effect = [{"data":[option("gpt-6-sol")]}]
+            with self.assertRaisesRegex(bridge.ImageError, "no Astra"):
+                bridge.latest_astra(rpc)
+            rpc.request.side_effect = [pages[0], pages[0]]
+            with self.assertRaisesRegex(bridge.ImageError, "listing Astra"):
+                bridge.latest_astra(rpc)
+            with self.assertRaisesRegex(ValueError, "without creating"):
+                run(account, {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}})
+            with self.assertRaisesRegex(ValueError, "usage limit"):
+                run(account, item(type="imageGeneration", failure={"type":"usageLimitExceeded"}))
+            with self.assertRaisesRegex(ValueError, "no image data"):
+                run(account, item(type="imageGeneration", status="completed", savedPath="/untrusted"))
+
+    def test_richplace_shared_files(self):
+        def project(job="fixture-task", **args):
+            return self.call("place_draw", dict(obligation_id=job, **args))
+        note = "Keep the bench. Move it under the window."
+        root = Path(project(starter=True)[0]["text"])
+        self.assertIn("function studio", (root/"studio.js").read_text())
+        self.assertEqual((root/"trace.js").read_bytes(), (ENGINE/"skills/richplace/starter/trace.js").read_bytes())
+        with self.assertRaisesRegex(ValueError, "trace needs"):
+            project(trace={}, join=["x.mp4"], output="x.mp4")
+        (root/"studio.js").write_text("// personal changes")
+        (root/"notes.md").write_text(note)
+        project(starter=True)
+        self.assertEqual((root/"studio.js").read_text(), "// personal changes")
+        self.assertIn("notes.md", project()[1]["text"])
+        self.assertNotEqual(project("other")[0]["text"], str(root))
+        self.assertEqual(project("other")[1]["text"], "Empty project")
+        with self.assertRaisesRegex(ValueError, "completed, failed or stopped"):
+            project("revision", continue_from="unrelated")
+        (root/"library").mkdir()
+        (root/"library"/"empty").mkdir()
+        (root/"library"/"source").symlink_to("../notes.md")
+        (root/"library"/"again").symlink_to(root/"library")
+        project("revision")
+        original = {"state":"settled"}
+        def assignment(scope, key):
+            return original if key == "fixture-task" else {"state":"running"}
+        with patch.object(self.app, "assignment_record", side_effect=assignment):
+            edited = Path(project("revision", continue_from="fixture-task")[0]["text"])
+            self.assertEqual((edited/"notes.md").read_text(), note)
+            (edited/"notes.md").write_text("changed")
+            self.assertEqual((root/"notes.md").read_text(), note)
+            self.assertTrue((edited/"library"/"empty").is_dir())
+            self.assertEqual((edited/"library"/"again"/"source").read_text(), "changed")
+            self.assertFalse((edited/"library"/"again").readlink().is_absolute())
+            for state in ("failed", "interrupted"):
+                original.update(state=state)
+                if state == "interrupted":
+                    with self.assertRaisesRegex(ValueError, "completed, failed or stopped"):
+                        project("carry", continue_from="fixture-task")
+                    original["user_stop_requested_at_ms"] = 1
+                copy = Path(project("carry-" + state, continue_from="fixture-task")[0]["text"])
+                self.assertEqual((copy/"notes.md").read_text(), note)
+            with self.assertRaisesRegex(ValueError, "active assignment"):
+                project("fixture-task", continue_from="fixture-task")
+            with self.assertRaisesRegex(ValueError, "new assignment"):
+                project("revision", continue_from="fixture-task")
+        def draw(scripts, assets, first, frames, output, active, *, trace=None, textures=None):
+            if trace is not None:
+                self.assertEqual(assets, {})
+                self.assertEqual(textures, {"grain.png":"bWFw"})
+                output.write_bytes(str(trace["samples"]).encode())
+            else:
+                output.write_bytes(b"full picture")
+        with patch.object(self.app.media(), "draw", side_effect=draw), \
+                patch.object(self.app.media(), "project_pixels", return_value=b"preview") as pixels:
+            blocks = project(scripts=["studio.js"], output="detail.png")
+            self.assertTrue(pixels.call_args.kwargs["preview"])
+            self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
+            self.assertEqual((root/"detail.png").read_bytes(), b"full picture")
+            (root/"grain.png").write_bytes(b"map")
+            project(scripts=["trace.js"], trace={"samples":7, "textures":["grain.png"]}, output="traced.png")
+            for invalid in ("../grain.png", "studio.js", "missing.png"):
+                with self.assertRaises(ValueError):
+                    project(scripts=["trace.js"], trace={"textures":[invalid]}, output="traced.png")
+            self.assertEqual((root/"traced.png").read_bytes(), b"7")
+            pixels.side_effect = ValueError("unreadable picture")
+            with self.assertRaisesRegex(ValueError, "unreadable picture"):
+                project(scripts=["studio.js"], output="second.png")
+            self.assertFalse((root/"second.png").exists())
+        (root/"exit").symlink_to(root.parent)
+        with patch.object(self.app, "assignment_record", side_effect=assignment):
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                project("unsafe", continue_from="fixture-task")
+            self.assertEqual(project("unsafe")[1]["text"], "Empty project")
+        for name in ("../escape", "/elsewhere", "exit/escape"):
+            with self.assertRaises(ValueError):
+                project(look=name)
+        with self.assertRaises(ValueError):
+            project(photos={"ref.jpg":str(root/"notes.md")})
+        pdf = self.root/"attachments/thread-a/sent/plan.PDF"
+        pdf.parent.mkdir(parents=True)
+        pdf.write_bytes(b"%PDF-")
+        with patch.object(self.app.media(), "photo_pixels", return_value=b"page") as render:
+            project(photos={"plan.jpg":str(pdf)})
+            self.assertEqual((root/"plan.jpg").read_bytes(), b"page")
+            self.assertEqual(render.call_args.args[0], pdf)
+            self.assertEqual((root/"plan.pdf").read_bytes(), pdf.read_bytes())
+            project(photos={"all.pdf":str(pdf)})
+            self.assertEqual((root/"all.pdf").read_bytes(), pdf.read_bytes())
+            with patch.object(self.app.media(), "pdf_page", return_value=b"page two") as page, \
+                 patch.object(self.app.media(), "project_pixels", return_value=b"preview"):
+                project(look="all.pdf", page=2, dpi=288, output="second.png")
+                self.assertEqual(page.call_args.args[:3], (root/"all.pdf", 2, 288))
+                self.assertEqual((root/"second.png").read_bytes(), b"page two")
+            with self.assertRaisesRegex(ValueError, "attached"):
+                project(photos={"wrong.jpg":str(self.repo/"plan.PDF")})
+        with patch.object(self.app, "require_not_stopped", side_effect=ValueError("stopped")):
+            with self.assertRaisesRegex(ValueError, "stopped"):
+                project(starter=True)
+        self.assertEqual((root/"notes.md").read_text(), note)
+
+    @patch.dict(os.environ, RICHOS_PLACE_PRODUCTION="1")
+    def test_richplace_manager_dispatches_and_stu_closes(self):
+        # Same thread and grant path as production. Both workers must be in
+        # flight before either returns. No real provider or image service.
+        seat = "work-seat:fixture-task"
+        self.scope.update(seat=seat, binding=self.bind_seat(seat, "fixture-task", session=self.session))
+        self.scope_path.write_text(json.dumps(self.scope))
+        folder = Path(self.call("place_draw")[0]["text"])
+        self.assertEqual(folder, Path(self.call("place_draw", {"obligation_id":"other"})[0]["text"]))
+        def dispatch(name, request, brief):
+            definition = f"skills/richplace/team/{name}.md"
+            (self.coord/f".claude/agents/{name}.md").write_text((ENGINE/definition).read_text())
+            ready = self.call("prepare", dict(request_id=request, role="consult", teammate=name,
+                                              title=request, brief=brief, effort="low", model="sonnet"))
+            for spec in (ready["agent_call"], self.record_of(ready)["request"]):
+                self.assertEqual((spec["model"], spec["effort"]), ("opus", "high"))
+            self.assertIn("-opus-high-", ready["name"])
+            self.start_fixture_worker(ready, request)
+            self.assertIn(str(folder), self.delivered_prompts[request])
+            self.assertIn("to Stan", self.delivered_prompts[request])
+            return ready
+        maker = dispatch("placemax", "geometry", "Register the sources.")
+        checker = dispatch("placebram", "verification", "Check scale independently.")
+        self.assertEqual({self.record_of(row)["request"]["obligation_id"] for row in (maker, checker)}, {"fixture-task"})
+        self.finish_fixture_worker("geometry", "Registered the plan.")
+        self.finish_fixture_worker("verification", "Scale disagrees with the measured reference.")
+        repair = dispatch("placemax", "correction", "Resolve the scale discrepancy against the reference.")
+        self.finish_fixture_worker("correction", "Scale corrected.")
+        review = dispatch("placebram", "closure", "Recheck scale and affected dimensions.")
+        self.finish_fixture_worker("closure", "Reference matches.")
+        for row in (maker, checker, repair, review):
+            self.assertTrue(self.record_of(row)["consult_answer"]["answered"])
+        seat = "stu-thread:thread-a"
+        self.scope.update(seat=seat, binding=self.bind_seat(seat, "return", audience="rich", session="stu"))
+        self.scope_path.write_text(json.dumps(self.scope))
+        closed = self.call("complete", {"obligation_id":"fixture-task", "answer":"Reconciled and checked."})
+        self.assertTrue(closed["obligation_closed"])
+
+    def test_richplace_maker_works_only_in_assigned_project(self):
+        name = "placepip"
+        (self.coord/".claude/agents/placepip.md").write_text((ENGINE/"skills/richplace/team/placepip.md").read_text())
+        ready = self.call("prepare", dict(request_id="animation", obligation_id="fixture-task", role="consult",
+                                         teammate=name, title="Animate", brief="Block the movement."))
+        project = Path(self.call("place_draw", {"obligation_id":"fixture-task"})[0]["text"])
+        prompt = self.stored_call(ready)["prompt"]
+        self.assertIn(str(project), prompt)
+        self.assertNotIn("Do not write, edit", prompt)
+        self.start_fixture_worker(ready, "studio-pip")
+        def check(tool, **args):
+            return self.app.worker_context(self.scope, dict(session_id=self.session, agent_id="studio-pip",
+                                           cwd=str(self.coord), tool_name=tool, tool_input=args))
+        check("Write", file_path=str(project/"scene.js"))
+        check("Edit", file_path=str(project/"scene.js"))
+        check("Bash", command="pwd")
+        (project/"exit").symlink_to(self.repo)
+        for bad in (project.parent/"wrong", project/"exit/file", self.repo/"wrong"):
+            with self.assertRaises(ValueError):
+                check("Write", file_path=str(bad))
+        with self.assertRaisesRegex(ValueError, "only Stan"):
+            check("mcp__richos_work__place_draw", obligation_id="fixture-task", continue_from="older")
+
     def test_stu_replaces_legacy_host_interruption_but_cannot_override_user_stop(self):
         identity=json.dumps(["depot","thread-a"],separators=(",", ":"))
         root=self.root/"engine-state/assignments"/hashlib.sha256(identity.encode()).hexdigest();root.mkdir(parents=True)
