@@ -17696,6 +17696,31 @@
         }
       ]
     },
+    "mega-lander/place.py#fixtures": {
+      "source": "mega-lander/place.py",
+      "sha256": "47a81259790d779e0c7f2be6c731bf2502bbe51c32c5643157a4a2eed7411b89",
+      "evidence": "Desktop work tests use fixture project files, sibling output locks and mocked image decoding. Other scoped cases only import the module.",
+      "keys": [],
+      "edges": [
+        {
+          "to": "scripts/lib/place_image.py#fixtures"
+        }
+      ]
+    },
+    "scripts/lib/place_image.py#fixtures": {
+      "source": "scripts/lib/place_image.py",
+      "sha256": "3b0f50d43d5c598716bb43639ae2b35cec648978c17738ce18d402cf3eac65c5",
+      "evidence": "The fixture replaces find_codex and the app server. HOME, CODEX_HOME, TMPDIR, PATH, LANG and USER may pass to the mocked client but never affect fixture outcomes. No login or network calls.",
+      "keys": [],
+      "edges": [
+        {
+          "to": "scripts/lib/second_review.py"
+        },
+        {
+          "to": "scripts/lib/codex_quota.py"
+        }
+      ]
+    },
     "scripts/lib/codex_quota.py": {
       "source": "scripts/lib/codex_quota.py",
       "sha256": "d3c4987a38a6fc27b1cdb396060d395f014717677c7f18c825fe5ced80933906",
@@ -17893,31 +17918,6 @@
       "evidence": "Standard-library imports. The terminal stall monitor passes its own session transcript, clock and state. The hook classifier reads the pending marker and a bounded tail of Claude Code's session transcript named in the native hook payload. Diagnostic rendering reads only bounded monitor state. No orchestration key or subprocess.",
       "keys": [],
       "edges": []
-    },
-    "mega-lander/place.py#fixtures": {
-      "source": "mega-lander/place.py",
-      "sha256": "47a81259790d779e0c7f2be6c731bf2502bbe51c32c5643157a4a2eed7411b89",
-      "evidence": "Desktop work tests use fixture project files, sibling output locks and mocked image decoding. Other scoped cases only import the module.",
-      "keys": [],
-      "edges": [
-        {
-          "to": "scripts/lib/place_image.py#fixtures"
-        }
-      ]
-    },
-    "scripts/lib/place_image.py#fixtures": {
-      "source": "scripts/lib/place_image.py",
-      "sha256": "3b0f50d43d5c598716bb43639ae2b35cec648978c17738ce18d402cf3eac65c5",
-      "evidence": "The fixture replaces find_codex and the app server. HOME, CODEX_HOME, TMPDIR, PATH, LANG and USER may pass to the mocked client but never affect fixture outcomes. No login or network calls.",
-      "keys": [],
-      "edges": [
-        {
-          "to": "scripts/lib/second_review.py"
-        },
-        {
-          "to": "scripts/lib/codex_quota.py"
-        }
-      ]
     }
   },
   "units": {
