@@ -624,6 +624,19 @@ pub fn view(status: &SetupStatus) -> serde_json::Value {
     view_with(status, video_tools_downloading())
 }
 
+/// **The answer to `setup_status`: `look` at the disk, and once more when this build's engine came
+/// into place meanwhile.** A look takes seconds (the engine first, then the speech models), and the
+/// sheet leaves the engine out only while the app installs it by itself after an update
+/// ([`engine_updating`], read here through `updating`). An install that ended during the look left
+/// "no engine" from its start beside "nothing is being installed" from its end, and the sheet asked
+/// for an engine that was there (2 of 5 updates in the test guest, 2026-12-31). There is one such
+/// install in a launch, so the second look is the last.
+pub fn settled(updating: impl Fn() -> bool, look: impl Fn() -> serde_json::Value) -> serde_json::Value {
+    let was_updating = updating();
+    let seen = look();
+    if was_updating && !updating() { look() } else { seen }
+}
+
 /// [`view`] for a stated download state. **Complete when nothing the sheet would ask for is
 /// missing**: video tools still downloading in the background hold nothing up (their own
 /// progress and done lines say how far they are).

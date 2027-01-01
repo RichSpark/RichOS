@@ -7952,7 +7952,7 @@ fn clear_dictation_drafts(app: &AppHandle) {
 fn setup_status(state: State<AppState>) -> serde_json::Value {
     richos_voice::stt::wait_for_delivered_runtime_check();
     let engine = state.engine_dir.lock().unwrap().clone();
-    setup_view::view(&setup_view::detect(Some(&engine)))
+    setup_view::settled(setup_view::engine_updating, || setup_view::view(&setup_view::detect(Some(&engine))))
 }
 
 /// **May Rich offer dictation now?** (round 19, state 4) Dictation is there, the offer was never
@@ -9662,6 +9662,53 @@ mod stale_engine_send_gate_tests {
             None,
             "a healthy Mac must not be interrupted — the no-lease cause is the other one"
         );
+    }
+
+    /// What the sheet asks for when the app's own engine install after an update ends DURING the
+    /// look, after the engine's place on disk was read: `ends_with` is the engine it leaves there.
+    /// Also how often the disk was looked at.
+    fn asked_when_the_install_ends_during_the_look(name: &str, ends_with: &str) -> (usize, usize) {
+        let root = scratch(name);
+        let installed = setup::engine_install_dir(&root.0.join("home"));
+        engine_at(&installed, "1.2.0", STALE_SOURCE);
+        let pin = setup::pin_from_parts("1.2.0", "https://example.invalid/e.tar.gz", PINNED_SOURCE).unwrap();
+        let updating = std::cell::Cell::new(true);
+        let looks = std::cell::Cell::new(0);
+        let answer = setup_view::settled(|| updating.get(), || {
+            looks.set(looks.get() + 1);
+            let status = detect_with_video_tools(&root.0, &pin);
+            engine_at(&installed, "1.2.0", ends_with);
+            updating.set(false);
+            setup_view::view(&status)
+        });
+        (answer["ask"]["items"].as_array().unwrap().len(), looks.get())
+    }
+
+    /// The engine that came into place during the look is not asked for (2026-12-31).
+    #[test]
+    fn an_engine_installed_during_the_look_is_not_asked_for() {
+        assert_eq!(asked_when_the_install_ends_during_the_look("ends-well", PINNED_SOURCE), (0, 2));
+    }
+
+    /// An install that failed during the look leaves the earlier engine, and the sheet asks.
+    #[test]
+    fn an_engine_install_that_fails_during_the_look_is_still_asked_for() {
+        assert_eq!(asked_when_the_install_ends_during_the_look("ends-badly", STALE_SOURCE), (1, 2));
+    }
+
+    /// With no install of the app's own running, a first install included, the disk is looked at
+    /// once and the sheet asks for the missing engine.
+    #[test]
+    fn a_missing_engine_is_asked_for_after_one_look() {
+        let root = scratch("first-install");
+        let pin = setup::pin_from_parts("1.2.0", "https://example.invalid/e.tar.gz", PINNED_SOURCE).unwrap();
+        let looks = std::cell::Cell::new(0);
+        let answer = setup_view::settled(|| false, || {
+            looks.set(looks.get() + 1);
+            setup_view::view(&detect_with_video_tools(&root.0, &pin))
+        });
+        assert_eq!(answer["ask"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(looks.get(), 1);
     }
 }
 
