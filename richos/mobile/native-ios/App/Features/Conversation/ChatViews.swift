@@ -108,16 +108,7 @@ struct ChatsView: View {
 
     @ViewBuilder private var top: some View {
         if searching {
-            HStack(spacing: 8) {
-                IconView(.find, size: 20).foregroundStyle(p.inkSoft)
-                TextField(many ? "Search chats and companies" : "Search chats", text: $search)
-                    .type(Typography.body).focused($focus).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .accessibilityIdentifier("chats.query")
-                Button { closeSearch() } label: { IconView(.close, size: 20).frame(width: 44, height: 44) }
-                    .accessibilityLabel("Close search")
-            }.padding(.leading, 16).frame(minHeight: 52)
-                .background(Capsule().fill(p.surface)).overlay(Capsule().stroke(p.line))
-                .onAppear { focus = true }
+            ChatSearchField(many: many, text: $search, focus: $focus, close: closeSearch)
         } else {
             HStack(spacing: 8) {
                 HStack(spacing: 12) {

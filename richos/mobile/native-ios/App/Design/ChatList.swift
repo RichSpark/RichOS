@@ -6,6 +6,34 @@ extension Palette {
     var chatAccent: Color { appearance == .dark ? signal : Color(hex: 0x715715) }
 }
 
+struct ChatSearchField: View {
+    let many: Bool
+    @Binding var text: String
+    var focus: FocusState<Bool>.Binding
+    var close: (() -> Void)?
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        HStack(spacing: 8) {
+            IconView(.find, size: 20).foregroundStyle(p.inkSoft)
+            TextField(many ? "Search chats and companies" : "Search chats", text: $text)
+                .type(Typography.body).tint(p.signal).focused(focus)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .accessibilityLabel("Search").accessibilityIdentifier("chats.query")
+            Button {
+                if let close { close() }
+                else { text = ""; focus.wrappedValue = true }
+            } label: {
+                IconView(.close, size: 20).frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel(close == nil ? "Clear" : "Close search")
+        }
+        .padding(.leading, 16).frame(minHeight: close == nil ? 48 : 52)
+        .background(Capsule().fill(p.surface).floatShadow(p))
+        .overlay(Capsule().strokeBorder(p.line, lineWidth: 1))
+        .onAppear { focus.wrappedValue = true }
+    }
+}
+
 struct CompanyTabs: View {
     let companies: [Company]
     let filter: String?

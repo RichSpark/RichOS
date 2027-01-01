@@ -365,15 +365,7 @@ private struct ShareChooser: View {
                 IconView(.chevL, size: 22, weight: 2.4).frame(width: 44, height: 48).contentShape(Rectangle())
             }.accessibilityLabel("Back").accessibilityIdentifier("share-back")
             if searching {
-                HStack(spacing: 8) {
-                    IconView(.find, size: 20)
-                    TextField(many ? "Search chats and companies" : "Search chats", text: $search)
-                        .type(Typography.read).focused($focused).autocorrectionDisabled()
-                        .textInputAutocapitalization(.never).accessibilityLabel("Search").onAppear { focused = true }
-                    Button { search = ""; focused = true } label: {
-                        IconView(.close, size: 20).frame(width: 44, height: 48).contentShape(Rectangle())
-                    }.accessibilityLabel("Clear")
-                }.padding(.leading, 14).background(Capsule().fill(p.surface))
+                ChatSearchField(many: many, text: $search, focus: $focused)
             } else {
                 Text(picking ? "New chat in" : "Choose a chat")
                     .type(Typography.Role(.serif, 24, style: .title2, tracking: -0.01))
@@ -386,7 +378,7 @@ private struct ShareChooser: View {
                     }.accessibilityLabel("Search")
                 }
             }
-        }.padding(.horizontal, 8)
+        }.padding(.leading, 8).padding(.trailing, searching ? 14 : 8)
     }
 }
 
