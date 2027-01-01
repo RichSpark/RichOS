@@ -621,3 +621,63 @@ extension PhoneChatsTests {
         #expect(s.messages.last?.id == "local-message" && s.outbox.last?.clientID == "local-message")
     }
 }
+
+extension PhoneChatsTests {
+    @Test func unfinishedReplyWithUnchangedStartTimeStaysDueUntilComplete() throws {
+        var s = try cached()
+        let id = "thr_catalog"
+        var frame = try changed(s, minute: 33)
+        frame.chats[0].state = "working"
+        let started = Reducer.reduce(s, .chat(.changes(frame)))
+        #expect(started.effects.contains(.loadRecent(id)))
+        var reply = StreamRow(id: "final", threadID: id, cursor: 13, role: "rich", text: "The own",
+                              createdAt: frame.chats[0].last_at, complete: false)
+        func page() -> Action { .chat(.recent(RecentChat(thread_id: id, messages: [reply], more: true))) }
+        // A recent page can also arrive directly from hello for an already cached chat.
+        #expect(Reducer.reduce(s, page()).state.needsRecent)
+        s = Reducer.reduce(started.state, page()).state
+        #expect(s.needsRecent)
+        #expect(s.book?.windows[id]?.messages.last?.text != "The own")
+        frame.chats[0].state = "new"
+        let finished = Reducer.reduce(s, .chat(.changes(frame)))
+        #expect(finished.effects.contains(.loadRecent(id)), "completion must refresh B before opening it")
+        let opened = Reducer.reduce(s, .chat(.open(id)))
+        #expect(opened.effects.contains(.connect))
+        let restored = try AppState(restoring: s.persisted)
+        #expect(restored.needsRecent)
+        let online = Reducer.reduce(restored, .connected(at: 1)).state
+        let hello = Reducer.reduce(online, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
+        #expect(hello.effects.contains(.loadRecent(id)))
+        reply.complete = true
+        reply.text = "The owner signed today and the keys are ready"
+        for before in [finished.state, hello.state] {
+            let after = Reducer.reduce(before, page()).state
+            let read = Reducer.reduce(after, .chat(.open(id))).state
+            #expect(read.messages.last?.text == reply.text)
+            #expect(after.book?.loaded.contains(id) == true)
+            frame.chats[0].state = nil
+            #expect(!Reducer.reduce(after, .chat(.changes(frame))).effects.contains(.loadRecent(id)))
+        }
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func leavingAnOpenChatDuringItsReplyKeepsTheSavedPageDue() throws {
+        var s = try cached()
+        let id = "thr_catalog"
+        var frame = try changed(s, minute: 34)
+        frame.chats[0].state = "working"
+        frame.chats.append(try #require(s.book?.entry("thr_lease")))
+        func act(_ action: Action) { s = Reducer.reduce(s, action).state }
+        act(.chat(.open(id)))
+        act(.connected(at: 1))
+        act(.chat(.snapshot(["chats"], frame, id, nil)))
+        act(.inThread(id, .replyDelta(text: "The own")))
+        act(.chat(.open("thr_lease")))
+        #expect(s.needsRecent)
+        frame.chats[0].state = "new"
+        act(.connected(at: 2))
+        let hello = Reducer.reduce(s, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
+        #expect(hello.effects.contains(.loadRecent(id)))
+    }
+}

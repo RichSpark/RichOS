@@ -40,7 +40,11 @@ extension ConversationReducer {
         case .recent(let recent):
             let id = recent.thread_id
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
-            guard recent.messages.allSatisfy({ $0.threadID == id && $0.complete }) else { return }
+            guard recent.messages.allSatisfy({ $0.threadID == id }) else { return }
+            guard recent.messages.allSatisfy(\.complete) else {
+                s.book?.loaded.remove(id)
+                return
+            }
             let rows = recent.messages.suffix(30).map(\.message)
             // A reader's older rows can stay only if the two pages meet. Otherwise
             // paging must start at the new page's first row, never across an unseen gap.
@@ -126,6 +130,8 @@ extension ConversationReducer {
         s.book?.showingList = false
         guard s.chatID != id else { return }
         if let old = s.chatID {
+            // The saved window has complete messages only, never the live reply.
+            if s.reply != nil { s.book?.loaded.remove(old) }
             var held = s.window
             if held.following {
                 let tail = Set(held.messages.suffix(30).map(\.id))

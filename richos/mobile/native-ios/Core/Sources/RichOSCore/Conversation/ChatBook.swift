@@ -53,14 +53,15 @@ public struct ChatBook: Codable, Equatable, Sendable {
     /// A directory update can outrun its cached transcript. Keep the old words while the page is due.
     @discardableResult
     mutating func apply(_ frame: ChatFrame, replacing: Bool = false) -> Set<String> {
-        let previous = Dictionary(chats.map { ($0.id, $0.last_at ?? "") }, uniquingKeysWith: max)
+        let previous = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var due = Set<String>()
         for chat in frame.chats {
-            if (chat.last_at ?? "") > (previous[chat.id] ?? "") {
+            if (chat.last_at ?? "") > (previous[chat.id]?.last_at ?? "") {
                 loaded.remove(chat.id)
                 // On first pairing the stream itself supplies recent pages just behind hello.
                 if !replacing || !previous.isEmpty { due.insert(chat.id) }
-            } else if replacing, !previous.isEmpty, !loaded.contains(chat.id) {
+            } else if !previous.isEmpty, !loaded.contains(chat.id), replacing || previous[chat.id] != chat {
+                // A reply keeps its start time. Its state can change when the last words arrive.
                 due.insert(chat.id)
             }
         }
