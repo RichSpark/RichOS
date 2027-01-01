@@ -1273,10 +1273,17 @@ impl WorkHost {
             }
             self.held_for_screen(backend, binding, message, through)
         };
+        // A Stop told to him before the app last ended: all he ran for that job ended with it, and
+        // the job's record keeps the Stop. Given now, it only costs a turn and a late "stopped".
+        let inbox = crate::session_tools::inbox(&scope, binding.work_role())?;
+        let past_stop = |message: &crate::session_tools::Message, through: u64| message.from == "user-control"
+            && !crate::turn_gate::arrived(&self.turn_gate, &inbox, through);
         let mut deferred = None;
         let mut check_saved = |through| {
             let message = crate::session_tools::saved_input(&scope, binding.work_role(), through)?;
-            match crate::session_tools::inactive_codex_input(&scope, &message) {
+            let inactive = if past_stop(&message, through) { Ok(true) }
+                else { crate::session_tools::inactive_codex_input(&scope, &message) };
+            match inactive {
                 Ok(false) => Ok::<_, String>(Some((message, false))),
                 Ok(true) => {
                     crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
@@ -1356,6 +1363,11 @@ impl WorkHost {
             };
             // Cut-off input is given from above, and only from there.
             if given.contains(&through) || cut_off.contains(&through) {
+                after = through;
+                continue;
+            }
+            if past_stop(&message, through) {
+                crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
                 after = through;
                 continue;
             }
@@ -3917,6 +3929,39 @@ pub(crate) mod tests {
         until("after his words the saved handoff never reached Stu", || handed_over(&h, "Build the quarterly report") == 1);
         h.host.shutdown();
         std::fs::remove_dir_all(&h.root).unwrap();
+    }
+
+    /// **A Stop saved before the app opened is not given to Stu** (an older version also saved
+    /// one at "Quit and stop the work"): the message with which the user asks to go on would
+    /// otherwise bring it along, whether he was never given it or the app's end cut its turn.
+    #[test]
+    fn a_stop_saved_before_the_app_opened_is_not_given_to_stu() {
+        for given_before in [false, true] {
+            let h = harness(0);
+            let scope = h.host.message_scope(&h.binding);
+            let job = assignment::register(&h.state, &registration(&h)).unwrap();
+            let stopped = assignment::record_user_stop(&h.state, "depot", "thread-one", &job.id).unwrap();
+            crate::session_tools::observe_user_stop(&scope, &job.id, "obligation-7", stopped.user_stop_requested_at_ms.unwrap()).unwrap();
+            if given_before {
+                let through = crate::session_tools::pending(&scope, "stu").unwrap().unwrap().1;
+                crate::session_tools::begin_attempt(&scope, "stu", &format!("peer:{through}"), "prior-session").unwrap();
+            }
+            // load-bound: this only moves the millisecond clock past what was saved; host load makes the gap larger, never smaller.
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let gate = Arc::new(crate::turn_gate::TurnGate::at_launch(&h.state));
+            h.host.set_turn_gate(Arc::clone(&gate));
+            said(&h);
+            gate.user_acted(&h.binding);
+            let path = h.root.join("peer-status.json");
+            crate::session_tools::bind(&path, &scope, "front-session", "rich", None).unwrap();
+            crate::session_tools::send(&path, &scope, serde_json::json!({"text":"Go on with the landing"})).unwrap();
+            h.host.wake_messages(&h.binding);
+            until("the new message never reached Stu", || handed_over(&h, "Go on with the landing") == 1);
+            assert_eq!(handed_over(&h, "user_stop"), 0, "given before: {given_before}");
+            until("the old Stop stayed open", || crate::session_tools::pending(&scope, "stu").unwrap().is_none());
+            h.host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+        }
     }
 
     /// **A team job still running when the app ended carries on after his words, not after a
