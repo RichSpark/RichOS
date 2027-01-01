@@ -37,6 +37,12 @@ class StaleChatsTest {
         OVERLAP(10, 70), NOT_SAVED(0, 40), DROPPED(0, 5), THEN_OFFLINE(3, 6),
     }
 
+    @Test fun pairingNamesOnlyTheOpenChatBeforeHello() {
+        val session = Fixtures.fixture("offline").session
+        val first = session.copy(threads = session.threads.take(1), capabilities = listOf("chats"), chats = Chats(enabled = true))
+        assertTrue("recent=20" in ConnectionOwner.eventsPath(AppState.of(first, emptyList(), null, null)))
+    }
+
     @Test fun away() = route(Route.AWAY)
     @Test fun liveBeforeOpen() = route(Route.LIVE_BEFORE_OPEN)
     @Test fun cutOff() = route(Route.CUT_OFF)

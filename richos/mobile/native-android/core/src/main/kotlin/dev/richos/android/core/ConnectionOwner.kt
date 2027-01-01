@@ -420,7 +420,7 @@ class ConnectionOwner(
          */
         fun eventsPath(state: AppState, resnapshot: Boolean = false): String {
             val thread = state.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
-            val needRecent = "chats" in state.capabilities && (state.threads.isEmpty() ||
+            val needRecent = "chats" in state.capabilities && (state.chats.loaded.isEmpty() ||
                 state.threads.recentChats().any { it.id != thread && it.id !in state.chats.loaded })
             val query = listOfNotNull(thread?.let { "thread_id=${Signing.encodeURIComponent(it)}" },
                 "recent=20".takeIf { needRecent })
