@@ -161,16 +161,18 @@ final class ChatJourneyTests: XCTestCase {
     }
 
     func testFullMacPermission() {
-        let app = Screen.launch("chats-job-full", appearance: "dark", interactive: true, mac: "chats")
-        XCTAssertTrue(element(app, "okay.changeTime").waitForExistence(timeout: 8))
-        let foot = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Press Esc twice")).firstMatch
-        XCTAssertTrue(foot.exists)
-        keepScreenshot(app, name: "dark-long-permission")
-        tap(app, "okay.changeTime")
-        tap(app, "okay.minutes")
-        XCTAssertTrue(element(app, "okay.time").label.contains("2 minutes"))
-        tap(app, "okay.time")
-        XCTAssertTrue(element(app, "job.stop").waitForExistence(timeout: 6))
+        for theme in ["light", "dark"] {
+            let app = Screen.launch("chats-job-full", appearance: theme, interactive: true, mac: "chats")
+            XCTAssertTrue(element(app, "okay.changeTime").waitForExistence(timeout: 8))
+            let foot = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "You can stop me from here.")).firstMatch
+            XCTAssertTrue(foot.exists)
+            keepScreenshot(app, name: theme + "-long-permission")
+            tap(app, "okay.changeTime")
+            tap(app, "okay.minutes")
+            XCTAssertTrue(element(app, "okay.time").label.contains("2 minutes"))
+            tap(app, "okay.time")
+            XCTAssertTrue(element(app, "job.stop").waitForExistence(timeout: 6))
+        }
     }
 
     func testJobs() {

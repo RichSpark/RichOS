@@ -113,8 +113,8 @@ public struct Fixture: Sendable {
                 }
             } else if name == "chats-job" || name == "chats-job-full" {
                 let note = name == "chats-job-full"
-                    ? "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything."
-                    : "You handle sign-in. Move the pointer or press Esc to interrupt."
+                    ? "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here."
+                    : "You handle sign-in. You can stop me from here."
                 let job = """
                 {"id":"job","thread_id":"lease","state":"waiting","changed_at":"2026-09-22T15:12:00.000Z",
                  "okay":{"id":"\(name == "chats-job-full" ? "full" : "permission")","kind":"first","title":"Let Rich use your Mac for this job?",
