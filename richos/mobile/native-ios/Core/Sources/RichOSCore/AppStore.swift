@@ -171,6 +171,10 @@ public final class AppStore {
         case .foregrounded:
             foreground = true
             sendLog("back on screen: waiting \(state.outbox.filter { $0.state == .waiting }.count)")
+        case .chat(.openPage(let page)) where page.thread_id == state.mac?.threadID:
+            historyGeneration &+= 1
+            historyTask?.cancel()
+            historyTask = nil
         case .connected: sendLog("stream open")
         case .connectionLost:
             sendLog("stream lost")

@@ -15631,7 +15631,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/proof-run.py",
-          "sha256": "710301a9a000e1ec59e3d5b250d6aa93adb3e749611c5f1271c628d6beda132b",
+          "sha256": "0f7c790afdfb15e034cf3971814d5931e4f32a184d0731d8d0421c78f4315606",
           "evidence": "Reviewed runner import for controlled admission/pressure fixture items. The native-ios-ui-only toolchain reader is not entered by these fixtures; no new configuration or external dependency is read in this node."
         }
       ]
@@ -15754,7 +15754,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/proof-run.py",
-          "sha256": "710301a9a000e1ec59e3d5b250d6aa93adb3e749611c5f1271c628d6beda132b",
+          "sha256": "0f7c790afdfb15e034cf3971814d5931e4f32a184d0731d8d0421c78f4315606",
           "evidence": "Reviewed runner import for controlled admission/pressure fixture items. The native-ios-ui-only toolchain reader is not entered by these fixtures; no new configuration or external dependency is read in this node."
         },
         {

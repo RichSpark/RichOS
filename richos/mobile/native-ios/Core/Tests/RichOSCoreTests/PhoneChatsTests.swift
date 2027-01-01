@@ -39,6 +39,114 @@ struct PhoneChatsTests {
 }
 
 extension PhoneChatsTests {
+    private func historyPage(_ range: ClosedRange<Int>) -> RecentChat {
+        let rows = range.map {
+            StreamRow(id: "m\($0)", threadID: "thr_lease", cursor: $0, role: "rich", text: "m\($0)", complete: true)
+        }
+        return RecentChat(thread_id: "thr_lease", messages: rows, more: range.lowerBound > 1)
+    }
+
+    @Test func aSavedLivePrefixNeverSuppliesHistoryPositions() throws {
+        var state = try paired()
+        state.messages = historyPage(16...115).messages.map {
+            var live = $0
+            live.cursor += 5000
+            return live.message
+        }
+        state.draft = "Unsent"
+        let anchor = ReadingAnchor(messageID: "m60", offset: 9)
+        state = Reducer.reduce(state, .rememberReading(anchor)).state
+        let page = historyPage(18...117)
+        state = Reducer.reduce(state, .chat(.openPage(page))).state
+        #expect(state.messages.map(\.id) == page.messages.map(\.id))
+        #expect(state.messages.first?.pageCursor == 18)
+        #expect(state.readingAnchor == anchor)
+        state = Reducer.reduce(state, .olderLoaded(historyPage(1...17).messages.map(\.pageMessage), reachedBeginning: true)).state
+        #expect(state.messages.map(\.id) == historyPage(1...117).messages.map(\.id))
+        #expect(state.draft == "Unsent" && state.history.reachedBeginning)
+    }
+
+    @Test func switchingBackToLiveRowsCannotPageBeforeHello() throws {
+        var state = try paired()
+        state.messages = historyPage(1...150).messages.map(\.pageMessage)
+        let tail = historyPage(151...260).messages.map {
+            var live = $0
+            live.cursor += 5000
+            return live.message
+        }
+        state = Reducer.reduce(state, .messagesArrived(tail)).state
+        #expect(state.messages.count == 260)
+        state = Reducer.reduce(state, .chat(.open("thr_catalog"))).state
+        state = Reducer.reduce(state, .chat(.open("thr_lease"))).state
+        #expect(state.messages.first?.cursor == 5231)
+        #expect(state.messages.first?.pageCursor == nil)
+        state = Reducer.reduce(state, .chat(.openPage(historyPage(161...260)))).state
+        #expect(state.messages.first?.pageCursor == 161)
+        #expect(state.messages.map(\.id) == historyPage(161...260).messages.map(\.id))
+    }
+
+    @Test func overlappingPagesKeepAReaderAndAGapSeeksTheirPlace() throws {
+        for upgrade in [false, true] {
+            var s = try paired()
+            let first = historyPage(1...100)
+            s.messages = first.messages.map { upgrade ? $0.message : $0.pageMessage }
+            let place = ReadingAnchor(messageID: "m35", offset: -4)
+            s = Reducer.reduce(s, .rememberReading(place)).state
+            s = Reducer.reduce(s, .chat(.openPage(historyPage(51...150)))).state
+            #expect(s.readingAnchor == place && s.messages.first?.pageCursor == 1)
+            #expect(s.messages.count == 150 && s.history.reachedBeginning)
+            let gap = Reducer.reduce(s, .chat(.openPage(historyPage(181...280))))
+            #expect(gap.state.messages.map(\.id) == historyPage(181...280).messages.map(\.id))
+            #expect(gap.state.readingAnchor == place && gap.state.history.loadingOlder)
+            #expect(gap.effects.contains(.loadOlder(before: "m181")))
+            let older = Reducer.reduce(gap.state, .olderLoaded(historyPage(131...180).messages.map(\.pageMessage), reachedBeginning: false))
+            #expect(older.effects.contains(.loadOlder(before: "m131")))
+            let interrupted = Reducer.reduce(older.state, .olderLoaded([], reachedBeginning: false))
+            #expect(!interrupted.state.history.loadingOlder)
+            #expect(interrupted.state.readingAnchor == place)
+        }
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func anUpdateProvesOldPositionsBeforeKeepingASavedReadingPlace() async throws {
+        for reading in [nil, 150, 330] as [Int?] {
+            var s = try paired()
+            s.messages = historyPage(1...300).messages.map(\.message)
+            if reading == 330 {
+                s.messages += historyPage(301...450).messages.map {
+                    var live = $0
+                    live.cursor += 5000
+                    return live.message
+                }
+            }
+            if let reading {
+                s = Reducer.reduce(s, .rememberReading(.init(messageID: "m\(reading)", offset: 7))).state
+            }
+            let disk = MemoryStorage()
+            try await EffectRunner(storage: disk).run([.persist], state: s)
+            let saved = try await EffectRunner(storage: disk).load()
+            let old = try #require(saved)
+            #expect(old.messages.first?.isPage == nil)
+            let range = reading == 330 ? 351...450 : 201...300
+            let opened = Reducer.reduce(old, .chat(.openPage(historyPage(range))))
+            if reading == 330 {
+                #expect(opened.state.messages.first?.pageCursor == 351)
+                #expect(opened.effects.contains(.loadOlder(before: "m351")))
+                let recovered = Reducer.reduce(opened.state, .olderLoaded(historyPage(301...350).messages.map(\.pageMessage), reachedBeginning: false))
+                #expect(recovered.state.readingAnchor == s.readingAnchor)
+                #expect(recovered.state.messages.map(\.id) == historyPage(301...450).messages.map(\.id))
+                #expect(!recovered.state.history.loadingOlder)
+            } else {
+                #expect(opened.state.messages.first?.pageCursor == (reading == nil ? 201 : 130))
+                #expect(opened.state.readingAnchor == s.readingAnchor)
+                #expect(!opened.state.history.loadingOlder)
+            }
+        }
+    }
+}
+
+extension PhoneChatsTests {
     func decode<T: Decodable>(_ raw: Any) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: raw))
     }
@@ -1061,5 +1169,61 @@ extension PhoneChatsTests {
         let fallback = try #require(s.shareDirectory?.destination)
         #expect(fallback.id == nil && fallback.title == "New chat")
         #expect(fallback.companyName == "Choose a company")
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func savedShareKeepsTheRemovedCompanyAndShowsTheRefusal() throws {
+        var s = try paired()
+        s.book?.companies.removeAll { $0.id == "lumen" }
+        var share = AttachmentTests.intake()
+        share.messages.removeLast()
+        share.chatID = "sheet"
+        share.newCompanyID = "lumen"
+        s = Reducer.reduce(s, .takeShare(share, at: 2_000)).state
+        #expect(s.chatID == "thr_lease" && s.messages.isEmpty)
+        #expect(s.shareIDs(in: "sheet").contains("c1"))
+        #expect(s.outbox.first?.creatingCompany == "lumen")
+        #expect(s.outbox.first?.localChat == "sheet")
+        let reason = "This company is not on your Mac."
+        s = Reducer.reduce(s, .deliveryFailed(clientID: "c1", failure: .refused(reason: reason), at: 3_000)).state
+        s = try AppState(restoring: s.persisted)
+        s = Reducer.reduce(s, .chat(.open("sheet"))).state
+        #expect(s.chatID == "sheet" && s.currentChat?.company_id == "lumen")
+        #expect(s.messages.first?.delivery == .needsAttention)
+        #expect(s.messages.first?.attachments?.count == 1)
+        #expect(s.outbox.first?.lastReason == reason)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func refreshOverLiveRowsKeepsTheReader() throws {
+        for count in [40, 10] {
+            var s = try paired()
+            s = Reducer.reduce(s, .chat(.openPage(historyPage(1...100)))).state
+            let live = historyPage(101...(100 + count)).messages.map {
+                var m = $0.message
+                m.cursor = 5000 + $0.cursor
+                m.isPage = false
+                return m
+            }
+            s = Reducer.reduce(s, .messagesArrived(live)).state
+            let place = ReadingAnchor(messageID: "m35", offset: 4)
+            s = Reducer.reduce(s, .rememberReading(place)).state
+            s = Reducer.reduce(s, .chat(.open("thr_catalog"))).state
+            let end = 102 + count
+            let refresh = Action.chat(.recent(historyPage((end - 29)...end)))
+            if count == 40 {
+                var missing = s
+                missing.book?.windows["thr_lease"]?.messages.removeAll { $0.id == "m103" }
+                let page = Reducer.reduce(missing, refresh).state.book?.windows["thr_lease"]
+                #expect(page?.messages.first?.pageCursor == 113 && page?.beginning == false)
+            }
+            s = Reducer.reduce(s, refresh).state
+            let held = try #require(s.book?.windows["thr_lease"])
+            #expect(held.anchor == place && !held.following && held.beginning)
+            #expect(held.messages.compactMap(\.pageCursor) == Array(1...end))
+            #expect(held.messages.map(\.id) == historyPage(1...end).messages.map(\.id))
+        }
     }
 }

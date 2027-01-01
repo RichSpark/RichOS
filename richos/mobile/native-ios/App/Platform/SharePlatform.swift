@@ -15,6 +15,8 @@ enum SharePlatform {
         let paired = state.pairing == .paired && state.consentGiven
         let pairing = SharePairing(state)
         let directory = paired ? state.shareDirectory : nil
+        // A final refusal blocks just that message. Pending sends still go first.
+        let pending = state.outbox.contains { $0.state != .blocked }
         let local = directory?.local.first { $0.id == directory?.lastID }?.id
         return ShareContext(paired: paired,
                             macName: paired ? state.mac?.name : nil,
@@ -24,7 +26,7 @@ enum SharePlatform {
                             appearance: state.appearance.rawValue,
                             attachmentLimits: paired ? limits : nil,
                             pairing: pairing, directory: directory,
-                            canSign: pairing != nil && pairing == verified && macAcceptsAttachments && state.outbox.isEmpty ? true : nil,
+                            canSign: pairing != nil && pairing == verified && macAcceptsAttachments && !pending ? true : nil,
                             online: directory != nil && state.linkOpen ? true : nil)
     }
 

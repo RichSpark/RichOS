@@ -399,7 +399,7 @@ public enum Reducer {
             next.previews = [:]
         }
         switch action {
-        case .connected, .chat(.open), .messagesArrived, .inThread(_, .messagesArrived), .olderLoaded, .replyFinished, .inThread(_, .replyFinished):
+        case .connected, .chat(.open), .chat(.openPage), .messagesArrived, .inThread(_, .messagesArrived), .olderLoaded, .replyFinished, .inThread(_, .replyFinished):
             ConversationReducer.requestPreviews(&next, &effects)
         default: break
         }

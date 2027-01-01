@@ -115,6 +115,11 @@ struct NewChatButton: View {
     }
 }
 
+private func searchTitle(_ name: String, term: String, palette: Palette) -> Text {
+    guard !term.isEmpty, let r = name.range(of: term, options: .caseInsensitive, locale: .current) else { return Text(name) }
+    return Text(name[..<r.lowerBound]) + Text(name[r]).foregroundColor(palette.chatAccent) + Text(name[r.upperBound...])
+}
+
 struct ChatRows<Header: View>: View {
     let companies: [Company]
     let chats: [Chat]
@@ -131,6 +136,10 @@ struct ChatRows<Header: View>: View {
     @ViewBuilder let header: () -> Header
     @Environment(\.palette) private var p
 
+    private var divider: some View {
+        Rectangle().fill(p.lineFaint).frame(height: 1).padding(.horizontal, 18)
+    }
+
     var body: some View {
         let many = companies.count > 1
         let term = search ?? ""
@@ -144,13 +153,16 @@ struct ChatRows<Header: View>: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading) {
-                                Text(company.name).type(Typography.body.weight(600)).lineLimit(1)
+                                searchTitle(company.name, term: term, palette: p)
+                                    .type(Typography.body.weight(600)).lineLimit(1)
                                 let n = chats.filter { $0.visible && $0.company_id == company.id }.count
                                 Text("Company · \(n) \(n == 1 ? "chat" : "chats")").type(Typography.read).foregroundStyle(p.inkSoft)
                             }
                             Spacer()
-                            IconView(.chevR)
+                            IconView(.chevR, size: 18).foregroundStyle(p.inkSoft)
                         }.frame(minHeight: 60).padding(.horizontal, 18)
+                    }.overlay(alignment: .top) {
+                        if company.id != matches.first?.id { divider }
                     }
                 }
                 ForEach(rows) { chat in
@@ -158,6 +170,8 @@ struct ChatRows<Header: View>: View {
                         ChatRow(chat: chat, now: now, online: online, waiting: waiting.contains(chat.id),
                                 showCompany: (many && (filter == nil || search != nil)) || chat.company_id == nil, term: term,
                                 selected: chat.id == current)
+                    }.overlay(alignment: .top) {
+                        if !matches.isEmpty || chat.id != rows.first?.id { divider }
                     }.accessibilityIdentifier("chat." + chat.id)
                 }
                 if matches.isEmpty && rows.isEmpty {
@@ -204,7 +218,8 @@ private struct ChatRow: View {
                         .frame(width: 20, height: 20).background(Circle().fill(p.signal))
                         .accessibilityLabel("It goes here now")
                 }
-                title.type(Typography.body.weight(600).lineHeight(1.3)).lineLimit(1)
+                searchTitle(chat.name, term: term, palette: p)
+                    .type(Typography.body.weight(600).lineHeight(1.3)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time).type(Typography.skippable).monospacedDigit().foregroundStyle(p.inkSoft).fixedSize()
             }
@@ -218,14 +233,7 @@ private struct ChatRow: View {
         }
         .type(Typography.read.lineHeight(1.3))
         .padding(.top, 10).padding(.bottom, 12)
-        .overlay(alignment: .bottom) { Rectangle().fill(p.lineFaint).frame(height: 1) }
         .padding(.horizontal, 18).contentShape(Rectangle())
-    }
-
-    private var title: Text {
-        let name = chat.name
-        guard !term.isEmpty, let r = name.range(of: term, options: .caseInsensitive) else { return Text(name) }
-        return Text(name[..<r.lowerBound]) + Text(name[r]).foregroundColor(p.chatAccent) + Text(name[r.upperBound...])
     }
 
     @ViewBuilder private var status: some View {

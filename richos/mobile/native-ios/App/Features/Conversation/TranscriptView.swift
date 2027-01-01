@@ -146,22 +146,22 @@ struct TranscriptView: UIViewRepresentable {
                !previousIDs.contains(row.listID) {
                 sentByMe = true
             }
-            let prepended = !isInitialLoad && newIDs.count > previousIDs.count
-                && Array(newIDs.suffix(previousIDs.count)) == previousIDs
+            // An older page can replace the loading line or the first day heading.
+            let remembered = parent?.transcript.readingAnchor
+            if let remembered, !newIDs.contains(remembered.messageID) { restoredAnchor = false }
             // T3: self-sizing cells can grow before the next layout restores the bottom offset; keep
             // following until an actual drag releases it.
             let shouldFollow: Bool
-            if isInitialLoad {
+            if isInitialLoad || (!wantsFollowing && remembered != nil) {
                 shouldFollow = wantsFollowing
             } else {
                 shouldFollow = sentByMe || wasNearBottom || view.maintainsBottomAnchor
             }
-            let remembered = parent?.transcript.readingAnchor
             let savedAnchor = !restoredAnchor && !wantsFollowing ? remembered.flatMap { value in
                 newIDs.contains(value.messageID) ? VisibleAnchor(id: value.messageID, offsetFromViewportTop: value.offset) : nil
             } : nil
             if savedAnchor != nil { restoredAnchor = true }
-            let anchor = savedAnchor ?? (!shouldFollow && prepended ? visibleAnchor(in: view) : nil)
+            let anchor = savedAnchor ?? (!shouldFollow && idsChanged ? visibleAnchor(in: view) : nil)
 
             if !isInitialLoad {
                 for id in newIDs where !previousIDs.contains(id) && !id.hasPrefix("~") { freshIDs.insert(id) }

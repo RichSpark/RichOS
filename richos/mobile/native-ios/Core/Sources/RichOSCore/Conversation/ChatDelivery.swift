@@ -102,7 +102,9 @@ extension ConversationReducer {
         if let thread = s.book?.createdThreads?[id] {
             return intake.createdThreadID == nil || intake.createdThreadID == thread
         }
-        guard let name = s.book?.companies.first(where: { $0.id == company })?.name else { return false }
+        // The company may have been removed after sharing. Keep the original
+        // address so the Mac's refusal stays with the message in the outbox.
+        let name = s.book?.companies.first(where: { $0.id == company })?.name
         if let index = s.book?.local.firstIndex(where: { $0.id == id }) {
             if let previous = s.book?.local[index].company_id, previous != company { return false }
             s.book?.local[index].company_id = company

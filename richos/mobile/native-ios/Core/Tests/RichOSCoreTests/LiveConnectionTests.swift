@@ -89,8 +89,8 @@ actor Collected {
         // Every stream request is signed in the query, and the retry resumes from the last cursor minus one.
         let opened = await stream.opened
         #expect(opened.count == 2 && opened.allSatisfy { $0.target.contains("&auth=RichOS-Device%20dev_8d4c57b7ff82.") })
-        #expect(opened[0].target.hasPrefix("/api/events?thread_id=thr_5c1e&auth="))
-        #expect(opened[1].target.hasPrefix("/api/events?thread_id=thr_5c1e&since=3&auth="))
+        #expect(opened[0].target.hasPrefix("/api/events?thread_id=thr_5c1e&hello_limit=100&auth="))
+        #expect(opened[1].target.hasPrefix("/api/events?thread_id=thr_5c1e&hello_limit=100&since=3&auth="))
         // The retry opens with the challenge held, with no request in front of it: the Mac's own 403
         // on the open said "revoked", and a stale challenge would have been re-signed on its 404
         // (ReturnStreamProbeTests; before, a challenge probe and a revocation probe came first).
@@ -140,7 +140,7 @@ extension LiveConnectionTests {
         await connection.start()
         await connection.finished()
         let request = try #require(await stream.opened.first)
-        #expect(request.target.hasPrefix("/api/events?thread_id=call:lease&auth="))
+        #expect(request.target.hasPrefix("/api/events?thread_id=call:lease&hello_limit=100&auth="))
         let verdict = MacVerifier.verify(["method": request.method, "target": request.target, "headers": request.headers],
                                          publicKey: Corpus.testKey.publicKey)
         #expect(verdict.accepted)
@@ -151,5 +151,48 @@ extension LiveConnectionTests {
         _ = await network.handle(.loadRecent("call:other"), state: state)
         let reads = await mac.targets
         #expect(reads.contains("GET /api/events?thread_id=call:other&before=9223372036854775807&limit=30"))
+    }
+}
+
+extension LiveConnectionTests {
+    @Test func limitedHelloAndResumeMatchTheSignedExamples() async throws {
+        let vectors = try Corpus.load("chats-and-jobs")
+        let spec = try #require(vectors["hello_limit"] as? [String: Any])
+        let frame = try #require(spec["frame"] as? [String: Any])
+        let json = try JSONSerialization.data(withJSONObject: try #require(frame["data"]))
+        let data = String(decoding: json, as: UTF8.self)
+        let wire = "id: 412\nevent: hello\ndata: \(data)\n\nid: 413\nevent: chats\ndata: {\"chats\":[]}\n\n"
+        let stream = ScriptedStream([
+            .init(response: HTTPResponse(status: 200), chunks: [Data(wire.utf8)]),
+            .init(response: HTTPResponse(status: 403, body: Data(#"{"revoked":true}"#.utf8)), chunks: [])
+        ])
+        let api = APIClient(origin: "https://mac.example", deviceID: "device", challenge: "c",
+                            signer: SoftwareSigner(key: Corpus.testKey), transport: ScriptedMac([]))
+        let seen = Collected()
+        let connection = LiveConnection(api: api, stream: stream, threadID: "thr_catalog",
+                                        sleep: { _ in }, sink: { await seen.add($0) })
+        await connection.start()
+        await connection.finished()
+        let requests = await stream.opened
+        #expect(requests.count == 2)
+        for (request, name) in zip(requests, ["request", "resume"]) {
+            let example = try #require(spec[name] as? [String: Any])
+            let path = try #require(example["target"] as? String)
+            #expect(request.target.hasPrefix(path + "&auth="))
+            let verdict = MacVerifier.verify(["method": request.method, "target": request.target, "headers": request.headers],
+                                             publicKey: Corpus.testKey.publicKey)
+            #expect(verdict.accepted)
+        }
+        var state = try Fixture.named("conv-empty").state
+        state.mac?.threadID = "thr_catalog"
+        state.messages = [Message(id: "old", author: .rich, kind: .text, text: "old", sentAt: 1, cursor: 20)]
+        for action in await seen.actions {
+            if case .connectionLost = action { break }
+            state = Reducer.reduce(state, action).state
+        }
+        #expect(state.messages.compactMap(\.cursor) == Array(2901...2999))
+        #expect(state.reply == .streaming(text: "I am checking"))
+        #expect(!state.history.reachedBeginning)
+        #expect(await connection.oldestCursor() == 2901)
     }
 }

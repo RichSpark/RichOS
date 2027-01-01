@@ -258,8 +258,11 @@ public actor NetworkEffects: EffectHandler {
             return [.chat(.recent(RecentChat(thread_id: id, messages: page.messages, more: page.more)))]
         case .loadOlder:
             let asked = lifecycle
-            guard let api = await client(for: state), let oldest = await live?.oldestCursor(), oldest > 0 else {
-                return [.olderLoaded([], reachedBeginning: live != nil)]
+            guard let api = await client(for: state), let first = await live?.oldestCursor(), first > 0,
+                  let head = state.messages.first,
+                  // An older Mac sends unmarked rows. Its start is usable only if still held.
+                  let oldest = head.pageCursor ?? (head.isPage == nil && head.cursor == first ? first : nil) else {
+                return [.olderLoaded([], reachedBeginning: false)]
             }
             var path = "/api/events?"
             if let thread = state.mac?.threadID { path += "\(Delivery.eventsThread(thread))&" }
@@ -271,7 +274,7 @@ public actor NetworkEffects: EffectHandler {
             }
             guard asked == lifecycle, !Task.isCancelled else { return [] }
             await live?.prepend(page.messages, more: page.more)
-            return [.olderLoaded(page.messages.filter(\.complete).map(\.message), reachedBeginning: !page.more)]
+            return [.olderLoaded(page.messages.filter(\.complete).map(\.pageMessage), reachedBeginning: !page.more)]
         case .fetchRichFile(let id, let threadID, let name, let total):
             return await fetchRichFile(id: id, threadID: threadID, name: name, total: total, state: state)
         case .stopRichFile(let id):

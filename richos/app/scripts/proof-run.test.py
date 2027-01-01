@@ -1548,6 +1548,10 @@ try:
           "P40a --cap 600 stops an engine unit and a check planned at 2812 s at 600 s; without it nothing changes",
           (capped, uncapped))
 
+    ios = pr.Item("native-ios-ui", pr.APP, ["bash", "scripts/native-ios-ui.test.sh"])
+    check(pr.deadline_for(ios, Args()) > 2 * 5400 and pr.deadline_for(ios, Args(cap=600)) == 600,
+          "P40i the build and both device limits fit the suite, an explicit cap still wins")
+
     d40 = os.path.join(tmp, "p40")
     os.makedirs(d40)
     slow = pr.Item("slow", os.path.join(pr.ROOT, "richos/app"), ["bash", "-c", "sleep 300"], "one-lane", 5.0)

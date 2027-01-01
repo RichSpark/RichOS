@@ -33,7 +33,16 @@ json() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.arg
 echo "=== native-ios-core ==="
 
 # C1 — the core's unit tests (loop L1). The count is read back so a run of nothing cannot pass.
-if "$RIOS" test >"$SCRATCH/test.log" 2>&1; then
+run_core_tests() {
+  "$RIOS" test >"$SCRATCH/test.log" 2>&1 || return $?
+  # Swift Testing can miss every test on this Xcode. Only an explicit empty
+  # run gets another discovery on the already built binary. Never retry a failure.
+  if grep -Eq 'Test run with 0 tests( in [0-9]+ suites?)? passed' "$SCRATCH/test.log"; then
+    echo "  C1 Swift found 0 tests. Trying legacy discovery once on the same build."
+    SWT_USE_LEGACY_TEST_DISCOVERY=1 "$RIOS" test --skip-build >>"$SCRATCH/test.log" 2>&1
+  fi
+}
+if run_core_tests; then
   COUNT="$(grep -Eo 'Test run with [0-9]+ tests?( in [0-9]+ suites?)? passed' "$SCRATCH/test.log" | grep -Eo 'with [0-9]+' | grep -Eo '[0-9]+' | tail -1)"
   if [ "${COUNT:-0}" -gt 0 ]; then ok "C1 core unit tests: $COUNT passed (bin/rios test)"
   else bad "C1 core unit tests" "no passing test count in the output: $(tail -3 "$SCRATCH/test.log" | tr '\n' ' ')"; fi
