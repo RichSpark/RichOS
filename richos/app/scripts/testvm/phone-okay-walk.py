@@ -198,7 +198,7 @@ class PhoneOkayWalk(jobs.JobWalk):
         if not seen:
             return ['the phone was never told of an okay: %s' % states]
         okay = job['okay']
-        row['card'] = {k: okay.get(k) for k in ('kind', 'title', 'rows', 'choices')}
+        row['card'] = {k: okay.get(k) for k in ('kind', 'title', 'rows', 'foot', 'choices')}
         row['mac_card_stands'] = self.present('Allow once')
         self.shot('okay-%s-card.png' % answer['answer'])
         self.screen_consent()
@@ -217,7 +217,9 @@ class PhoneOkayWalk(jobs.JobWalk):
         states, done, job = self.until_job('done', int(self.a.job_within))
         row['after_the_okay'], row['result_came'] = states, self.receipts() > before
         answered = (taken.get('body') or {}).get('answered') or {}
+        foot = okay.get('foot') or ''
         return [w for w in (not row['mac_card_stands'] and 'the Mac showed no card',
+                            (not foot.endswith(' You can stop me from here.') or 'Esc' in foot or 'pointer' in foot) and 'the phone\'s card says what only works at the Mac: %s' % foot,
                             listed != ['needs_you'] and 'the chat of the open okay does not say Needs you: %s' % listed,
                             row.get('a_time_without_its_length', 422) != 422 and 'a time without its length was taken',
                             taken.get('status') != 200 and 'the Mac did not take the phone\'s answer',

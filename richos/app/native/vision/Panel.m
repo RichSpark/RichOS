@@ -177,7 +177,7 @@ static __weak RVPanel *asked;
     return taken;
 }
 
-// What a shared card says, for the phone: the Mac's own words.
+// What a shared card says, for the phone: the Mac's own words, save a `sharedFoot`.
 - (NSArray *)choices:(NSArray<NSString *> *)buttons ways:(BOOL)ways kind:(NSString *)kind {
     NSMutableArray *choices=[NSMutableArray array];
     if (ways) {
@@ -198,7 +198,7 @@ static __weak RVPanel *asked;
 - (NSDictionary *)told:(NSString *)title preview:(NSData *)image buttons:(NSArray<NSString *> *)buttons ways:(BOOL)ways {
     NSArray *choices=[self choices:buttons ways:ways kind:self.shared];
     NSMutableDictionary *card=[@{@"open":@YES,@"id":NSUUID.UUID.UUIDString.lowercaseString,@"kind":self.shared,
-        @"title":title,@"rows":_content.rows ?: @[],@"foot":_content.foot ?: @"",@"choices":choices} mutableCopy];
+        @"title":title,@"rows":_content.rows ?: @[],@"foot":self.sharedFoot ?: _content.foot ?: @"",@"choices":choices} mutableCopy];
     if (image) card[@"preview"]=[image base64EncodedStringWithOptions:0];
     return card;
 }
