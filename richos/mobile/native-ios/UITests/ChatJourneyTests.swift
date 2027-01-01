@@ -79,10 +79,15 @@ final class ChatJourneyTests: XCTestCase {
     func testOtherJobStates() {
         for theme in ["light", "dark"] {
             for phase in ["paused", "question", "lost", "second"] {
-                let app = Screen.launch("chats-" + phase, appearance: theme)
+                let app = Screen.launch("chats-" + phase, appearance: theme, interactive: phase == "second", mac: "chats")
                 let id = phase == "second" ? "okay.yes" : "job.stop"
                 XCTAssertTrue(element(app, id).waitForExistence(timeout: 6))
                 keepScreenshot(app, name: theme + "-" + phase)
+                if phase == "second" {
+                    tap(app, "okay.yes")
+                    XCTAssertTrue(app.staticTexts["You approved the email"].waitForExistence(timeout: 5))
+                    keepScreenshot(app, name: theme + "-approved")
+                }
                 if phase == "lost" {
                     tap(app, id)
                     XCTAssertTrue(app.staticTexts["Stop has not reached your Mac yet"].waitForExistence(timeout: 3))

@@ -157,8 +157,9 @@ struct AnswerRow: View {
     let title: String?
     @Environment(\.palette) private var p
     var body: some View {
+        let approved = ["Send this email?": "You approved the email", "Place this order?": "You approved the order"]
         let words = ["once": "You allowed it once", "always": "You chose Always allow", "time": "You allowed it for a time",
-                     "cancel": "You canceled this.", "yes": "You allowed it."]
+                     "cancel": "You canceled this.", "yes": approved[title ?? ""] ?? "You allowed it."]
         let place = answer.by == "mac" ? "On your Mac" : "On your phone"
         let time = DayLabel.time(MacJob.milliseconds(answer.at), calendar: .current)
         VStack(alignment: .leading, spacing: 5) {
