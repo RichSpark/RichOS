@@ -10,7 +10,9 @@
 // button, which is kept in the rail but not shown (`.nr-under`). So what a tool opens is written once.
 //
 // A TOOL THE APP DOES NOT OFFER ON THIS MAC has `hidden` on its rail button (the pages set it). Such
-// a tool is neither on the bar nor in the menu nor in the list, and keeps its place in the order.
+// a tool is neither on the bar nor in the menu nor in the list, and keeps its place in the order. When
+// it comes back it is on the bar again where it was. If its place was filled meanwhile it waits under
+// the dots (`waits`) and takes its place back as soon as one is free.
 (function () {
   const nav = document.getElementById("nav-rail");
   const more = document.getElementById("nr-more");
@@ -45,8 +47,20 @@
   // ---- the order ---------------------------------------------------------------------------------
   const fresh = () => DEFAULT.map(([k, on]) => ({ k, on }));
   let order = fresh();
-  const onBar = (o = order) => o.filter((t) => t.on && offered(t));
-  const under = (o = order) => o.filter((t) => !t.on && offered(t));
+  /// Chosen and with a place on the bar. A chosen tool without one waits under the dots.
+  const placed = (t) => t.on && !t.waits;
+  const onBar = (o = order) => o.filter((t) => placed(t) && offered(t));
+  const under = (o = order) => o.filter((t) => !placed(t) && offered(t));
+  /// A tool that waits takes its place as soon as one is free. True when one did.
+  function settle() {
+    let taken = false;
+    for (const t of order) {
+      if (!t.waits || !offered(t) || order.filter(placed).length >= MAX) continue;
+      t.waits = false;
+      taken = true;
+    }
+    return taken;
+  }
 
   /// The saved choice, with every tool this build has. One added since goes under the dots, after
   /// the tool it follows in `DEFAULT`. One a later build added and this one does not know stays in
@@ -60,7 +74,8 @@
     for (const t of saved) {
       if (!NAME[t.id] || seen.has(t.id)) continue;
       seen.add(t.id);
-      out.push({ k: t.id, on: t.on === true && ++on <= MAX });
+      const waits = t.on === true && (t.waits === true || ++on > MAX);
+      out.push({ k: t.id, on: t.on === true, waits });
     }
     DEFAULT.forEach(([k], i) => {
       if (seen.has(k)) return;
@@ -72,7 +87,7 @@
   // One save at a time, in the order the changes were made.
   let saving = Promise.resolve();
   function save() {
-    const tools = order.map((t) => ({ id: t.k, on: t.on })).concat(unknown);
+    const tools = order.map((t) => ({ id: t.k, on: t.on, ...(t.waits && { waits: true }) })).concat(unknown);
     saving = saving.then(() => window.RichBridge.invoke("set_sidebar_tools", { tools }))
       .catch((e) => window.RichSettings?.toast?.(String(e)));
   }
@@ -82,7 +97,7 @@
     const shown = () => [...nav.querySelectorAll(".nr-group:not(.nr-bottom) > .nr-item")].filter((b) => b.getClientRects().length);
     const was = still || reduced() ? null : new Map(shown().map((b) => [b, b.getBoundingClientRect().top]));
     const want = o.map((t) => railBtn(t.k));
-    o.forEach((t, i) => want[i].classList.toggle("nr-under", !t.on));
+    o.forEach((t, i) => want[i].classList.toggle("nr-under", !placed(t)));
     // Moved only when the order is another one: a button that moves while it is pressed loses the press.
     const now = [...more.parentNode.children].filter((b) => want.includes(b));
     if (want.some((b, i) => b !== now[i])) more.before(...want);
@@ -250,7 +265,7 @@
       const pick = el("button", "nr-pick");
       pick.type = "button";
       pick.setAttribute("role", "checkbox");
-      pick.setAttribute("aria-checked", String(t.on));
+      pick.setAttribute("aria-checked", String(placed(t)));
       pick.append(el("span", "nr-check", CHECK), railBtn(t.k).querySelector(".nr-glyph").cloneNode(true), el("span", "nr-row-name", NAME[t.k]));
       const grip = el("button", "nr-grip", GRIP);
       grip.type = "button";
@@ -300,17 +315,18 @@
     const p = e.target.closest(".nr-pick");
     if (!p || dragged) return;
     const li = p.parentNode, t = order.find((x) => x.k === li.dataset.k);
-    if (!t.on && onBar().length >= MAX) {
+    if (!placed(t) && onBar().length >= MAX) {
       say(true);
       if (!reduced()) li.animate([0, -5, 5, -3, 3, 0].map((x) => ({ transform: `translateX(${x}px)` })), { duration: 280 });
       return;
     }
-    t.on = !t.on;
-    // The seventh place may be kept for a tool this Mac does not have right now. The one he chose
-    // takes it.
-    const on = order.filter((x) => x.on);
-    if (on.length > MAX) on.filter((x) => !offered(x)).pop().on = false;
-    p.setAttribute("aria-checked", String(t.on));
+    t.on = !placed(t);
+    t.waits = false;
+    // The place may be one kept for a tool this Mac does not have right now. That tool then waits.
+    const all = order.filter(placed);
+    if (all.length > MAX) all.filter((x) => !offered(x)).pop().waits = true;
+    settle();
+    for (const x of listed()) rows.get(x.k).querySelector(".nr-pick").setAttribute("aria-checked", String(placed(x)));
     say();
     lay();
     save();
@@ -435,6 +451,7 @@
     if (!came && dots === needy()) return;
     tools = here();
     dots = needy();
+    if (came && settle()) save();
     lay(order, true);
     if (!menu.hidden) fill();
     if (came && !card.hidden && !endDrag) {
@@ -447,10 +464,16 @@
     /// Which rail item stands for tool k: itself or the dots that hold it.
     seat: (k) => (under().some((t) => t.k === k) ? "more" : k),
     close,
+    /// What opens over the app opens in front: the menu and the card step aside for it.
+    stepAside() {
+      close();
+      shut();
+    },
   };
   lay(order, true);
   Promise.resolve(window.RichBridge?.invoke("get_sidebar_tools", {})).then((saved) => {
     order = read(saved);
+    settle();
     lay(order, true);
   }, () => {});
 })();

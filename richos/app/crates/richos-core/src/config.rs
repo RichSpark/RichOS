@@ -759,6 +759,10 @@ pub const RESOURCES_VIEWS: [&str; 2] = ["ink", "readout"];
 pub struct SidebarTool {
     pub id: String,
     pub on: bool,
+    /// Chosen, but its place was filled while the tool was not on this Mac: it is under the dots until
+    /// a place is free.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
 }
 
 impl Default for StoredConfig {
@@ -3174,15 +3178,15 @@ mod tests {
     fn the_tools_on_the_navigation_rail_and_their_order_survive_a_reopen() {
         let path = tmp_path("sidebar-tools");
         std::fs::remove_file(&path).ok();
-        let chosen: Vec<SidebarTool> = [("place", true), ("meet", false), ("richdesktop", true)]
-            .map(|(id, on)| SidebarTool { id: id.into(), on }).into();
+        let chosen: Vec<SidebarTool> = [("place", true, false), ("meet", false, false), ("richdesktop", true, true)]
+            .map(|(id, on, waits)| SidebarTool { id: id.into(), on, waits }).into();
         {
             let mut store = ConfigStore::open(&path).unwrap();
             assert!(store.sidebar_tools().is_empty(), "nothing chosen yet");
             store.set_font_scale(120).unwrap();
             assert!(!on_disk(&path).contains_key("sidebar_tools"), "a choice nobody made is not written");
             assert!(store.set_sidebar_tools(&[]).is_err());
-            assert!(store.set_sidebar_tools(&[SidebarTool { id: "../x".into(), on: true }]).is_err());
+            assert!(store.set_sidebar_tools(&[SidebarTool { id: "../x".into(), on: true, waits: false }]).is_err());
             store.set_sidebar_tools(&chosen).unwrap();
         }
         let mut store = ConfigStore::open(&path).unwrap();

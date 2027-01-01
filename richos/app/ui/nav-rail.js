@@ -190,9 +190,9 @@
       ind.classList.remove("is-on");
       return;
     }
-    const nr = nav.getBoundingClientRect();
-    const br = b.getBoundingClientRect();
-    const y = Math.round(br.top - nr.top + (br.height - ind.offsetHeight) / 2);
+    // Where the item stands when it has come to rest: an item that is sliding to a new place
+    // (`nav-more.js`) is not there yet, and the bar goes with it.
+    const y = Math.round(b.offsetTop + (b.offsetHeight - ind.offsetHeight) / 2);
     // The first placement, and every one while the bar is off, is not a move: no slide.
     if (!laidOut || !ind.classList.contains("is-on") || reduced()) {
       ind.style.transition = "none";

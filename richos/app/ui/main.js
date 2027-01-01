@@ -1754,6 +1754,7 @@ function restoreThreadViewState(threadId) {
 // chat goes through openThread or showEntityView, so the page steps aside here, for the mouse
 // and the keyboard alike, rather than in one handler per shortcut.
 function leaveRailPage() {
+  window.RichNavMore?.stepAside();
   const rail = window.RichNavRail;
   if (rail && rail.page !== "chats") rail.showPage("chats");
 }
@@ -2104,6 +2105,7 @@ function menuItem(iconName, name, attrs, kbd) {
 /// The menu's list: "New chat in", each company, a rule, "New company". With exactly one
 /// company that company's row carries the key, because ⌘N is exactly that row.
 function openNewChatMenu(focusFirst) {
+  window.RichNavMore?.stepAside();
   // The menu lives in `#app`, which the home screen holds inert under its own z-index; Home
   // gives way before the menu opens, as the old company picker's overlay made it do
   // (handover review rv-20261019T154229Z-07a5b039-1c33).
@@ -9822,6 +9824,7 @@ window.addEventListener("resize", () => {
 });
 
 function openSearch() {
+  window.RichNavMore?.stepAside();
   stopSearchResize();
   searchSizeAnimation?.cancel();
   searchPanelEl.classList.remove("is-results");

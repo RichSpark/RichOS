@@ -498,7 +498,7 @@ async function myRichosAsShown(theme) {
 /// changes."). While a recording runs, the bar is changed and everything on it opened. At each step the
 /// window's own picture, as the Mac's webview paints it, and the recorder's canvas are kept and
 /// compared piece by piece.
-const BAR_STEPS = ["bar", "tooltip", "menu", "card", "dragging", "changed", "meet", "place", "vision", "export"];
+const BAR_STEPS = ["bar", "tooltip", "menu", "card", "dragging", "changed", "meet", "place", "vision", "export", "mark-dragged", "mark"];
 function navigationBar(theme, icons) {
   const drive = async (T, icons) => {
     const errors = [];
@@ -577,6 +577,21 @@ function navigationBar(theme, icons) {
         document.activeElement.blur();
         await keep(k, { left: box("#" + k + "-page").left, top: 52, right: innerWidth, bottom: innerHeight });
       }
+      // The selected tool dragged: the gold mark goes with it and rests beside it
+      document.querySelector("#nr-meet").click();
+      document.activeElement.blur();
+      more();
+      item("customize");
+      const meet = '.nr-row[data-k="meet"]', start = at(meet);
+      document.querySelector(meet).dispatchEvent(new PointerEvent("pointerdown", start));
+      for (let y = 1; y <= 44; y += 4) window.dispatchEvent(new PointerEvent("pointermove", { ...start, clientY: start.clientY + y }));
+      const mark = () => Math.abs((box(".nr-ind").top + box(".nr-ind").bottom) - (box("#nr-meet").top + box("#nr-meet").bottom)) / 2;
+      await keep("mark-dragged", bar);
+      out.marks = [mark()];
+      window.dispatchEvent(new PointerEvent("pointerup", start));
+      document.querySelector("#nr-done").click();
+      await keep("mark", bar);
+      out.marks.push(mark());
       await T.press("#video-anywhere-stop");
       await T.until("the sheet", () => R.state().state === "sheet");
       out.ended = R.state().ended;
@@ -629,6 +644,7 @@ async function navigationBarAsShown(theme) {
     assertEqual(d.errors, [], "the page reported errors");
     assertEqual(d.ended, "stopped", "the recorder did not close the file itself");
     assertEqual(d.order, ["home", "chats", "meet", "richdesktop", "richfiles", "glance", "brief", "scribe", "place", "more"].filter((k) => k !== "glance" || d.order.includes(k)), "the bar as it was set while recording");
+    assert(d.marks.every((px) => px <= 1), "the gold mark is not beside the selected tool held and dropped: " + d.marks.join(", ") + " px");
     fs.mkdirSync(KEEP, { recursive: true });
     fs.copyFileSync(path.join(ran.dir, "video.mp4"), path.join(KEEP, "navigation-" + theme + ".mp4"));
     const faults = [];

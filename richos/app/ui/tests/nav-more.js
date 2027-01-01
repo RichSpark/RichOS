@@ -242,6 +242,40 @@ async function main() {
     await page.waitForSelector("#nr-card", { state: "hidden" });
   });
 
+  await check("Command-K and Command-N with Customize sidebar open: the card closes and what they open stands in front", async (open) => {
+    const page = await open();
+    for (const [key, opens] of [["Meta+k", "#search-overlay"], ["Meta+n", "#new-chat-menu"]]) {
+      await customize(page);
+      await page.keyboard.press(key);
+      await page.waitForSelector(opens, { state: "visible" });
+      assert(await page.locator("#nr-card").isHidden() && await page.locator("#nr-scrim").isHidden(), "the card is still there with " + key);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(opens, { state: "hidden" });
+    }
+  });
+
+  await check("the gold mark goes with the selected tool while it is dragged and rests beside it", async (open) => {
+    const page = await open();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.click("#nr-meet");
+    await customize(page);
+    const apart = () => page.evaluate(() => {
+      const mid = (n) => { const r = n.getBoundingClientRect(); return r.top + r.height / 2; };
+      return Math.abs(mid(document.querySelector(".nr-ind")) - mid(document.getElementById("nr-meet")));
+    });
+    const rests = (what) => page.waitForFunction(() => {
+      const moving = document.getElementById("nav-rail").getAnimations({ subtree: true }).some((a) => a.playState === "running");
+      return !moving;
+    }).then(flushFrames.bind(null, page)).then(apart).then((d) => assert(d <= 1, `the mark is ${d}px from RichMeet ${what}`));
+    for (const to of ["richdesktop", "glance"]) {
+      await drag(page, "meet", to);
+      await rests("held over " + to);
+      await page.mouse.up();
+      await page.waitForSelector(".nr-row.is-lifted", { state: "detached" });
+      await rests("dropped at " + to);
+    }
+  });
+
   await check("a choice that could not be saved is said", async (open) => {
     const page = await open();
     await page.evaluate(() => { window.__answers.set_sidebar_tools = { refuse: "This order could not be saved: the disk is full." }; });
@@ -263,7 +297,8 @@ async function main() {
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ available: true }));
     await page.waitForSelector("#nr-brief", { state: "visible" });
     assertEqual((await bar(page)).slice(-4), ["scribe", "cleaner", "brief", "more"], "RichBrief comes back to its place");
-    // Every place given away while it was gone: it comes back under the dots, never as an eighth.
+    // Every place filled while it was gone: it waits under the dots, never as an eighth, also after the
+    // app is opened again, and takes its place as soon as one is free.
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ available: false }));
     await page.waitForSelector("#nr-brief", { state: "hidden" });
     await customize(page);
@@ -276,6 +311,15 @@ async function main() {
     assertEqual((await bar(page)).length, 10, "never more than seven tools: " + (await bar(page)).join(" "));
     await page.click("#nr-more");
     assert((await menu(page)).includes("RichBrief"), "RichBrief is under the dots");
+    await page.keyboard.press("Escape");
+    const again = await open({ context: page.context(), preset: { ...ALL, richDesktop: false }, glance: false });
+    await flushFrames(again);
+    assertEqual((await bar(again)).includes("brief"), false, "it still waits when the app is opened again");
+    await customize(again);
+    await again.click(".nr-row[data-k=pass] .nr-pick");
+    const back = await bar(again);
+    assertEqual([back.length, back.slice(back.indexOf("cleaner"), back.indexOf("cleaner") + 2)], [10, ["cleaner", "brief"]], "a place is free: RichBrief is where it was: " + back.join(" "));
+    assertEqual(await again.getAttribute(".nr-row[data-k=brief] .nr-pick", "aria-checked"), "true", "and its check says so");
   });
 
   await check("a tool that needs the user shows its dot on the three dots and in their menu while it is under them", async (open) => {
