@@ -4,8 +4,14 @@ import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import dev.richos.android.core.AppState
+import dev.richos.android.core.Chats
+import dev.richos.android.core.Company
+import dev.richos.android.core.Session
 import dev.richos.android.core.ConversationThread
 import dev.richos.android.core.Theme
 import dev.richos.android.design.RichTheme
@@ -59,26 +65,127 @@ class MacNameTest {
     private val events = mutableListOf<UiEvent>()
 
     private fun show(sheet: ShareSheet, theme: Theme = Theme.DARK) {
+        val current = androidx.compose.runtime.mutableStateOf(sheet)
         compose.setContent {
-            RichTheme(theme) { ShareSheetView(sheet, 25, { events.add(it) }, overApp = true) }
+            RichTheme(theme) { ShareSheetView(current.value, 25, { events.add(it) }, overApp = true, edit = { current.value = it }) }
         }
     }
 
-    @Test fun changeCompanyAndChatWithoutSending() {
-        val first = ConversationThread("a", "Budget", companyId = "one", company = "Harbor")
-        val second = ConversationThread("b", "Budget", companyId = "two", company = "Lumen")
-        val selection = androidx.compose.runtime.mutableStateOf(first)
+    private val first = ConversationThread("a", "Budget", companyId = "one", company = "Harbor")
+    private val second = ConversationThread("b", "Budget", companyId = "two", company = "Lumen")
+    private val choices = listOf(Company("one", "Harbor"), Company("two", "Lumen"), Company("three", "Den"))
+
+    private fun picker(empty: Boolean = false, current: ConversationThread = first): androidx.compose.runtime.MutableState<ShareSheet> {
+        val state = AppState.of(Session(
+            chats = Chats(enabled = true, companies = choices), capabilities = listOf("chats"),
+            threads = if (empty) emptyList() else listOf(current, second), selectedThreadId = if (empty) null else current.id,
+        ), emptyList(), null, null)
+        val sheet = androidx.compose.runtime.mutableStateOf(ShareSheet(ShareKind.PHOTO, caption = "Notes", destination = state.shareDestination))
         compose.setContent {
             RichTheme(Theme.LIGHT) {
-                ShareSheetView(ShareSheet(ShareKind.PHOTO, caption = "Notes", destination = selection.value),
-                    25, { events.add(it) }, overApp = true, chats = listOf(first, second), choose = { selection.value = it })
+                ShareSheetView(sheet.value, 25, { events.add(it) }, overApp = true, app = state, edit = { sheet.value = it })
             }
         }
-        compose.onNodeWithText("Harbor").performClick()
-        compose.onNodeWithText("Lumen · Budget").performClick()
+        return sheet
+    }
+
+    @Test fun changeCompanyAndChatWithoutSending() {
+        val selected = picker()
+        compose.onNodeWithContentDescription("Add a message").performTextReplacement("Keep this note")
+        compose.onNodeWithText("Change").performClick()
+        compose.onNodeWithText("Choose a chat").assertIsDisplayed()
+        compose.onNodeWithContentDescription("It goes here now").assertExists()
+        compose.onNodeWithContentDescription("Search").performClick()
+        compose.onNodeWithContentDescription("Search").performTextReplacement("Lum")
+        compose.onNodeWithText("Lumen").performClick()
+        compose.onNodeWithText("Budget").performClick()
         compose.onNodeWithText("Lumen").assertIsDisplayed()
-        assertEquals(second, selection.value)
+        compose.onNodeWithText("Keep this note").assertIsDisplayed()
+        assertEquals(second, selected.value.destination)
         assertTrue(events.isEmpty())
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf(UiEvent.ShareSend), events)
+    }
+
+    @Test fun backFromSearchAndThenChatsKeepsTheOriginalDestination() {
+        val selected = picker()
+        compose.onNodeWithText("Change").performClick()
+        compose.onNodeWithContentDescription("Search").performClick()
+        compose.onNodeWithContentDescription("Search").performTextReplacement("Nothing here")
+        compose.onNodeWithText("Nothing found").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Choose a chat").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        assertEquals(first, selected.value.destination)
+        compose.onNodeWithText("Notes").assertIsDisplayed()
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf(UiEvent.ShareSend), events)
+    }
+
+    @Test fun newChatFromAllOrFromATab() {
+        val selected = picker()
+        compose.onNodeWithText("Budget").performClick()
+        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithText("New chat in").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Choose a chat").assertIsDisplayed()
+        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithText("Lumen").performClick()
+        assertEquals(choices[1], selected.value.newCompany)
+        assertEquals(null, selected.value.destination)
+        compose.onNodeWithText("Change").performClick()
+        compose.onNodeWithText("Den").performClick()
+        compose.onNodeWithText("New chat").performClick()
+        assertEquals(choices[2], selected.value.newCompany)
+        compose.onNodeWithText("Notes").assertIsDisplayed()
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun unboundConversationNamesNoCompanyAndSendsDirectly() {
+        val chat = ConversationThread("unbound", "Notes for May")
+        val selected = picker(current = chat)
+        compose.onNodeWithText("No company").assertIsDisplayed()
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(chat, selected.value.destination)
+        assertEquals(listOf(UiEvent.ShareSend), events)
+    }
+
+    @Test fun choosingACompanyForTheDraftKeepsItsId() {
+        val draft = ConversationThread("phone:42", "New chat", titled = false)
+        val selected = picker(current = draft)
+        compose.onNodeWithText("Choose a company").assertIsDisplayed()
+        compose.onNodeWithText("Send").performClick()
+        assertTrue(events.isEmpty())
+        compose.onNodeWithText("Lumen").performClick()
+        assertEquals(draft.id, selected.value.destination?.id)
+        assertEquals("two", selected.value.newCompany?.id)
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf(UiEvent.ShareSend), events)
+    }
+
+    @Test fun noChatSendAsksForTheCompanyAndDoesNotSend() {
+        val selected = picker(empty = true)
+        compose.onNodeWithText("Choose a company").assertIsDisplayed()
+        compose.onNodeWithText("Send").performClick()
+        compose.onNodeWithText("New chat in").assertIsDisplayed()
+        assertTrue(events.isEmpty())
+        compose.onNodeWithText("Lumen").performClick()
+        assertEquals(choices[1], selected.value.newCompany)
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf(UiEvent.ShareSend), events)
+    }
+
+    @Test fun addAMessageIsEditable() {
+        show(ShareSheet(ShareKind.PHOTO, destination = ConversationThread("a", "Planning")))
+        compose.onNodeWithContentDescription("Add a message").performTextReplacement("Compare these")
+        compose.onNodeWithText("Compare these").assertIsDisplayed()
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun savedExplainsWhereAndWhen() {
+        show(ShareSheet(ShareKind.PHOTO, ShareStage.SAVED))
+        compose.onNodeWithText("Saved for Rich").assertIsDisplayed()
+        compose.onNodeWithText("Your Mac is out of reach. This waits on your phone and goes as soon as your Mac is back.").assertIsDisplayed()
     }
 
     @Test fun longNamesStayAboveTheSharedText() {

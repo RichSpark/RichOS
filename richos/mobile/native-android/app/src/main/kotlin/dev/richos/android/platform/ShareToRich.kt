@@ -102,7 +102,7 @@ object ShareToRich {
      */
     suspend fun share(
         store: AppStore,
-        threadId: String,
+        threadId: String?,
         text: String,
         files: List<Attachment>,
         patienceMs: Long = 20_000,
@@ -162,7 +162,6 @@ class ShareActivity : ComponentActivity() {
     private val sheet = mutableStateOf<ShareSheet?>(null)
     private val thumbs = mutableStateMapOf<String, ImageBitmap>()
     private var limitMb by mutableIntStateOf(AttachmentLimits().maxFileBytes.toInt() / MIB)
-    private var text = ""
     private var staged: List<Attachment> = emptyList()
     private var stager: Stager? = null
 
@@ -184,7 +183,7 @@ class ShareActivity : ComponentActivity() {
                 sheet.value?.let { s ->
                     ShareSheetView(
                         s, limitMb, ::onEvent, overApp = true,
-                        chats = state?.shareChats.orEmpty(), choose = { sheet.value = s.copy(destination = it) },
+                        app = state, edit = ::edit,
                         art = { p, m -> thumbs[p.key]?.let { Image(it, contentDescription = null, modifier = m, contentScale = ContentScale.Crop) } ?: Box(m) },
                     )
                 }
@@ -192,8 +191,7 @@ class ShareActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) {
             val (words, uris) = ShareToRich.read(intent)
-            text = words
-            lifecycleScope.launch { prepare(app, uris) }
+            lifecycleScope.launch { prepare(app, words, uris) }
         } else {
             // Re-created (rotation) after staging: nothing of the first instance is known here. Close
             // rather than show an empty sheet; the first instance's copies are deleted by its onDestroy.
@@ -202,7 +200,7 @@ class ShareActivity : ComponentActivity() {
     }
 
     /** Stages for the preview only; decides nothing. */
-    private suspend fun prepare(app: RichApplication, uris: List<Uri>) {
+    private suspend fun prepare(app: RichApplication, text: String, uris: List<Uri>) {
         val state = withTimeoutOrNull(STORE_PATIENCE_MS) { app.store.states.filterNotNull().first() }
         if (state == null) return close(ShareOutcome.REFUSED.words)
         if (!state.paired) {
@@ -211,7 +209,9 @@ class ShareActivity : ComponentActivity() {
         }
         // Freeze the label and its address together, before staging anything from the other app.
         val destination = state.shareDestination
-        if (destination == null) {
+        val choices = state.chats.companies.takeIf { "chats" in state.capabilities }.orEmpty()
+        val newCompany = choices.singleOrNull()?.takeIf { destination == null || destination.local && destination.companyId == null }
+        if (destination == null && choices.isEmpty()) {
             sheet.value = ShareSheet(ShareKind.PHOTO, ShareStage.NO_CHAT)
             return
         }
@@ -223,7 +223,7 @@ class ShareActivity : ComponentActivity() {
         staged = intake.files
         if (intake.tooMany) return close("Rich takes up to ${limits.maxFilesPerMessage} files in one message. Share fewer at a time.")
         intake.refused.firstOrNull { it.reason == Stager.Reason.TOO_LARGE }?.let { big ->
-            sheet.value = ShareSheet(ShareKind.TOO_LARGE, file = fileInfo(big.name, big.bytes ?: (limits.maxFileBytes + 1)), destination = destination)
+            sheet.value = ShareSheet(ShareKind.TOO_LARGE, file = fileInfo(big.name, big.bytes ?: (limits.maxFileBytes + 1)), destination = destination, newCompany = newCompany)
             return
         }
         // Something shared could not be read: say so and send nothing, rather than show a sheet
@@ -236,14 +236,18 @@ class ShareActivity : ComponentActivity() {
         withContext(Dispatchers.IO) { images.take(3).forEach { a -> thumbnail(s, a)?.let { thumbs[a.id] = it } } }
         sheet.value = when {
             others.isNotEmpty() -> ShareSheet(
-                ShareKind.FILE, caption = text, destination = destination,
+                ShareKind.FILE, caption = text, destination = destination, newCompany = newCompany,
                 file = fileInfo(if (others.size == 1) others[0].name else "${others[0].name} and ${staged.size - 1} more", others.sumOf { it.size }, others[0].name),
             )
             else -> ShareSheet(
-                if (images.size > 1) ShareKind.PHOTOS else ShareKind.PHOTO, caption = text, destination = destination,
+                if (images.size > 1) ShareKind.PHOTOS else ShareKind.PHOTO, caption = text, destination = destination, newCompany = newCompany,
                 photos = images.map { a -> Photo(a.id, thumbs[a.id]?.width ?: 4, thumbs[a.id]?.height ?: 3, a.name, a.size) },
             )
         }
+    }
+
+    internal fun edit(updated: ShareSheet) {
+        if (!handedOver && sheet.value?.stage == ShareStage.COMPOSE) sheet.value = updated
     }
 
     internal fun onEvent(event: UiEvent) {
@@ -262,7 +266,8 @@ class ShareActivity : ComponentActivity() {
     private fun send() {
         val current = sheet.value ?: return
         if (current.stage != ShareStage.COMPOSE || current.kind == ShareKind.TOO_LARGE || handedOver) return
-        val destination = current.destination ?: return
+        val destination = current.destination
+        if (current.needsCompany) return
         handedOver = true
         sheet.value = current.copy(stage = ShareStage.SENDING)
         val app = application as RichApplication
@@ -271,7 +276,9 @@ class ShareActivity : ComponentActivity() {
         val live = app.store.states.value?.connection?.reason == ConnectionReason.CONNECTED
         // The send outlives this sheet: it runs on the app's scope, so leaving now loses nothing.
         app.appScope.launch {
-            val outcome = ShareToRich.share(app.store, destination.id, text, files, companyId = destination.companyId, patienceMs = if (live) SEND_PATIENCE_MS else OFFLINE_PATIENCE_MS, discard = discard)
+            val outcome = ShareToRich.share(app.store, destination?.id, current.caption, files,
+                companyId = destination?.companyId ?: current.newCompany?.id,
+                patienceMs = if (live) SEND_PATIENCE_MS else OFFLINE_PATIENCE_MS, discard = discard)
             when (outcome) {
                 ShareOutcome.SENT -> done(ShareStage.SENT)
                 ShareOutcome.WAITING -> done(ShareStage.SAVED)
@@ -283,7 +290,7 @@ class ShareActivity : ComponentActivity() {
 
     private suspend fun done(stage: ShareStage) {
         sheet.value = sheet.value?.copy(stage = stage)
-        delay(DONE_SHOWN_MS)
+        delay(if (stage == ShareStage.SAVED) 3_600L else DONE_SHOWN_MS)
         if (!isFinishing) finish()
     }
 

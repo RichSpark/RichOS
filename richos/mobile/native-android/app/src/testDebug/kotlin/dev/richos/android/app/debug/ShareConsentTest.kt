@@ -140,6 +140,26 @@ class ShareConsentTest {
     }
 
     @Test
+    fun `first share starts a chat in the sole company and waits offline`() {
+        offline()
+        val core = app.store.current!!
+        val hello = """{"capabilities":["chats","text"],"chats":[],"companies":[{"id":"one","name":"Harbor"}]}"""
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n")) }
+        turnUntil { app.store.states.value?.chats?.companies?.size == 1 }
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, hostile()).create().get()
+        turnUntil { activity.shown != null }
+        assertEquals(ShareStage.COMPOSE, activity.shown!!.stage)
+        assertTrue(core.state.threads.isEmpty())
+        activity.onEvent(UiEvent.ShareSend)
+        turnUntil { queued().isNotEmpty() && activity.shown?.stage == ShareStage.SAVED }
+        assertEquals("one", queued().single().startCompany)
+        assertEquals(null, core.state.selectedThreadId)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1800))
+        assertTrue(!activity.isFinishing)
+        turnUntil { activity.isFinishing }
+    }
+
+    @Test
     fun `paired phone with no chat offers no send and stages nothing`() {
         offline()
         val core = app.store.current!!
@@ -224,6 +244,37 @@ class ShareConsentTest {
         assertEquals("general", sent.threadId)
         assertEquals(1, sent.attachments.orEmpty().size)
         assertEquals("planning", core.state.selectedThreadId)
+    }
+
+    @Test
+    fun `a changed destination and edited caption survive a notification with the same file`() {
+        offline()
+        val core = app.store.current!!
+        val hello = """{"thread_id":"general","chats":[
+            {"id":"general","title":"Budget","company":"Harbor","company_id":"one"},
+            {"id":"blue","title":"Budget","company":"Bluewater","company_id":"two"},
+            {"id":"third","title":"Other","company":"Harbor","company_id":"one"}],
+            "companies":[{"id":"one","name":"Harbor"},{"id":"two","name":"Bluewater"}],
+            "capabilities":["chats","attachments"],"attachment_limits":{}}""".replace("\n", "")
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n")) }
+        turnUntil { app.store.states.value?.shareDestination?.companyId == "one" }
+        val file = Uri.parse("content://com.example.files/plan.pdf")
+        shadowOf(app.contentResolver).registerInputStream(file, "%PDF-1.7 plan".byteInputStream())
+        val intent = hostile().setType("application/pdf").putExtra(Intent.EXTRA_STREAM, file)
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, intent).create().get()
+        turnUntil { activity.shown != null }
+        val target = core.state.shareChats.single { it.id == "blue" }
+        activity.edit(activity.shown!!.copy(caption = "Compare the totals", destination = target))
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.OpenedFromNotification("reply", "third")) }
+        assertTrue(core.state.outbox.isEmpty())
+        activity.onEvent(UiEvent.ShareSend)
+        activity.onEvent(UiEvent.ShareSend)
+        turnUntil { core.state.outbox.isNotEmpty() }
+        val item = core.state.outbox.single()
+        assertEquals("blue", item.threadId)
+        assertEquals("Compare the totals", item.text)
+        assertEquals(1, item.attachments.orEmpty().size)
+        assertEquals("third", core.state.selectedThreadId)
     }
 
     @Test
