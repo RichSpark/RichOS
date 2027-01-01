@@ -4,6 +4,12 @@ import Foundation
 /// it and turns the Mac's answer into the reducer's next action. Checked against
 /// `conformance/vectors/retry.json` (every attempt carries the same bytes) and `voice.json`.
 public enum Delivery {
+    /// The Mac reads thread_id directly from the signed events query. The
+    /// colon in a held call ID is literal on every version of the route.
+    static func eventsThread(_ id: String) -> String {
+        "thread_id=" + formEncode(id).replacingOccurrences(of: "%3A", with: ":")
+    }
+
     /// `application/x-www-form-urlencoded` as `URLSearchParams` writes it — the reference builds the
     /// voice query that way (a space is `+`; everything but `*-._` and ASCII alphanumerics is encoded).
     public static func formEncode(_ value: String) -> String {

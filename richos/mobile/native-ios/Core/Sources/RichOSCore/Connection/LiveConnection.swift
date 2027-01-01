@@ -208,7 +208,7 @@ public actor LiveConnection {
             attempts += 1
             var path = "/api/events"
             var query: [String] = []
-            if let threadID { query.append("thread_id=\(Delivery.formEncode(threadID))") }
+            if let threadID { query.append(Delivery.eventsThread(threadID)) }
             if wantsRecent { query.append("recent=20") }
             if let since { query.append("since=\(since)") }
             if !query.isEmpty { path += "?" + query.joined(separator: "&") }
@@ -330,7 +330,7 @@ public actor LiveConnection {
     /// only when this phone was removed (the reference's revocation probe, corpus signing.json).
     private func probeRevoked() async -> Bool {
         var path = "/api/events?"
-        if let threadID { path += "thread_id=\(Delivery.formEncode(threadID))&" }
+        if let threadID { path += "\(Delivery.eventsThread(threadID))&" }
         path += "before=0&limit=1"
         guard let response = try? await api.signed("GET", path, credential: .query) else { return false }
         return response.status == 403 && APIClient.classify(response).reason == .revoked

@@ -126,3 +126,30 @@ struct FixedClock: Clock {
     var ms: Int64
     func nowMs() -> Int64 { ms }
 }
+
+extension LiveConnectionTests {
+    @Test func heldCallIDsReachTheRawEventsQueryIntact() async throws {
+        #expect(Delivery.eventsThread("call:a b&%3A") == "thread_id=call:a+b%26%253A")
+        let id = "call:lease"
+        let stream = ScriptedStream([.init(response: HTTPResponse(status: 200), chunks: [
+            Data("id: 2\nevent: hello\ndata: {\"protocol_version\":2,\"messages\":[]}\n\n".utf8)
+        ])])
+        let api = APIClient(origin: "https://mac.example", deviceID: "device", challenge: "c",
+                            signer: SoftwareSigner(key: Corpus.testKey), transport: ScriptedMac([]))
+        let connection = LiveConnection(api: api, stream: stream, threadID: id, sink: { _ in })
+        await connection.start()
+        await connection.finished()
+        let request = try #require(await stream.opened.first)
+        #expect(request.target.hasPrefix("/api/events?thread_id=call:lease&auth="))
+        let verdict = MacVerifier.verify(["method": request.method, "target": request.target, "headers": request.headers],
+                                         publicKey: Corpus.testKey.publicKey)
+        #expect(verdict.accepted)
+
+        let mac = LifecycleMac()
+        let network = NetworkEffects(transport: mac, stream: ScriptedStream([]), identities: PairedMemoryIdentityStore())
+        let state = try Fixture.named("conv-empty").state
+        _ = await network.handle(.loadRecent("call:other"), state: state)
+        let reads = await mac.targets
+        #expect(reads.contains("GET /api/events?thread_id=call:other&before=9223372036854775807&limit=30"))
+    }
+}

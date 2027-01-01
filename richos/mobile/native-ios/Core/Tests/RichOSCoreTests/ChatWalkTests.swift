@@ -206,6 +206,33 @@ private final class ChatWalk {
         }
         compareOpen("connected")
     }
+    // A call awaiting a company has a question but no ledger chat. As on the
+    // Mac, look up the exact value in the raw query without percent decoding.
+    func answerHeldCalls() -> Bool {
+        let ids = ["call:office", "call:warehouse"]
+        var entries = Self.ids.map(entry)
+        for (index, id) in ids.enumerated() {
+            let question = card(id, 1, 2)
+            mac[id] = [question]
+            entries.append(Chat(id: id, title: id, last_at: Self.at(40 + index), state: "needs_you", questions: 1))
+        }
+        act(.chat(.changes(ChatFrame(chats: Array(entries.suffix(2))))))
+        act(.macQuestionCapability(true))
+        for id in seed.isMultiple(of: 2) ? ids : Array(ids.reversed()) {
+            act(.chat(.open(id)))
+            let raw = Delivery.eventsThread(selected).split(separator: "=", maxSplits: 1).last!
+            guard let rows = mac[String(raw)], let q = rows.first?.question else { return false }
+            act(.connected(at: 1000))
+            act(.chat(.snapshot(["chats", "questions"], ChatFrame(chats: entries), selected, nil)))
+            model = ThreadModel(selectedThread: selected)
+            told = [:]
+            rows.forEach(message)
+            act(.answerQuestion(id: q.id, options: [], text: "April", revision: q.revision, clientID: id, at: 1001))
+            guard phone.outbox.contains(where: { $0.questionID == q.id && $0.thread == id }) else { return false }
+        }
+        return true
+    }
+
     func run() throws -> [String] {
         select(target)
         act(.compose(text: "draft \(seed)"))
@@ -307,6 +334,7 @@ private final class ChatWalk {
                 issues.append("share")
             }
         }
+        if seed % 32 < 2 && !answerHeldCalls() { issues.append("held calls") }
         return issues
     }
 }

@@ -247,7 +247,7 @@ public actor NetworkEffects: EffectHandler {
             return []
         case .loadRecent(let id):
             let asked = lifecycle
-            let path = "/api/events?thread_id=\(Delivery.formEncode(id))&before=\(Int64.max)&limit=30"
+            let path = "/api/events?\(Delivery.eventsThread(id))&before=\(Int64.max)&limit=30"
             guard state.linkOpen, let api = await client(for: state), asked == lifecycle, !Task.isCancelled else { return [] }
             let response = try? await api.signed("GET", path, credential: .query)
             guard asked == lifecycle, !Task.isCancelled else { return [] }
@@ -262,7 +262,7 @@ public actor NetworkEffects: EffectHandler {
                 return [.olderLoaded([], reachedBeginning: live != nil)]
             }
             var path = "/api/events?"
-            if let thread = state.mac?.threadID { path += "thread_id=\(Delivery.formEncode(thread))&" }
+            if let thread = state.mac?.threadID { path += "\(Delivery.eventsThread(thread))&" }
             path += "before=\(oldest)&limit=50"
             guard asked == lifecycle, !Task.isCancelled else { return [] }
             guard let response = try? await api.signed("GET", path, credential: .query), response.status == 200,
