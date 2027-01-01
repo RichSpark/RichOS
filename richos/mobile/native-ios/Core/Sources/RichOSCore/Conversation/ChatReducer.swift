@@ -181,12 +181,19 @@ extension ConversationReducer {
         leave(&s, &effects)
         s.book?.showingList = false
         guard s.chatID != id else { return }
+        let local = s.book?.local.contains { $0.id == id } == true
         if let old = s.chatID {
             // The saved window has complete messages only, never the live reply.
             if s.reply != nil { s.book?.loaded.remove(old) }
             var held = s.window
             if held.following {
-                let tail = Set(held.messages.suffix(30).map(\.id))
+                // A local draft keeps the same stream. On return there is no new hello
+                // to supply a page boundary if all 30 newest rows arrived live.
+                var start = max(0, held.messages.count - 30)
+                if local, old == s.mac?.threadID {
+                    while start > 0 && held.messages[start].pageCursor == nil { start -= 1 }
+                }
+                let tail = Set(held.messages[start...].map(\.id))
                 held.messages.removeAll { $0.delivery == nil && !tail.contains($0.id) }
                 if held.messages.count < s.messages.count { held.beginning = false }
             }
@@ -197,7 +204,6 @@ extension ConversationReducer {
             }
         }
         s.window = s.book?.windows.removeValue(forKey: id) ?? ChatWindow()
-        let local = s.book?.local.contains { $0.id == id } == true
         s.book?.localID = local ? id : nil
         s.book?.visited.removeAll { $0 == id }
         s.book?.visited.insert(id, at: 0)

@@ -258,10 +258,12 @@ public actor NetworkEffects: EffectHandler {
             return [.chat(.recent(RecentChat(thread_id: id, messages: page.messages, more: page.more)))]
         case .loadOlder:
             let asked = lifecycle
-            guard let api = await client(for: state), let first = await live?.oldestCursor(), first > 0 else {
+            guard let api = await client(for: state), let first = await live?.oldestCursor(), first > 0,
+                  let head = state.messages.first,
+                  // An older Mac sends unmarked rows. Its start is usable only if still held.
+                  let oldest = head.pageCursor ?? (head.isPage == nil && head.cursor == first ? first : nil) else {
                 return [.olderLoaded([], reachedBeginning: false)]
             }
-            let oldest = state.messages.first?.pageCursor ?? first
             var path = "/api/events?"
             if let thread = state.mac?.threadID { path += "\(Delivery.eventsThread(thread))&" }
             path += "before=\(oldest)&limit=50"

@@ -430,3 +430,51 @@ extension PhoneChatsTests {
         }
     }
 }
+
+extension PhoneChatsTests {
+    // The stream stays on the original chat while New chat is only a local draft.
+    @Test func newChatAndBackPagesThroughEveryLiveRow() throws {
+        for seed in 0..<128 {
+            var random = WalkRandom(seed)
+            let end = seed < 3 ? [105, 100, 130][seed] : 100 + random.int(180)
+            let latest = seed < 3 ? 140 : end + 1 + random.int(120)
+            let pen = end + 1 + random.int(latest - end)
+            let id = "thr_lease"
+            var s = try paired()
+            func act(_ a: Action) {
+                let step = Reducer.reduce(s, a)
+                #expect(!step.effects.contains(.connect), "seed \(seed)")
+                s = step.state
+            }
+            let mac = (1...latest).map { ChatWalk.row(id, $0) }
+            act(.chat(.openPage(RecentChat(thread_id: id, messages: Array(mac.prefix(end).suffix(100)), more: end > 100))))
+            act(.chat(.open(id)))
+            func live(_ rows: ArraySlice<StreamRow>) {
+                let messages = rows.map {
+                    var m = $0.message
+                    m.cursor = 5000 + $0.cursor
+                    m.isPage = false
+                    return m
+                }
+                if !messages.isEmpty { act(.inThread(id, .messagesArrived(messages))) }
+            }
+            let split = seed < 3 ? latest : pen
+            live(mac[end..<split])
+            act(.chat(.new(id: "pen", company: "lumen")))
+            let draft = random.coin()
+            if draft { act(.compose(text: "Unsent")) }
+            live(mac[split...])
+            if random.coin() { act(.chat(.list)) }
+            act(.chat(.open(id)))
+            if draft { #expect(s.book?.windows["pen"]?.draft == "Unsent") }
+            while !s.history.reachedBeginning {
+                let before = try #require(s.messages.first?.pageCursor, "seed \(seed)")
+                let page = mac.prefix(before - 1).suffix(50)
+                act(.loadOlder)
+                act(.olderLoaded(page.map(\.pageMessage), reachedBeginning: before <= 51))
+                try #require(s.history.reachedBeginning || s.messages.first?.pageCursor != before)
+            }
+            #expect(s.messages.map(\.id) == mac.map(\.id), "seed \(seed)")
+        }
+    }
+}
