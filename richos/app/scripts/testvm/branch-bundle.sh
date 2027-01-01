@@ -2,7 +2,7 @@
 #
 # branch-bundle.sh — a walkable RichOS.app zip of THIS checkout, for run-walk.py --bundle.
 #
-#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richplace] [--richfiles] [--richdesktop] [--companion] [--cleaner] [--connect]
+#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richplace] [--richfiles] [--richdesktop] [--companion] [--cleaner] [--connect] [--splash]
 #
 # WHY. A fix is proved on the real app in a guest before it is handed over, and a walk needs a
 # bundle. A release zip is not this branch, and a debug executable copied into a release
@@ -40,6 +40,10 @@
 # Contents/MacOS/cloudflared, so a phone can be paired over RichConnect for RichOS in a walk. Without
 # it the setup refuses: "This RichOS build is missing its Connect helper".
 #
+# --splash also puts the two standard opening films, their stills and sounds where the packaged app
+# has them (tauri.conf.json's own list), so a start in a walk plays the film in the native player.
+# Without it a start falls back to the page's own opening.
+#
 # --release builds the executable with `cargo build --release`, so a launch-time measurement in the
 # guest (testvm/launch-speed-walk.py) times optimized code: the opening limit is a release-build
 # number, and a debug build's Rust before the window is slower (the splash trials of 2026-11-14,
@@ -50,7 +54,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
-OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHPLACE=0; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; CLEANER=0; CONNECT=0; PROFILE=()
+OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHPLACE=0; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; CLEANER=0; CONNECT=0; SPLASH=0; PROFILE=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -63,8 +67,9 @@ while [ $# -gt 0 ]; do
     --companion) COMPANION=1; shift ;;
     --cleaner) CLEANER=1; shift ;;
     --connect) CONNECT=1; shift ;;
+    --splash) SPLASH=1; shift ;;
     --release) PROFILE=(--release); shift ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
     *) echo "branch-bundle.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -142,8 +147,18 @@ if [ "$CONNECT" -eq 1 ]; then
   install -m 755 "$APP_DIR/src-tauri/connect-helper/cloudflared-$(uname -m | sed s/arm64/aarch64/)-apple-darwin" "$STAGE/RichOS.app/Contents/MacOS/cloudflared"
   codesign --force --sign - --timestamp=none "$STAGE/RichOS.app/Contents/MacOS/cloudflared"
 fi
+if [ "$SPLASH" -eq 1 ]; then
+  python3 - "$APP_DIR/src-tauri" "$STAGE/RichOS.app/Contents/Resources" <<'PY'
+import json, pathlib, shutil, sys
+source, resources = map(pathlib.Path, sys.argv[1:])
+for file, place in json.loads((source / "tauri.conf.json").read_text())["bundle"]["resources"].items():
+    if place.startswith("Splash/"):
+        (resources / place).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / file, resources / place)
+PY
+fi
 codesign --force -s - "$STAGE/RichOS.app" >/dev/null 2>&1
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 ( cd "$STAGE" && ditto -c -k --keepParent RichOS.app "$OUT" )
-echo "bundle=$OUT commit=$SHA identity=$IDENTIFIER $VERSION engine=$ENGINE_VERSION richplace=$RICHPLACE richfiles=$RICHFILES companion=$COMPANION cleaner=$CLEANER connect=$CONNECT profile=${PROFILE[0]:-debug}"
+echo "bundle=$OUT commit=$SHA identity=$IDENTIFIER $VERSION engine=$ENGINE_VERSION richplace=$RICHPLACE richfiles=$RICHFILES companion=$COMPANION cleaner=$CLEANER connect=$CONNECT splash=$SPLASH profile=${PROFILE[0]:-debug}"
