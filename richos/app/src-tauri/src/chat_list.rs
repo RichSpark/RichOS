@@ -109,7 +109,9 @@ fn facts(
         return result;
     };
     let turns = history.turns_for(&row.id);
-    let mut team_since = history.pending_report_since(&row.id);
+    let mut team_since = None;
+    // Stu's words Rich is still answering: a finished job's result is on its way to the user.
+    let mut report_since = history.pending_report_since(&row.id);
     let mut reports = Vec::new();
     let mut newest_progress = 0;
     let mut stop_detail = None;
@@ -145,7 +147,7 @@ fn facts(
                     turn.started_at.unwrap_or(turn.created_at),
                 );
                 if turn.stu_report() {
-                    earliest(&mut team_since, turn.created_at);
+                    earliest(&mut report_since, turn.created_at);
                 }
                 result.recovering |= restart_successors.contains(turn.id.as_str());
                 work_detail = Some("Rich".to_owned());
@@ -190,7 +192,15 @@ fn facts(
         }
     }
     result.include_first_save(first_save, entity, &row.id);
-    if let Ok(scan) = assignment::scan_all(state_root, entity, &row.id) {
+    let scan = assignment::scan_all(state_root, entity, &row.id);
+    // After the user's Stop that report says "stopped": Rich works until he has answered it, the
+    // team does not.
+    let stopped_last = scan.as_ref().is_ok_and(|scan| scan.rows.iter().max_by_key(|job| job.updated_at_ms)
+        .is_some_and(|job| job.user_stop_requested_at_ms.is_some()));
+    if let Some(at) = report_since {
+        earliest(if stopped_last { &mut result.working_since } else { &mut team_since }, at);
+    }
+    if let Ok(scan) = scan {
         let activities = work.assignment_activity(&scan.rows);
         let newest = scan.rows.last().map(|job| job.registered_at_ms);
         let mut handoff = None;
@@ -876,6 +886,47 @@ mod tests {
         assert_eq!(last.working_since, Some(job.registered_at_ms));
         std::fs::remove_file(delivery).unwrap();
         assert!(!read(&ledger).team_working);
+    }
+
+    /// Stu's "stopped" after the user's Stop kept "Your team is working on this" under Rich's own
+    /// words that nothing runs any more, until Rich had finished them.
+    #[test]
+    fn a_report_after_the_users_stop_is_rich_s_work_and_not_the_team_s() {
+        use richos_core::{cognition::MockLeaseFactory, entity::EntityId, ledger::Ledger,
+            turn_gate::TurnGate, work_host::{SilentNotifier, WorkHost}};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let gate = TurnGate::at_launch(root);
+        let mut ledger = Ledger::open(root.join("ledger.jsonl")).unwrap();
+        let id = ledger.create_thread("Website", &EntityId::parse("shop").unwrap()).unwrap();
+        let binding = ledger.thread_binding(&id).unwrap();
+        gate.user_acted(&binding);
+        let row = ThreadRow {
+            id: id.clone(), entity_id: Some("shop".into()), title: "Website".into(), display_title: "Website".into(), titled: true,
+            binding_revision: 1, created_at: 1, last_activity: 1, message_count: 0, pinned: false,
+            archived: false, last_turn_state: None, has_pending_turn: false, chat: Row::default(),
+        };
+        let work = WorkHost::new(root, Box::new(MockLeaseFactory::new(vec![])), std::sync::Arc::new(SilentNotifier));
+        let read = |ledger: &Ledger| facts(&ledger.grouped_thread_history(), root, &work, &gate, &row, &[], None, &[], None);
+        let job = assignment::register(root, &assignment::Registration {
+            entity_id: "shop".into(), thread_id: id.clone(), obligation_id: "footer".into(),
+            instruction_ledger_ref: format!("ledger:{id}:request"), instruction_sha256: "a".repeat(64),
+            title: "Update the footer".into(), repositories: Vec::new(), needs_screen: false,
+        }).unwrap();
+        assignment::record_user_stop(root, "shop", &id, &job.id).unwrap();
+
+        let report = ledger.record_prompt_received(&binding, r#"{"from":"stu","text":"Stopped"}"#, Source::Agent).unwrap();
+        ledger.mark_turn_started(&report, "rich").unwrap();
+        let checking = read(&ledger);
+        ledger.append_assistant_delta(&report, "The footer is stopped and nothing is still running.", 0).unwrap();
+        let writing = read(&ledger);
+        ledger.complete_turn(&report, "end_turn").unwrap();
+        for (stage, facts) in [("checking", checking), ("writing", writing)] {
+            assert!(!facts.team_working, "{stage}: the team is said to work after the Stop: {facts:?}");
+            assert!(facts.working_since.is_some(), "{stage}: Rich still works");
+        }
+        let answered = read(&ledger);
+        assert!(!answered.team_working && answered.working_since.is_none());
     }
 
     #[test]

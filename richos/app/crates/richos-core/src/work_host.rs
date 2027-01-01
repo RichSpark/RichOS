@@ -54,6 +54,10 @@ impl InputReceipt {
     }
 }
 
+/// What [`WorkHost::run_assignment_message`] ends with when the user's Stop interrupted its
+/// turn ([`WorkHost::interrupt_turn_of`]): nothing failed, and the run loop goes on at once.
+const INTERRUPTED: &str = "The user stopped the job this turn was working on.";
+
 /// A wait of the workers' overload clock on one Stu session: the retry it is and how long it
 /// is, and the `worker_overload` fact for each worker it will restart.
 struct WorkerWait {
@@ -96,8 +100,23 @@ struct Inner {
     /// Inputs accepted by this live backend. Unfinished handoffs remain durable for restart.
     // Input already delivered to this session stays delivered even when a turn fails.
     peer_active_through: Option<u64>,
-    /// The assignment being worked in the current provider turn.
+    /// The assignment of the input given as a turn, from its handover to its result.
     assignment_turn: Option<AssignmentTurn>,
+    /// The job named by the message this turn was given, also when that message was given
+    /// before: [`Inner::assignment_turn`] names only a first handoff.
+    turn_job: Option<String>,
+    /// Whose worker result the automatic turn now running handles ([`Inner::automatic_turn`]),
+    /// kept apart because [`Inner::assignment_turn`] names a new input as soon as it is given,
+    /// while it may still wait behind that turn. `None` while the host cannot tell.
+    automatic_owner: Option<AssignmentTurn>,
+    /// The ids of each notification that turn handles, one entry per notification. A Stop needs
+    /// every one of them matched to a job before it may end the turn.
+    automatic_tasks: Vec<Vec<String>>,
+    /// Handoffs given live and not ended, by inbox offset: the id each was sent under and its
+    /// job. One still queued can be taken back ([`WorkHost::withdraw_handoff`]).
+    live_handoffs: std::collections::HashMap<u64, (String, String)>,
+    /// The input given as a turn is being taken back, so the turn it waited behind still runs.
+    prompt_withdrawn: bool,
     /// A team change continues the same work on a new inbox entry, keyed by its offset.
     reloads: std::collections::HashMap<u64, Vec<AssignmentTurn>>,
     /// Live inputs can finish before the turn that applies their change of team.
@@ -163,8 +182,15 @@ struct Inner {
     cut_sequence: u64,
 }
 impl Inner {
+    /// Returns whether a job's sign ended with it, which the caller then publishes.
+    fn end_automatic_turn(&mut self) -> bool {
+        self.automatic_turn = false;
+        self.automatic_tasks.clear();
+        self.automatic_owner.take().is_some()
+    }
+
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
-        self.assignment_turn.iter().chain(self.live_assignment_inputs.values())
+        self.assignment_turn.iter().chain(&self.automatic_owner).chain(self.live_assignment_inputs.values())
             .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).cloned().collect()
     }
 
@@ -376,7 +402,7 @@ impl WorkHost {
             let mut inner = backend.inner.lock().unwrap();
             inner.lease_session = None;
             inner.peer_stopper = None;
-            inner.automatic_turn = false;
+            inner.end_automatic_turn();
             drop(inner);
             drop(guard.take());
             self.note_back_end(binding, None);
@@ -850,6 +876,11 @@ impl WorkHost {
             let (input, session) = delivered;
             if let InputReceipt::Peer(through) = &input {
                 host.finish_reload(&backend, &binding, *through);
+                backend.inner.lock().unwrap().live_handoffs.remove(through);
+            }
+            if host.interrupted(&backend, session.as_deref().unwrap_or(""), &outcome.result) {
+                host.give_again(&backend, &binding, session.as_deref().unwrap_or(""), &input, &message);
+                return;
             }
             let input_id=input.input_id();
             let scope = host.message_scope(&binding);
@@ -1101,7 +1132,7 @@ impl WorkHost {
             // (`session_in_use`): the recovery may move him at once.
             {
                 let mut inner = backend.inner.lock().unwrap();
-                if inner.lease_session.as_deref() == Some(session) { inner.automatic_turn = false; }
+                if inner.lease_session.as_deref() == Some(session) { inner.end_automatic_turn(); }
             }
             match self.recover_automatic_turn(backend, binding, session, result) {
                 Ok(()) => return,
@@ -1273,10 +1304,17 @@ impl WorkHost {
             }
             self.held_for_screen(backend, binding, message, through)
         };
+        // A Stop told to him before the app last ended: all he ran for that job ended with it, and
+        // the job's record keeps the Stop. Given now, it only costs a turn and a late "stopped".
+        let inbox = crate::session_tools::inbox(&scope, binding.work_role())?;
+        let past_stop = |message: &crate::session_tools::Message, through: u64| message.from == "user-control"
+            && !crate::turn_gate::arrived(&self.turn_gate, &inbox, through);
         let mut deferred = None;
         let mut check_saved = |through| {
             let message = crate::session_tools::saved_input(&scope, binding.work_role(), through)?;
-            match crate::session_tools::inactive_codex_input(&scope, &message) {
+            let inactive = if past_stop(&message, through) { Ok(true) }
+                else { crate::session_tools::inactive_codex_input(&scope, &message) };
+            match inactive {
                 Ok(false) => Ok::<_, String>(Some((message, false))),
                 Ok(true) => {
                     crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
@@ -1356,6 +1394,11 @@ impl WorkHost {
             };
             // Cut-off input is given from above, and only from there.
             if given.contains(&through) || cut_off.contains(&through) {
+                after = through;
+                continue;
+            }
+            if past_stop(&message, through) {
+                crate::session_tools::acknowledge(&scope, binding.work_role(), through)?;
                 after = through;
                 continue;
             }
@@ -1560,6 +1603,9 @@ impl WorkHost {
             if let Some(session) = &session {
                 self.begin_attempt(binding, &scope, &input_id, session)?;
             }
+            if let Some(work) = message.work.as_ref().filter(|_| message.handoff) {
+                backend.inner.lock().unwrap().live_handoffs.insert(through, (id.clone(), work.assignment_id.clone()));
+            }
             let completed = self.live_completion_with(&backend, binding, message.clone(),
                 (InputReceipt::Peer(through), session.clone()), text.clone(), !Self::usage_limit_retry_spent(&message));
             match self.send_live_input(binding, input.as_ref(), &id, &text, session.as_deref().zip(assignment), completed) {
@@ -1573,6 +1619,7 @@ impl WorkHost {
             })();
             // Not taken live (no turn now, or the send failed): the run loop delivers it.
             if !matches!(delivered, Ok(true)) {
+                backend.inner.lock().unwrap().live_handoffs.remove(&through);
                 if let Some(through) = released_now {
                     backend.inner.lock().unwrap().screen_released.push(through);
                 }
@@ -1859,6 +1906,8 @@ impl WorkHost {
                     .cancel
                     .clone()
                     .map(|handle| (lease.session_id().to_string(), handle));
+                inner.turn_job = message.work.as_ref().map(|work| work.assignment_id.clone());
+                inner.prompt_withdrawn = false;
                 if let Some(through)=turn.strip_prefix("peer:").and_then(|n| n.parse::<u64>().ok()) {
                     inner.peer_active_through=Some(inner.peer_active_through.unwrap_or(0).max(through));
                 }
@@ -1914,9 +1963,13 @@ impl WorkHost {
                 let mut inner=backend.inner.lock().unwrap();
                 inner.peer_input=None;
                 inner.cancel=None;
+                inner.turn_job=None;
                 // Input of ours sent during an automatic turn is folded into it, and that turn's
-                // result is then ours: it has ended with this one.
-                inner.automatic_turn=false;
+                // result is then ours: it has ended with this one. Input taken back before it ran
+                // ended nothing.
+                if !std::mem::take(&mut inner.prompt_withdrawn) && inner.end_automatic_turn() {
+                    self.publish_assignment_activity(binding, &inner);
+                }
                 // The turn ran to a result, so this session has the input whatever that result
                 // was: it is not given to it again in this process ([`Inner::delivered`]).
                 if let (Ok(_), Some(through)) = (&result, turn.strip_prefix("peer:").and_then(|n| n.parse::<u64>().ok())) {
@@ -1935,7 +1988,11 @@ impl WorkHost {
             if match &result { Ok(reason) => Self::reason_ran(reason), Err(error) => !matches!(error, CognitionError::Io(_)) } {
                 *ran.borrow_mut() = Some(session.clone());
             }
-            let reason = result.map_err(|e| e.to_string())?;
+            let reason = result.map_err(|e| e.to_string());
+            if self.interrupted(backend, &session, &reason) {
+                return Err(INTERRUPTED.into());
+            }
+            let reason = reason?;
             if reason != "end_turn" {
                 return Err(format!("Operator input did not complete: {reason}"));
             }
@@ -1964,6 +2021,11 @@ impl WorkHost {
             let Some(hold) = self.usage_limit_hold(backend, binding, error) else { break result };
             if !self.usage_limit_waited(backend, binding, Some(message), &hold) { break result; }
         };
+        if result.as_ref().is_err_and(|error| error == INTERRUPTED) {
+            let session = backend.inner.lock().unwrap().lease_session.clone().unwrap_or_default();
+            if let Some(input) = InputReceipt::of_turn(turn) { self.give_again(backend, binding, &session, &input, message); }
+            return result;
+        }
         if result.is_err() {
             if let (Some(cut), Some(input)) = (ran.borrow_mut().take(), InputReceipt::of_turn(turn)) {
                 self.note_cut(backend, Some(&cut), input);
@@ -2136,10 +2198,6 @@ impl WorkHost {
                     Some(backend) => {
                         host.observe_automatic_turn(&backend, &binding, &session, &result);
                         host.note_automatic_turn(&backend, &session, false);
-                        let mut inner = backend.inner.lock().unwrap();
-                        if inner.assignment_turn.as_ref().is_some_and(|turn| turn.session == session) {
-                            host.set_assignment_turn(&binding, &mut inner, None);
-                        }
                     }
                     None => if let Err(error) = host.observe_turn_result(&binding,None,None,&session,&result) {
                         eprintln!("[richos] native turn status: {error}");
@@ -2170,7 +2228,8 @@ impl WorkHost {
         let closing = {
             let mut inner = backend.inner.lock().unwrap();
             if !inner.closing {
-                inner.automatic_turn = false;
+                inner.end_automatic_turn();
+                inner.live_handoffs.clear();
                 inner.lease_session = Some(opened.session_id().to_string());
                 inner.peer_stopper=opened.cancel_handle().map(|handle|(opened.session_id().to_string(),handle));
                 inner.lease_team = team;
@@ -2200,6 +2259,7 @@ impl WorkHost {
                 inner.reloads.clear();
                 inner.pending_reload.clear();
                 inner.assignment_turn = None;
+                inner.end_automatic_turn();
                 self.publish_assignment_activity(binding, &inner);
             }
             self.notifier.assignment_activity_changed();
@@ -2217,7 +2277,11 @@ impl WorkHost {
         let mut inner = backend.inner.lock().unwrap();
         if inner.lease_session.as_deref() != Some(session) { return; }
         let began = running && !inner.automatic_turn;
-        inner.automatic_turn = running;
+        if running {
+            inner.automatic_turn = true;
+        } else if inner.end_automatic_turn() {
+            if let Some(binding) = inner.binding.clone() { self.publish_assignment_activity(&binding, &inner); }
+        }
         if !running {
             inner.move_check = Some(true);
             backend.wake.notify_all();
@@ -2234,18 +2298,20 @@ impl WorkHost {
         if tasks.is_empty() { return; }
         let mut inner = backend.inner.lock().unwrap();
         if inner.lease_session.as_deref() != Some(session) { return; }
-        let mut turn = inner.assignment_turn.clone().filter(|turn| turn.session == session)
-            .unwrap_or_else(|| AssignmentTurn {
-                session: session.into(),
-                started_at: crate::util::now_millis(),
-                cause: Cause::WorkerResult(Vec::new()),
-            });
-        if let Cause::WorkerResult(ids) = &mut turn.cause {
+        if inner.automatic_tasks.len() < 256 { inner.automatic_tasks.push(tasks.clone()); }
+        // Kept apart from the input given as a turn: one that waits behind this turn takes no
+        // sign from its job and keeps its own when this turn ends.
+        let owner = inner.automatic_owner.get_or_insert_with(|| AssignmentTurn {
+            session: session.into(),
+            started_at: crate::util::now_millis(),
+            cause: Cause::WorkerResult(Vec::new()),
+        });
+        if let Cause::WorkerResult(ids) = &mut owner.cause {
             for id in tasks {
                 if ids.len() < 256 && !ids.contains(&id) { ids.push(id); }
             }
-            self.set_assignment_turn(binding, &mut inner, Some(turn));
         }
+        self.publish_assignment_activity(binding, &inner);
     }
 
     /// **Stu moves to the account in use at the next boundary of his work** (review
@@ -2714,6 +2780,7 @@ impl WorkHost {
             inner.move_check.get_or_insert(false);
             backend.wake.notify_all();
             if let Err(error) = result {
+                if error == INTERRUPTED { continue; }
                 eprintln!("[richos] operator input remains saved: {error}");
                 if inner.closing {
                     return;
@@ -2999,8 +3066,92 @@ impl WorkHost {
         crate::session_tools::undelivered_where(scope, "stu", &|through| !held(through)).unwrap_or(true)
     }
 
+    /// **Stu's running turn ends at the Stop of the one job it works on.** A Stop told to him
+    /// only by message reached him after the step he was in, and the file he was writing was
+    /// still saved a minute later. A turn that another open job shares goes on: that job was
+    /// not stopped, and Stu reads the Stop at his next step.
+    fn interrupt_turn_of(&self, entity: &str, thread: &str, id: &str) {
+        let Some(backend) = self.backend(thread) else { return };
+        self.withdraw_handoff(&backend, id);
+        let (session, turns, stopper, own_turn, tasks) = {
+            let inner = backend.inner.lock().unwrap();
+            let Some((session, handle)) = inner.peer_stopper.clone() else { return };
+            let mut turns: Vec<_> = inner.live_assignment_inputs.values().cloned().collect();
+            // The input given as a turn counts once it runs, not while it waits behind another.
+            if handle.prompt_running() {
+                turns.extend(inner.assignment_turn.clone());
+                turns.extend(inner.turn_job.clone().map(|job| AssignmentTurn {
+                    session: session.clone(), started_at: 0, cause: Cause::Input(job) }));
+            }
+            turns.extend(inner.automatic_owner.clone().filter(|_| inner.automatic_turn));
+            turns.retain(|turn| turn.session == session);
+            (session, turns, handle, inner.automatic_turn, inner.automatic_tasks.clone())
+        };
+        let Ok(rows) = assignment::read_all(&self.state, entity, thread) else { return };
+        let receipts = self.receipts.lock().unwrap().launches(&self.state, entity, thread).ok();
+        // What a turn Claude Code started itself works on is known only when every notification
+        // it handles belongs to a teammate on record. One the host cannot match (a command that
+        // ended, say) may be another job's.
+        let matched = |ids: &Vec<String>| receipts.as_ref().is_some_and(|all| all.by_obligation.values()
+            .any(|launches| ids.iter().any(|id| launches.tasks.contains(&(session.clone(), id.clone())))));
+        if own_turn && (tasks.is_empty() || !tasks.iter().all(matched)) { return; }
+        let worked_on = |row: &Assignment| {
+            let launches = receipts.as_ref().and_then(|all| all.by_obligation.get(&row.obligation_id));
+            turns.iter().any(|turn| assignment_activity::serves(turn, row, launches))
+        };
+        if rows.iter().any(|row| row.id == id && worked_on(row))
+            && !rows.iter().any(|row| row.id != id && row.accepts_input() && worked_on(row)) {
+            stopper.interrupt(own_turn);
+        }
+    }
+
+    /// The stopped job's own handoff, given to Stu and still waiting behind a turn of another
+    /// job, is taken back: it never starts, and that turn is not touched.
+    fn withdraw_handoff(&self, backend: &Backend, id: &str) {
+        let (handle, live, as_turn) = {
+            let mut inner = backend.inner.lock().unwrap();
+            let Some((_, handle)) = inner.peer_stopper.clone() else { return };
+            let live: Vec<_> = inner.live_handoffs.values().filter(|(_, job)| job == id).map(|(sent, _)| sent.clone()).collect();
+            let as_turn = inner.turn_job.as_deref() == Some(id) && !handle.prompt_running();
+            inner.prompt_withdrawn = as_turn;
+            (handle, live, as_turn)
+        };
+        for sent in live { handle.withdraw(Some(&sent)); }
+        if as_turn && !handle.withdraw(None) { backend.inner.lock().unwrap().prompt_withdrawn = false; }
+    }
+
+    /// A turn of `session` ended because a Stop interrupted it, on a lease that lives on. A
+    /// lease being closed reports the same reason, and its input waits for the next one.
+    fn interrupted(&self, backend: &Backend, session: &str, result: &Result<String, String>) -> bool {
+        let inner = backend.inner.lock().unwrap();
+        result.as_deref().is_ok_and(|reason| reason == crate::native::STOP_REASON_CANCELLED)
+            && !inner.closing && inner.lease_session.as_deref() == Some(session)
+            && inner.peer_stopper.as_ref().is_some_and(|(owner, handle)| owner == session && !handle.is_closed())
+    }
+
+    /// Claude Code drops what an interrupted turn had already taken in. A message of the
+    /// stopped job ends with it; every other one goes to Stu again, naming this attempt.
+    fn give_again(&self, backend: &Backend, binding: &ThreadBinding, session: &str, input: &InputReceipt,
+        message: &crate::session_tools::Message) {
+        if !self.handoff_stopped(binding, message).unwrap_or(false) {
+            match input {
+                InputReceipt::Peer(through) => {
+                    if let Some(given) = backend.inner.lock().unwrap().delivered.get_mut(session) { given.remove(through); }
+                    backend.held_inputs.lock().unwrap().insert(*through);
+                }
+                InputReceipt::Answer(_) => {
+                    if let Err(error) = crate::session_tools::complete_attempt(&self.message_scope(binding), binding.work_role(), &input.input_id()) {
+                        eprintln!("[richos] native input receipt remains pending: {error}");
+                    }
+                }
+            }
+        }
+        backend.wake.notify_all();
+    }
+
     /// Stop one user's job. Persist its provenance before waiting for dispatch or provider I/O.
-    /// Stu remains alive to handle its other jobs and his own native background commands.
+    /// Stu remains alive to handle its other jobs and his own native background commands: only
+    /// the turn he spends on this job ends ([`Self::interrupt_turn_of`]).
     pub fn stop_assignment(
         self: &Arc<Self>,
         entity: &str,
@@ -3031,6 +3182,7 @@ impl WorkHost {
         // The native chart job watches this durable Stop. It has no worker or peer inbox.
         if assignment::chart::owns(&stopped) { return Ok(()); }
         self.end_screen_waits(Some(id));
+        self.interrupt_turn_of(entity, thread, id);
         let stopper = self
             .backend(thread)
             .and_then(|b| b.inner.lock().unwrap().peer_stopper.clone());
@@ -3106,8 +3258,11 @@ impl WorkHost {
 
     /// **He chose "Quit and stop the work"** (§7.4a): every open job records his Stop, exactly
     /// as the Stop button records it ([`Self::stop_assignment_and_front_desk`]): his Stop on
-    /// the record, its questions closed, its answers discarded and Stu told. This is what he
-    /// did, not host inference, so it stands with 2002ec31b. The commands are not stopped here:
+    /// the record, its questions closed and its answers discarded. Stu is sent nothing: the quit
+    /// ends his session and all he runs, so the message could only reach him at the next launch.
+    /// There it cost him a turn, and his report "stopped" came into the very message with which
+    /// the user asked to go on. This is what he did, not host inference, so it stands with
+    /// 2002ec31b. The commands are not stopped here:
     /// the quit path ends every lease and its commands right after. Called only on his
     /// confirmed quit; an ordinary quit and a crash record nothing, and the job resumes.
     /// Returns how many jobs it stopped and why any could not be.
@@ -3149,19 +3304,7 @@ impl WorkHost {
             "The user stopped this assignment",
             false,
         )?;
-        crate::question_work::discard(&self.state, entity, thread, &record.obligation_id)?;
-        let scope = crate::status_tools::StatusToolScope {
-            version: 1,
-            state_root: self.state.clone(),
-            entity_id: entity.into(),
-            thread_id: thread.into(),
-        };
-        crate::session_tools::observe_user_stop(
-            &scope,
-            &record.id,
-            &record.obligation_id,
-            stopped.user_stop_requested_at_ms.unwrap(),
-        )
+        crate::question_work::discard(&self.state, entity, thread, &record.obligation_id)
     }
 
     /// Release old-engine work sessions while idle. The next queued message
@@ -3926,6 +4069,39 @@ pub(crate) mod tests {
         until("after his words the saved handoff never reached Stu", || handed_over(&h, "Build the quarterly report") == 1);
         h.host.shutdown();
         std::fs::remove_dir_all(&h.root).unwrap();
+    }
+
+    /// **A Stop saved before the app opened is not given to Stu** (an older version also saved
+    /// one at "Quit and stop the work"): the message with which the user asks to go on would
+    /// otherwise bring it along, whether he was never given it or the app's end cut its turn.
+    #[test]
+    fn a_stop_saved_before_the_app_opened_is_not_given_to_stu() {
+        for given_before in [false, true] {
+            let h = harness(0);
+            let scope = h.host.message_scope(&h.binding);
+            let job = assignment::register(&h.state, &registration(&h)).unwrap();
+            let stopped = assignment::record_user_stop(&h.state, "depot", "thread-one", &job.id).unwrap();
+            crate::session_tools::observe_user_stop(&scope, &job.id, "obligation-7", stopped.user_stop_requested_at_ms.unwrap()).unwrap();
+            if given_before {
+                let through = crate::session_tools::pending(&scope, "stu").unwrap().unwrap().1;
+                crate::session_tools::begin_attempt(&scope, "stu", &format!("peer:{through}"), "prior-session").unwrap();
+            }
+            // load-bound: this only moves the millisecond clock past what was saved; host load makes the gap larger, never smaller.
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let gate = Arc::new(crate::turn_gate::TurnGate::at_launch(&h.state));
+            h.host.set_turn_gate(Arc::clone(&gate));
+            said(&h);
+            gate.user_acted(&h.binding);
+            let path = h.root.join("peer-status.json");
+            crate::session_tools::bind(&path, &scope, "front-session", "rich", None).unwrap();
+            crate::session_tools::send(&path, &scope, serde_json::json!({"text":"Go on with the landing"})).unwrap();
+            h.host.wake_messages(&h.binding);
+            until("the new message never reached Stu", || handed_over(&h, "Go on with the landing") == 1);
+            assert_eq!(handed_over(&h, "user_stop"), 0, "given before: {given_before}");
+            until("the old Stop stayed open", || crate::session_tools::pending(&scope, "stu").unwrap().is_none());
+            h.host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+        }
     }
 
     /// **A team job still running when the app ended carries on after his words, not after a
@@ -7737,6 +7913,275 @@ pub(crate) mod tests {
             h.host.shutdown();
             std::fs::remove_dir_all(h.root).unwrap();
         }
+    }
+
+    type Completed = Box<dyn FnOnce(crate::steering::InputOutcome) + Send>;
+    /// Stu's session at work: the first turn runs until it is interrupted, and input sent
+    /// meanwhile is taken into it. An interrupt ends both as Claude Code 2.1.358 does (measured:
+    /// the message taken in reports `cancelled` and is dropped; the session lives on).
+    #[derive(Default)]
+    struct Writing {
+        prompts: Mutex<Vec<String>>,
+        taken: Mutex<Vec<(String, Completed)>>,
+        running: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+        interrupts: AtomicUsize,
+        /// Live input waits behind the running turn instead of being taken into it.
+        live_waits: std::sync::atomic::AtomicBool,
+        /// A turn the provider started itself runs: an input given as a turn waits behind it.
+        own_turn: std::sync::atomic::AtomicBool,
+        withdrawn: AtomicUsize,
+        sink: Mutex<Option<crate::cognition::BetweenTurnSink>>,
+    }
+    impl TurnCancel for Writing {
+        fn cancel(&self) -> bool { false }
+        fn prompt_running(&self) -> bool { self.running.lock().unwrap().is_some() && !self.own_turn.load(Ordering::SeqCst) }
+        fn withdraw(&self, id: Option<&str>) -> bool {
+            let taken_back = match id {
+                None => self.running.lock().unwrap().take().filter(|_| self.own_turn.load(Ordering::SeqCst))
+                    .map(|turn| turn.send("cancelled".into()).unwrap()).is_some(), // dialect-exempt: the native stop reason, matched verbatim
+                Some(id) => {
+                    let mut taken = self.taken.lock().unwrap();
+                    let at = taken.iter().position(|(sent, _)| sent == id).filter(|_| self.live_waits.load(Ordering::SeqCst));
+                    let completed = at.map(|at| taken.remove(at).1);
+                    drop(taken);
+                    completed.map(|completed| completed(crate::steering::InputOutcome {
+                        result: Ok("cancelled".into()), report_failure: true })).is_some() // dialect-exempt: the native stop reason, matched verbatim
+                }
+            };
+            self.withdrawn.fetch_add(usize::from(taken_back), Ordering::SeqCst);
+            taken_back
+        }
+        fn send_input(&self, id: &str, text: &str, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>) -> Result<bool, String> {
+            self.send_observed_input(id, text, None, completed)
+        }
+        fn send_observed_input(&self, id: &str, text: &str, started: Option<Box<dyn FnOnce() + Send>>,
+            completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>) -> Result<bool, String> {
+            if self.running.lock().unwrap().is_none() { return Ok(false); }
+            self.prompts.lock().unwrap().push(text.into());
+            if let Some(started) = started.filter(|_| !self.live_waits.load(Ordering::SeqCst)) { started(); }
+            self.taken.lock().unwrap().push((id.into(), completed));
+            Ok(true)
+        }
+        fn interrupt(&self, _: bool) -> bool {
+            self.interrupts.fetch_add(1, Ordering::SeqCst);
+            self.end("cancelled"); // dialect-exempt: the native stop reason, matched verbatim
+            true
+        }
+    }
+    impl Writing {
+        fn end(&self, reason: &str) {
+            let taken = std::mem::take(&mut *self.taken.lock().unwrap());
+            for (_, completed) in taken {
+                completed(crate::steering::InputOutcome { result: Ok(reason.into()), report_failure: true });
+            }
+            if let Some(turn) = self.running.lock().unwrap().take() { turn.send(reason.into()).unwrap(); }
+        }
+        fn given(&self, text: &str) -> Vec<String> {
+            self.prompts.lock().unwrap().iter().filter(|prompt| prompt.contains(text)).cloned().collect()
+        }
+    }
+    struct WritingLease(Arc<Writing>);
+    impl Cognition for WritingLease {
+        fn session_id(&self) -> &str { "stu-writing" }
+        fn refresh_team(&mut self) -> Result<bool, CognitionError> { Ok(true) }
+        fn cancel_handle(&self) -> Option<Arc<dyn TurnCancel>> { Some(self.0.clone()) }
+        fn set_between_turn_sink(&mut self, sink: crate::cognition::BetweenTurnSink) { *self.0.sink.lock().unwrap() = Some(sink); }
+        fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> { unreachable!() }
+        fn enqueue_prompt(&mut self, text: &str, started: Box<dyn FnOnce() -> Result<(), String> + Send>)
+            -> Result<crate::cognition::PendingReply, CognitionError> {
+            started().map_err(CognitionError::Protocol)?;
+            let first = { let mut prompts = self.0.prompts.lock().unwrap(); prompts.push(text.into()); prompts.len() == 1 };
+            let (ended, turn) = std::sync::mpsc::channel();
+            if first || self.0.own_turn.load(Ordering::SeqCst) { *self.0.running.lock().unwrap() = Some(ended); }
+            else { ended.send("end_turn".into()).unwrap(); }
+            Ok(crate::cognition::PendingReply::new(move |_| Ok(turn.recv().unwrap())))
+        }
+    }
+    struct WritingFactory(Arc<Writing>);
+    impl LeaseFactory for WritingFactory {
+        fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
+        fn spawn_work(&self, _: &ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
+            Ok(Box::new(WritingLease(self.0.clone())))
+        }
+    }
+    fn stu_writing(h: &Harness) -> (Arc<Writing>, Arc<WorkHost>) {
+        let stu = Arc::new(Writing::default());
+        let host = WorkHost::new(&h.state, Box::new(WritingFactory(stu.clone())), Arc::new(SilentNotifier));
+        host.wake_messages(&h.binding);
+        until("Stu never began to write", || stu.running.lock().unwrap().is_some());
+        (stu, host)
+    }
+
+    /// **Stop ends the turn in which Stu does the stopped job himself.** Told by message alone,
+    /// he read the Stop after his step, and the file he was writing was saved a minute later.
+    /// What else that turn had taken in reaches him again, and Rich hears of no failure. The
+    /// same for a job handed to him before, as after a quit and a reopen.
+    #[test]
+    fn stop_ends_stus_own_turn_on_the_job_and_gives_him_the_rest_again() {
+        for handed_before in [false, true] {
+            let h = harness(0);
+            let (job, scope) = screen_job(&h, "guide", "Write the care guide", false);
+            if handed_before {
+                let through = crate::session_tools::pending(&scope, "stu").unwrap().unwrap().1;
+                crate::session_tools::begin_attempt(&scope, "stu", &format!("peer:{through}"), "prior-session").unwrap();
+            }
+            let (stu, host) = stu_writing(&h);
+            let path = h.root.join("peer-status.json");
+            crate::session_tools::bind(&path, &scope, "front-session", "rich", None).unwrap();
+            crate::session_tools::send(&path, &scope, serde_json::json!({"text":"The lamps are sold abroad too"})).unwrap();
+            host.wake_messages(&h.binding);
+            assert_eq!(stu.given("sold abroad").len(), 1, "the message was not taken into the running turn");
+
+            host.stop_assignment("depot", "thread-one", &job.id).unwrap();
+            assert_eq!(stu.interrupts.load(Ordering::SeqCst), 1, "Stu wrote on after the Stop (handed before: {handed_before})");
+            until("the message taken into the stopped turn was lost", || stu.given("sold abroad").len() == 2);
+            until("Stu was not told of the Stop", || stu.given("user_stop").len() == 1);
+            let again: serde_json::Value = serde_json::from_str(&stu.given("sold abroad")[1]).unwrap();
+            assert_eq!(again["previous_delivery_attempt"]["session_id"], "stu-writing", "{again}");
+            until("Stu's inbox kept something open", || crate::session_tools::pending(&scope, "stu").unwrap().is_none());
+            assert_eq!(stu.given("Handoff: Write the care guide").len(), 1, "the stopped job was handed over again");
+            assert!(crate::session_tools::pending(&scope, "rich").unwrap().is_none(), "Rich was told of a failure");
+            host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+        }
+    }
+
+    /// A turn that another open job shares goes on: only the named job was stopped.
+    #[test]
+    fn stop_leaves_a_turn_that_another_job_shares() {
+        let h = harness(0);
+        let (guide, scope) = screen_job(&h, "guide", "Write the care guide", false);
+        let (stu, host) = stu_writing(&h);
+        let (list, _) = screen_job(&h, "list", "Write the supplier list", false);
+        host.wake_messages(&h.binding);
+        assert_eq!(stu.given("supplier list").len(), 1, "the second job was not taken into the running turn");
+        host.stop_assignment("depot", "thread-one", &guide.id).unwrap();
+        assert_eq!(stu.interrupts.load(Ordering::SeqCst), 0, "the other job's turn was cut off");
+        assert!(self::job(&h, &list.id).accepts_input());
+        host.stop_assignment("depot", "thread-one", &list.id).unwrap();
+        assert_eq!(stu.interrupts.load(Ordering::SeqCst), 1, "with both stopped the turn goes on");
+        until("Stu was not told of both Stops", || stu.given("user_stop").len() >= 2);
+        assert_eq!(stu.given("supplier list").len(), 1);
+        drop(scope);
+        host.shutdown();
+        std::fs::remove_dir_all(&h.root).unwrap();
+    }
+
+    /// **A turn the host cannot name is never interrupted.** It handles a command that ended,
+    /// which no record gives to a job, and the stopped job's handoff was taken into it.
+    #[test]
+    fn stop_leaves_an_automatic_turn_whose_task_matches_no_job() {
+        for known in [false, true] {
+            let h = harness(0);
+            let (job, _) = screen_job(&h, "guide", "Write the care guide", false);
+            let (stu, host) = stu_writing(&h);
+            stu_helper_receipt(&h, &job);
+            let sink = stu.sink.lock().unwrap().clone().unwrap();
+            let task = if known { "toolu_helper" } else { "toolu_command" };
+            sink(vec![serde_json::json!({"type":"system","subtype":"task_notification","tool_use_id":task,"task_id":"bcommand","status":"completed"}),
+                serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"It has ended."}]}})]);
+            host.stop_assignment("depot", "thread-one", &job.id).unwrap();
+            assert_eq!(stu.interrupts.load(Ordering::SeqCst), usize::from(known), "the task is on record: {known}");
+            stu.end("end_turn");
+            host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+        }
+    }
+
+    /// A teammate of `job`, on Stu's session, whose call is `toolu_helper`.
+    fn stu_helper_receipt(h: &Harness, job: &Assignment) {
+        helper_receipt(h, "ended");
+        let file = std::fs::read_dir(h.state.join("work-receipts")).unwrap().flatten()
+            .map(|folder| folder.path().join("helper.json")).find(|file| file.exists()).unwrap();
+        let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        row["binding"]["session_id"] = "stu-writing".into();
+        row["request"]["obligation_id"] = job.obligation_id.clone().into();
+        row["tool_use_id"] = "toolu_helper".into();
+        std::fs::write(&file, row.to_string()).unwrap();
+    }
+
+    /// **Each of two jobs keeps its own sign**: the one Stu works on in an automatic turn while
+    /// the other waits behind it, and the other one when that turn ends and its own begins.
+    #[test]
+    fn a_job_waiting_behind_an_automatic_turn_takes_no_sign_and_keeps_its_own() {
+        let h = harness(0);
+        let (first, _) = screen_job(&h, "guide", "Write the care guide", false);
+        let (stu, host) = stu_writing(&h);
+        stu_helper_receipt(&h, &first);
+        stu.end("end_turn");
+        assert!(host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+        stu.own_turn.store(true, Ordering::SeqCst);
+        let sink = stu.sink.lock().unwrap().clone().unwrap();
+        sink(vec![serde_json::json!({"type":"system","subtype":"task_notification","tool_use_id":"toolu_helper","task_id":"ahelper","status":"completed"}),
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"The helper is done. Writing the guide."}]}})]);
+        let works = |id: &str| {
+            let rows = assignment::read_all(&h.state, "depot", "thread-one").unwrap();
+            rows.iter().zip(host.assignment_activity(&rows)).any(|(row, activity)| row.id == id && activity.working_since.is_some())
+        };
+        assert!(works(&first.id));
+        let (second, _) = screen_job(&h, "list", "Write the supplier list", false);
+        host.wake_messages(&h.binding);
+        until("the second job was not handed over", || stu.given("supplier list").len() == 1 && works(&second.id));
+        assert!(works(&first.id), "the waiting job took the sign of the one Stu works on");
+
+        stu.own_turn.store(false, Ordering::SeqCst);
+        sink(vec![serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"})]);
+        assert!(!works(&first.id), "the first job's sign outlived its turn");
+        assert!(works(&second.id), "the second job began without its sign");
+        stu.end("end_turn");
+        until("the second job's sign outlived its turn", || !works(&second.id));
+        host.shutdown();
+        std::fs::remove_dir_all(&h.root).unwrap();
+    }
+
+    /// **A stopped job that still waits behind another one never starts, and the running one is
+    /// not touched**: behind the other job's ordinary turn, and behind a turn Claude Code started
+    /// itself for that job's worker result.
+    #[test]
+    fn stop_of_a_job_behind_anothers_ordinary_turn_takes_it_back_and_leaves_that_turn() {
+        stop_of_a_waiting_job(false);
+    }
+
+    #[test]
+    fn stop_of_a_job_behind_anothers_automatic_turn_takes_it_back_and_leaves_that_turn() {
+        stop_of_a_waiting_job(true);
+    }
+
+    fn stop_of_a_waiting_job(own_turn: bool) {
+        let h = harness(0);
+        let (running, scope) = screen_job(&h, "guide", "Write the care guide", false);
+        let (stu, host) = stu_writing(&h);
+        if own_turn {
+            stu_helper_receipt(&h, &running);
+            stu.end("end_turn");
+            assert!(host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+            stu.own_turn.store(true, Ordering::SeqCst);
+            let sink = stu.sink.lock().unwrap().clone().unwrap();
+            sink(vec![serde_json::json!({"type":"system","subtype":"task_notification","tool_use_id":"toolu_helper","task_id":"ahelper","status":"completed"}),
+                serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"The helper is done. Writing the guide."}]}})]);
+        } else {
+            stu.live_waits.store(true, Ordering::SeqCst);
+        }
+        let works = |id: &str| {
+            let rows = assignment::read_all(&h.state, "depot", "thread-one").unwrap();
+            rows.iter().zip(host.assignment_activity(&rows)).any(|(row, activity)| row.id == id && activity.working_since.is_some())
+        };
+        assert!(works(&running.id), "the running job does not show");
+        let (waiting, _) = screen_job(&h, "list", "Write the supplier list", false);
+        host.wake_messages(&h.binding);
+        until("the second job was not handed over", || stu.given("supplier list").len() == 1 && stu.running.lock().unwrap().is_some());
+
+        host.stop_assignment("depot", "thread-one", &waiting.id).unwrap();
+        assert_eq!(stu.interrupts.load(Ordering::SeqCst), 0, "the running job was cut off");
+        assert_eq!(stu.withdrawn.load(Ordering::SeqCst), 1, "the stopped job still starts later");
+        until("the running job stopped showing", || works(&running.id));
+        assert!(self::job(&h, &running.id).accepts_input());
+        host.stop_assignment("depot", "thread-one", &running.id).unwrap();
+        assert_eq!(stu.interrupts.load(Ordering::SeqCst), 1, "the running job's own Stop does not reach its turn");
+        assert_eq!(stu.given("supplier list").len(), 1, "the stopped job was handed over again");
+        assert!(crate::session_tools::pending(&scope, "rich").unwrap().is_none());
+        host.shutdown();
+        std::fs::remove_dir_all(&h.root).unwrap();
     }
 
     #[test]
