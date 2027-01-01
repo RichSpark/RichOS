@@ -17,7 +17,7 @@ public struct Fixture: Sendable {
     public var state: AppState
 
     public static func named(_ name: String?) throws -> Fixture {
-        if let name, ["chats-list", "chats-away", "chats-job", "chats-job-full", "chats-picture", "chats-legacy", "chats-paused",
+        if let name, ["chats-list", "chats-share", "chats-away", "chats-job", "chats-job-full", "chats-picture", "chats-legacy", "chats-paused",
                       "chats-short", "chats-second", "chats-lost", "chats-question", "chats-one", "chats-many"].contains(name) {
             return try chats(name)
         }
@@ -62,6 +62,13 @@ public struct Fixture: Sendable {
         if name == "chats-legacy" {
             let legacy = #"{"chats":[{"id":"lease","title":"Dayton lease renewal"},{"id":"insurer","title":"Answers to the insurer"}]}"#
             act(.snapshot(["text"], try CoreJSON.decode(ChatFrame.self, from: Data(legacy.utf8)), "lease", nil))
+        } else if name == "chats-share" {
+            act(.new(id: "draft", company: nil))
+            let file = OutboxFile(id: "document", name: "Lease.pdf", mediaType: "application/pdf",
+                                  byteCount: 16384, sha256: String(repeating: "0", count: 64), path: "document")
+            let item = SharedIntake.Item(clientID: "share", commitBody: "{}", text: nil, files: [file])
+            let share = SharedIntake(messages: [item], createdAt: Conversation.at(15, 12), alreadyAccepted: false, chatID: "draft")
+            state = Reducer.reduce(state, .takeShare(share, at: share.createdAt)).state
         } else if name == "chats-one" {
             state.book?.companies.removeLast(2)
             state.book?.chats.removeAll { $0.company_id != "harbor" }

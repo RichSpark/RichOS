@@ -77,6 +77,7 @@ extension ConversationReducer {
                   let i = s.book?.local.firstIndex(where: { $0.id == s.chatID }) else { return }
             s.book?.local[i].company_id = id
             s.book?.local[i].company = company.name
+            startWaiting(&s, index: i, &effects)
             s.composerFocused = true
             s.companyRequired = false
         case .created(let client, let thread, let hash, let at):

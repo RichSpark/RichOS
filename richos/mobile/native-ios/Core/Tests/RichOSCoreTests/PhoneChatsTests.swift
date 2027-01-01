@@ -303,3 +303,74 @@ extension PhoneChatsTests {
         #expect(s.messages.first?.clientID == "q1")
     }
 }
+
+extension PhoneChatsTests {
+    @Test func shareStartsTheOpenChatAndWaitsForItsCompany() throws {
+        for company in ["north", nil] {
+            var s = try paired()
+            func act(_ a: Action) { s = Reducer.reduce(s, a).state }
+            act(.chat(.new(id: "local", company: company)))
+            act(.takeShare(AttachmentTests.intake(), at: 2_000))
+            #expect(s.outbox.map(\.localChat) == ["local", "local"])
+            #expect(s.outbox.allSatisfy { $0.thread == nil })
+            if company == nil {
+                #expect(s.needsCompany)
+                #expect(s.outbox.allSatisfy { !$0.readyForThread })
+                #expect(s.outbox.allSatisfy { $0.state == .waiting })
+                s = try AppState(restoring: s.persisted)
+                act(.connected(at: 2_001))
+                act(.chat(.choose("north")))
+            }
+            let first = try #require(s.outbox.first)
+            #expect(first.creatingCompany == "north")
+            #expect(first.state == .sending)
+            #expect(first.body?.contains("\"company_id\":\"north\"") == true)
+            #expect(s.outbox.last?.readyForThread == false)
+            act(.chat(.created(client: "c1", thread: "new", hash: nil, at: 3_000)))
+            #expect(s.outbox.last?.thread == "new")
+            act(.chat(.open("thr_lease")))
+            #expect(s.messages.isEmpty)
+        }
+    }
+
+    @Test func shareFollowsTheFirstMessageInANewChat() throws {
+        var s = try paired()
+        func act(_ a: Action) { s = Reducer.reduce(s, a).state }
+        act(.chat(.new(id: "local", company: "north")))
+        act(.compose(text: "Read this"))
+        act(.sendDraft(clientID: "first", at: 1))
+        act(.takeShare(AttachmentTests.intake(), at: 2_000))
+        #expect(s.outbox.dropFirst().allSatisfy { !$0.readyForThread && $0.thread == nil })
+        act(.chat(.created(client: "first", thread: "new", hash: nil, at: 3_000)))
+        #expect(s.outbox.map(\.thread) == ["new", "new"])
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func shareSavedBeforeTheMacNamedTheChatFollowsItsRealID() throws {
+        var s = try paired()
+        func act(_ a: Action) { s = Reducer.reduce(s, a).state }
+        act(.chat(.new(id: "local", company: "north")))
+        act(.compose(text: "Read this"))
+        act(.sendDraft(clientID: "first", at: 1))
+        var waiting = AttachmentTests.intake()
+        waiting.chatID = "local"
+        act(.chat(.created(client: "first", thread: "new", hash: nil, at: 3_000)))
+        act(.chat(.open("thr_lease")))
+        s = try AppState(restoring: s.persisted)
+        act(.takeShare(waiting, at: 3_001))
+        #expect(s.messages.isEmpty)
+        #expect(s.outbox.map(\.thread) == ["new", "new"])
+        #expect(s.shareIDs(in: "local").isSuperset(of: ["c1", "c2"]))
+    }
+
+    @Test func previouslyAddressedShareIsShownOnlyInItsDestination() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "local", company: "north"))).state
+        var share = AttachmentTests.intake(accepted: true)
+        share.chatID = "thr_lease"
+        s = Reducer.reduce(s, .takeShare(share, at: 2_000)).state
+        #expect(s.messages.isEmpty && s.outbox.isEmpty)
+        #expect(s.shareIDs(in: "thr_lease") == ["c1", "c2"])
+    }
+}

@@ -15,18 +15,32 @@ extension ConversationReducer {
         return s.mac?.threadID?.isEmpty == false
     }
 
-    static func enqueue(_ s: inout AppState, _ item: OutboxItem, text: String, duration: Int? = nil) {
+    static func enqueue(_ s: inout AppState, _ item: OutboxItem, text: String, duration: Int? = nil,
+                        destination: String? = nil) {
         var item = item
-        if let local = s.book?.localID, let index = s.book?.local.firstIndex(where: { $0.id == local }) {
+        if let local = destination ?? s.book?.localID, let index = s.book?.local.firstIndex(where: { $0.id == local }) {
             item.localChat = local
-            if s.creating {
-                item.creatingCompany = s.currentChat?.company_id
+            if s.book?.local[index].last_at == nil {
+                item.creatingCompany = s.book?.local[index].company_id
             }
-            s.book?.local[index].last_at = isoMillis(item.queuedAt)
+            if s.book?.local[index].company_id != nil {
+                s.book?.local[index].last_at = isoMillis(item.queuedAt)
+            }
             s.book?.local[index].last_words = text
             address(&item, thread: nil, text: text, duration: duration)
         }
         s.outbox.append(item)
+    }
+
+    /// A share can arrive before the user chooses a company. Only the head can create the chat.
+    static func startWaiting(_ s: inout AppState, index: Int, _ effects: inout [Effect]) {
+        guard let chat = s.book?.local[index], let company = chat.company_id,
+              let first = s.outbox.firstIndex(where: { $0.localChat == chat.id }),
+              let message = s.messages.first(where: { $0.id == s.outbox[first].clientID }) else { return }
+        s.outbox[first].creatingCompany = company
+        address(&s.outbox[first], thread: nil, text: message.text, duration: message.durationMs)
+        s.book?.local[index].last_at = isoMillis(s.outbox[first].queuedAt)
+        pump(&s, at: 0, &effects)
     }
 
     static func address(_ item: inout OutboxItem, thread: String?, text: String, duration: Int?) {
@@ -57,6 +71,9 @@ extension ConversationReducer {
             }
         }
         entry.id = thread
+        var created = s.book?.createdThreads ?? [:]
+        created[id] = thread
+        s.book?.createdThreads = created
         s.book?.local.removeAll { $0.id == id }
         if s.book?.entry(thread) == nil { s.book?.chats.append(entry) }
         if selected {

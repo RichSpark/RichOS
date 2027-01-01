@@ -107,7 +107,8 @@ final class ShareModel {
             let now = Int64((Date().timeIntervalSince1970 * 1000).rounded())
             let envelope: ShareEnvelope
             do {
-                envelope = try inbox.write(caption: caption, files: files, threadID: threadID, nowMs: now, limits: context.limits)
+                envelope = try inbox.write(caption: caption, files: files, threadID: threadID, nowMs: now,
+                                           localChat: context.localChat, limits: context.limits)
             } catch {
                 phase = .failed("RichConnect could not keep this on your iPhone, so nothing was sent. Try sharing it again.")
                 return

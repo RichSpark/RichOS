@@ -25,6 +25,8 @@ public struct ChatBook: Codable, Equatable, Sendable {
     public var stopping: String?
     public var answerTitle: String?
     var windows: [String: ChatWindow] = [:]
+    // A share saved before the Mac named a new chat may arrive just after it did.
+    var createdThreads: [String: String]?
     var loaded: Set<String> = []
     var visited: [String] = []
     public var canCreate: Bool { capabilities.contains("chats") }
@@ -57,6 +59,7 @@ public struct ChatBook: Codable, Equatable, Sendable {
         let recent = chats.filter(\.visible).sorted { ($0.last_at ?? "") > ($1.last_at ?? "") }.prefix(20)
         let keep = Set(recent.map(\.id) + visited + local.map(\.id))
         windows = windows.filter { keep.contains($0.key) || $0.value.hasWork || $0.value.anchor != nil }
+        createdThreads = createdThreads?.filter { keep.contains($0.value) }
         loaded = loaded.intersection(keep.union(windows.keys))
     }
 }

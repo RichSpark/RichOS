@@ -46,6 +46,11 @@ public enum ConversationReducer {
             owner = s.book?.windows.first { $0.value.messages.contains { $0.id == id } }?.key
         case .questionAnswered(_, let q, _):
             owner = q.thread_id
+        case .takeShare(let intake, _):
+            owner = intake.chatID.map { s.book?.createdThreads?[$0] ?? $0 }
+            if let owner, owner != s.chatID, s.book != nil, s.book?.windows[owner] == nil {
+                s.book?.windows[owner] = ChatWindow()
+            }
         default: owner = nil
         }
         if let owner, owner != s.chatID, var window = s.book?.windows.removeValue(forKey: owner) {

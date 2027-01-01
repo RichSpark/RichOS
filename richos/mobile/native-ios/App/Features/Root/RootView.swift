@@ -185,7 +185,7 @@ struct ScreenView: View {
                 // and the composer yet, neither its messages nor the first-minute hello, which would be
                 // untrue for a person who has a conversation.
                 Color.clear
-            } else if model.thread.isEmpty {
+            } else if model.thread.isEmpty || model.needsCompany {
                 // It scrolls between its top and the composer zone, as Android's `EmptyConversation`
                 // does (`verticalScroll`, bottom-padded by the zone): at the largest text size the
                 // paragraph is taller than an iPhone SE, and unscrolled it pushed Settings and the
@@ -210,8 +210,16 @@ struct ScreenView: View {
                                         .type(Typography.read).multilineTextAlignment(.center)
                                 }
                             }.foregroundStyle(palette.ink).padding(24)
-                        } else if let book = model.book, model.creating, book.companies.count > 1 {
-                            CompanyPicker(book: book, focused: model.composer.focused, send: send)
+                        } else if let book = model.book, model.creating, model.needsCompany || book.companies.count > 1 {
+                            VStack(spacing: 12) {
+                                CompanyPicker(book: book, focused: model.composer.focused || !model.thread.isEmpty, send: send)
+                                // A share can be waiting before a company was chosen.
+                                ForEach(model.thread.rows) { row in
+                                    TranscriptItemView(item: .row(row, tail: true, focused: false),
+                                                       width: max(0, root.size.width - 24), calendar: clock.calendar, send: send)
+                                        .padding(.horizontal, 12)
+                                }
+                            }
                         } else { EmptyConversation() }
                     }
                         .frame(maxWidth: .infinity)

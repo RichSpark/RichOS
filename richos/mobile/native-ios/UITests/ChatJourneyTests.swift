@@ -103,6 +103,13 @@ final class ChatJourneyTests: XCTestCase {
             XCTAssertFalse(element(app, "chat.new").exists)
             Thread.sleep(forTimeInterval: 0.4) // Finish the slide from Chats before taking the picture.
             keepScreenshot(app, name: theme + "-legacy-chat")
+            let waiting = Screen.launch("chats-share", appearance: theme)
+            guard element(waiting, "choose.north").waitForExistence(timeout: 6) else { return XCTFail("Waiting file hid the company picker") }
+            XCTAssertTrue(element(waiting, "row.share").label.contains("Lease.pdf"))
+            keepScreenshot(waiting, name: theme + "-share")
+            tap(waiting, "choose.north")
+            XCTAssertFalse(element(waiting, "choose.north").exists)
+            XCTAssertTrue(element(waiting, "row.share").label.contains("Lease.pdf"))
             for count in ["one", "many"] {
                 let list = Screen.launch("chats-" + count, appearance: theme)
                 XCTAssertTrue(element(list, "chats.new").waitForExistence(timeout: 6))

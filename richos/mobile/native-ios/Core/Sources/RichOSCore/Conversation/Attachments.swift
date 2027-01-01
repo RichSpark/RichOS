@@ -50,8 +50,23 @@ public struct SharedIntake: Codable, Equatable, Sendable {
     public var createdAt: Int64
     /// The extension already had every commit answered 200 ("Sent to Rich"): show it, never send it.
     public var alreadyAccepted: Bool
-    public init(messages: [Item], createdAt: Int64, alreadyAccepted: Bool) {
+    public var chatID: String?
+    public init(messages: [Item], createdAt: Int64, alreadyAccepted: Bool, chatID: String? = nil) {
+        self.chatID = chatID
         self.messages = messages; self.createdAt = createdAt; self.alreadyAccepted = alreadyAccepted
+    }
+}
+
+extension AppState {
+    public func shareDestination(_ local: String) -> String? {
+        if book?.local.contains(where: { $0.id == local }) == true { return local }
+        return book?.createdThreads?[local]
+    }
+
+    public func shareIDs(in destination: String) -> Set<String> {
+        let thread = book?.createdThreads?[destination] ?? destination
+        let rows = book == nil || chatID == thread ? messages : book?.windows[thread]?.messages ?? []
+        return Set(rows.flatMap { [$0.id, $0.clientID].compactMap { $0 } })
     }
 }
 
@@ -145,8 +160,14 @@ extension ConversationReducer {
             s.messages.append(Message(id: item.clientID, author: .me, text: item.text ?? "", sentAt: intake.createdAt,
                                       delivery: intake.alreadyAccepted ? nil : .waiting, clientID: item.clientID, attachments: refs))
             if !intake.alreadyAccepted {
-                s.outbox.append(OutboxItem(clientID: item.clientID, kind: .text, body: item.commitBody, queuedAt: intake.createdAt,
-                                           files: item.files))
+                var pending = OutboxItem(clientID: item.clientID, kind: .text, body: item.commitBody,
+                                         queuedAt: intake.createdAt, files: item.files)
+                if let local = intake.chatID, let thread = s.book?.createdThreads?[local] {
+                    address(&pending, thread: thread, text: item.text ?? "", duration: nil)
+                    s.outbox.append(pending)
+                } else {
+                    enqueue(&s, pending, text: item.text ?? "", destination: intake.chatID)
+                }
             }
         }
         guard !fresh.isEmpty else { return }
