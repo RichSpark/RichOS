@@ -4,7 +4,7 @@
 // Drive the browser's native down/up. Observe clicks in capture and suppress
 // their actions so one press cannot navigate away from the rest of a fixture.
 // redraw-click.js separately checks the resulting actions and keyboard focus.
-const { loadPlaywright, createRun, assert } = require("./lib/harness");
+const { loadPlaywright, createRun, assert, pressTool } = require("./lib/harness");
 const { SURFACES, openApp, declaredPanels, panelsOnScreen } = require("./contrast");
 
 function instrument() {
@@ -181,7 +181,10 @@ const extra = [
   ["home-settings", p => p.evaluate(() => {window.RichHome.show("nav-rail"); window.RichHome.openSettings();}), ".home-prefs-row"],
   ["richdesktop", p => p.click("#nr-richdesktop"), "#richdesktop-page", {richDesktop:true}],
   ["richfiles", p => p.click("#nr-richfiles"), "#richfiles-page", {richFiles:true}],
-  ["richpass", p => p.click("#nr-pass"), "#richpass-page"],
+  ["richpass", p => pressTool(p, "pass"), "#richpass-page"],
+  ["rail-menu", p => p.click("#nr-more"), "#nr-menu"],
+  ["customize-sidebar", p => pressTool(p, "customize"), "#nr-card"],
+  ...["meet", "place", "vision", "export"].map(k => [k + "-page", p => pressTool(p, k), "#" + k + "-page"]),
   ["dictation", p => p.click("#nr-scribe"), "#dictation-sheet", {dictation:true}],
   ["openings", p => p.evaluate(() => window.RichOpeningsPage.open()), "#openings-page"],
   ["folders", p => p.evaluate(() => window.RichFinderFolders.open()), ".rf-folder-tree"],
@@ -227,7 +230,7 @@ function collect() {
     !(el.localName === "label" && !el.control && !pressListeners.has(el)) && getComputedStyle(el).visibility === "visible");
   // Press these too, but their own background only delegates to child
   // buttons. The buttons get separate, mandatory holds.
-  const delegates = "#nav-rail, .cc-calls, .cc-sheet, #cc-pointer, #richpass-page, #res-menu, #rom-sheet";
+  const delegates = "#nav-rail, .cc-calls, .cc-sheet, #cc-pointer, #richpass-page, #res-menu, #rom-sheet, #nr-menu, .nr-list, .tool-page";
   const action = el => el.matches(controls) || (!el.matches(delegates) &&
     (el.onclick || el.onmousedown || el.onpointerdown ||
       ["click","mousedown","pointerdown","pointerup"].some(type => pressListeners.get(el)?.has(type))));

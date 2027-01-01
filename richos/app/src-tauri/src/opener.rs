@@ -84,6 +84,15 @@ const ALLOWED: &[(&str, Target)] = &[
         "github.com/RichSpark/RichOS/tree/main/richos/tools/richpass",
         Target::Page("https://github.com/RichSpark/RichOS/tree/main/richos/tools/richpass"),
     ),
+    // RichExport's page (round 177.1, `ui/tool-pages.js`): its repository and its download.
+    (
+        "github.com/RichSpark/RichExport-GPT-Exporter",
+        Target::Page("https://github.com/RichSpark/RichExport-GPT-Exporter"),
+    ),
+    (
+        "github.com/RichSpark/RichExport-GPT-Exporter/archive/refs/heads/main.zip",
+        Target::Page("https://github.com/RichSpark/RichExport-GPT-Exporter/archive/refs/heads/main.zip"),
+    ),
     // NOT a URL. Screen 3 says "Open Tailscale", and what that has to do is bring the app the user
     // already installed to the front — sending them to a web page there would be telling somebody
     // who has the app to go and download it again.
@@ -346,10 +355,18 @@ mod tests {
         assert!(richpass_page.contains(&format!("target: \"{richpass}\"")));
         assert!(html.contains(&format!("title=\"{richpass}\" data-rp=\"why\"")));
         assert_eq!(resolve(richpass), Some(Target::Page("https://github.com/RichSpark/RichOS/tree/main/richos/tools/richpass")));
+        // RichExport's page: its repository and the download under it.
+        let tool_pages = include_str!("../../ui/tool-pages.js");
+        let richexport = "github.com/RichSpark/RichExport-GPT-Exporter";
+        assert!(tool_pages.contains(&format!("const GITHUB = \"{richexport}\";")));
+        assert!(tool_pages.contains("const DOWNLOAD = GITHUB + \"/archive/refs/heads/main.zip\";"));
+        for address in [richexport.to_string(), format!("{richexport}/archive/refs/heads/main.zip")] {
+            assert!(matches!(resolve(&address), Some(Target::Page(url)) if url == format!("https://{address}")), "{address}");
+        }
         assert_eq!(resolve("claude.ai/settings/billing"), Some(Target::Page("https://claude.ai/settings/billing")));
         assert_eq!(resolve("platform.claude.com/settings/keys"), Some(Target::Page("https://platform.claude.com/settings/keys")));
         assert_eq!(resolve("platform.claude.com/spending/billing"), Some(Target::Page("https://platform.claude.com/spending/billing")));
-        assert_eq!(ALLOWED.len(), 15, "the allowlist grew or shrank without this test being told");
+        assert_eq!(ALLOWED.len(), 17, "the allowlist grew or shrank without this test being told");
     }
 
     /// **AN ADDRESS OUTSIDE THE LIST IS REFUSED** — the check the brief asks for, over the near

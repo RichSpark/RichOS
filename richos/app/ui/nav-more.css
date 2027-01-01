@@ -1,0 +1,70 @@
+/* The three dots on the navigation rail, their menu and "Customize sidebar" (design rounds 177 to
+   177.2, `nav-more.js`), in the app's own tokens. */
+#nav-rail .nr-item.nr-under { display: none; }
+/* The dots answer over the whole width of the bar, not only on the 36px tile. */
+.nr-more::after { content: ""; position: absolute; inset: -3px -8px; }
+.nr-more[aria-expanded="true"] { color: var(--nr-ink-hover); }
+.nr-more[aria-expanded="true"]::before { background: var(--tint-soft); }
+.nr-more.is-sel[aria-expanded="true"] { color: var(--nr-sel); }
+.nr-more.is-sel[aria-expanded="true"]::before { background: var(--nr-sel-soft); }
+/* Seven tools and the dots fit the smallest window the app allows (1024 x 700), with SwearMeter, the
+   Mac resources and My RichOS all switched on. */
+@media (max-height: 790px) {
+  .nr-group { gap: 0.125rem; }
+  .nr-group:not(.nr-bottom) > .nr-item { height: 2rem; }
+  .nr-bottom { gap: 0.375rem; }
+}
+
+/* Over My RichOS's details (220), which leave the rail in reach, and under a sheet that covers it (240). */
+.menu.nr-menu { z-index: 230; padding: 6px; border-radius: 12px; transform-origin: 0 24px; animation: nr-menu-in 0.13s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 18px 44px -12px var(--shadow-strong), 0 2px 6px var(--shadow-weak); }
+.nr-menu[hidden], .nr-card[hidden], .nr-scrim[hidden] { display: none; }
+/* The few pixels between the dots and the menu belong to the menu. */
+.nr-menu::before { content: ""; position: absolute; left: -8px; top: 0; bottom: 0; width: 8px; }
+@keyframes nr-menu-in { from { opacity: 0; transform: translateX(-5px) scale(0.97); } to { opacity: 1; transform: none; } }
+.nr-menu-item { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 2.5rem; padding: 0.375rem 0.875rem 0.375rem 0.625rem; border: 0; border-radius: 8px;
+  background: none; color: var(--ink); font: 500 1rem/1.3 var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
+.nr-menu-item .nr-glyph { flex: none; color: var(--nr-ink); }
+.nr-menu-item:hover, .nr-menu-item:focus-visible { background: var(--tint-soft); outline: none; }
+.nr-menu-item:hover .nr-glyph, .nr-menu-item:focus-visible .nr-glyph { color: var(--nr-ink-hover); }
+.nr-menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--gold); }
+.nr-menu-item.is-sel { background: var(--nr-sel-soft); }
+.nr-menu-item.is-sel .nr-glyph { color: var(--nr-sel); }
+.nr-menu-dot { margin-left: auto; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--nr-sel); }
+.nr-menu-sep { height: 1px; margin: 6px 4px; background: var(--line); }
+
+.nr-scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); opacity: 0.6; animation: nr-fade 0.18s; }
+@keyframes nr-fade { from { opacity: 0; } }
+/* While the bar is being set it is the one thing beside the card that stays lit. */
+.nr-customizing #nav-rail { background: var(--rail-bg) !important; }
+.nr-card { position: fixed; z-index: 230; width: 23.5rem; max-height: calc(100vh - 16px); display: flex; flex-direction: column; box-sizing: border-box; padding: 0 6px 8px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); font: 400 1rem/1.3 var(--font); transform-origin: 0 50%;
+  box-shadow: 0 24px 60px -14px var(--shadow-strong), 0 2px 8px var(--shadow-weak); animation: nr-menu-in 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+.nr-card header { display: flex; align-items: center; justify-content: space-between; padding: 18px 6px 3px 12px; }
+.nr-card h2 { margin: 0; font: 600 1rem/1.3 var(--font); }
+.nr-done { border: 0; border-radius: 7px; background: none; padding: 6px 10px; color: var(--gold-text); font: 650 1rem/1.3 var(--font); cursor: pointer; }
+.nr-done:hover { background: var(--gold-soft); }
+.nr-done:focus-visible, .nr-pick:focus-visible, .nr-grip:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.nr-say { display: flex; justify-content: space-between; gap: 12px; margin: 0; padding: 0 16px 12px 12px; color: var(--ink-soft); }
+.nr-count { flex: none; font-variant-numeric: tabular-nums; }
+.is-full .nr-say, .is-full .nr-count { color: var(--ink); }
+.nr-list { list-style: none; margin: 0 -6px; padding: 0 6px; overflow-y: auto; min-height: 0; }
+/* The pitch of the bar's own icons, so each row stands beside its icon. */
+.nr-row { position: relative; display: flex; align-items: center; height: 2.625rem; border-radius: 9px; transition: transform 0.18s cubic-bezier(0.25, 1, 0.4, 1); touch-action: none; user-select: none; -webkit-user-select: none; }
+@media (max-height: 790px) { .nr-row { height: 2.125rem; } }
+.nr-pick { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 0.75rem; padding: 0 0 0 12px; border: 0; border-radius: 9px; background: none; color: var(--ink); font: 500 1rem/1.3 var(--font); text-align: left; cursor: pointer; }
+.nr-pick .nr-glyph { flex: none; color: var(--nr-ink); }
+.nr-check { flex: none; box-sizing: border-box; width: 1.25rem; height: 1.25rem; border: 1.5px solid var(--line-control); border-radius: 50%; display: grid; place-items: center; color: transparent; transition: background-color 0.14s, border-color 0.14s; }
+.nr-check svg { width: 1.25rem; height: 1.25rem; flex: none; }
+.nr-pick[aria-checked="true"] .nr-check { background: var(--gold); border-color: var(--gold); color: var(--on-gold); }
+.nr-pick[aria-checked="true"] .nr-glyph { color: var(--nr-ink-hover); }
+.nr-row:hover { background: var(--tint-soft); }
+.nr-grip { flex: none; width: 2.25rem; height: 2.25rem; display: grid; place-items: center; margin-right: 2px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--nr-ink); cursor: grab; }
+.nr-row:hover .nr-grip { color: var(--nr-ink-hover); }
+.nr-row.is-lifted { z-index: 2; background: var(--surface-raised); box-shadow: 0 0 0 1px var(--gold), 0 12px 26px -8px var(--shadow-strong); transition: none; }
+.nr-row.is-landing { transition: transform 0.14s ease-out; }
+.nr-card.is-dragging, .nr-card.is-dragging * { cursor: grabbing !important; }
+.nr-card.is-dragging .nr-row:not(.is-lifted) { background: none; }
+@media (prefers-reduced-motion: reduce) { .menu.nr-menu, .nr-card, .nr-scrim { animation: none; } .nr-row, .nr-row.is-landing { transition: none; } }
+/* The home screen shows no rail, so nothing of it stays over the picture. */
+body.home-open :is(.nr-menu, .nr-card) { display: none; }

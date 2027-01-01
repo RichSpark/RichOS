@@ -8123,6 +8123,7 @@ async function chooseCompany(entityId) {
   await renderFirstRunNotice();
   syncComposerMode();
   inputEl.focus();
+  putAwaited();
   if (dictationFeatureOwed) await createDictationFeature();
 }
 
@@ -8177,6 +8178,7 @@ async function addCompany() {
   await renderFirstRunNotice();
   syncComposerMode();
   inputEl.focus();
+  putAwaited();
   if (dictationFeatureOwed) await createDictationFeature();
 }
 
@@ -11001,6 +11003,43 @@ window.RichBriefPrepare = (thread, text) => {
   inputEl.dispatchEvent(new Event("input", {bubbles:true}));
   inputEl.focus();
 };
+
+/// A SENTENCE A TOOL'S PAGE OFFERS (`tool-pages.js`, round 177.1) goes to the message box, and nothing
+/// is sent. Left as it was put, it gives way to the next one; the person's own words never do, and then
+/// this answers false. With no chat open, the question which company a new chat is for comes first, as
+/// for Talk to Rich (`enterVoiceMode`).
+let offeredWords = null;
+/// The sentence that waits for "Which company is this copy of Rich for?" to be answered.
+let wordsAwaitCompany = null;
+const boxIsFree = () => !inputEl.value.trim() || inputEl.value === offeredWords;
+function putOffered(text) {
+  if (!boxIsFree()) return window.RichSettings?.toast?.("Finish the message in your message box first.");
+  offeredWords = text;
+  inputEl.value = text;
+  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+  inputEl.focus();
+  inputEl.setSelectionRange(text.length, text.length);
+}
+function putAwaited() {
+  const text = wordsAwaitCompany;
+  wordsAwaitCompany = null;
+  if (text && !sendBlockedReason) putOffered(text);
+}
+window.RichOfferWords = (text) => {
+  if (!boxIsFree()) return false;
+  leaveRailPage();
+  // While Talk to Rich listens, its panel stands where the message box is.
+  if (voiceMode || voiceOpening) void exitVoiceMode();
+  if (!sendBlockedReason && (activeThreadId || draftEntityId || launchCreating)) putOffered(text);
+  else if ((entityChoice && !entityChoice.chosen) || !navTree.groups.length) {
+    wordsAwaitCompany = text;
+    requireCompanyChoice();
+  } else openEntityPicker((id) => {
+    showEntityView(id, "new");
+    putOffered(text);
+  });
+  return true;
+};
 function paintMeetingScope() {
   if (deferWhilePressed(el("meeting-scope"), paintMeetingScope)) return;
   paintCallCoverage();
@@ -13005,6 +13044,8 @@ const POPUP_CLOSERS = {
   // never took.
   "techy-scope": closeTechyScope,
   "set-menu": () => window.RichSettings && window.RichSettings.close(true),
+  // The menu of the navigation rail's three dots (round 177): focus goes back to the dots if it was in it.
+  "nr-menu": () => window.RichNavMore.close(el("nr-menu").contains(document.activeElement)),
   // The resources square's view menu (round 47): closes and hands focus back to the square.
   "res-menu": () => window.RichResources && window.RichResources.closeMenu(),
   // One level at a time (output side-panel PRD §6.8): a file back to the list, the list to

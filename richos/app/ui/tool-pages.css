@@ -1,0 +1,36 @@
+/* The pages of RichMeet, RichPlace, RichVision and RichExport (design round 177.1, `tool-pages.js`).
+   They are built from RichGlance's page (`.gp-*`, style.css): its two columns, facts, card and
+   buttons, unchanged. */
+.tool-page { flex: 1; min-height: 0; overflow-y: auto; padding: 1.75rem 2.75rem 1.25rem; font-size: 1rem; scrollbar-width: thin; scrollbar-color: var(--line-control) transparent; container-type: inline-size; }
+.tool-page[hidden] { display: none; }
+.tp-side { display: flex; flex-direction: column; gap: 1.25rem; }
+.tp-side .gp-row:last-child { padding-bottom: 1rem; }
+
+/* A sentence for Rich. Pressing it takes it to the message box. */
+.tp-say { display: flex; align-items: center; gap: 1rem; width: calc(100% + 1.25rem); margin: 0 -0.625rem; padding: 0.6875rem 0.625rem; border: 0; border-radius: 8px; background: none; color: var(--ink); font: 500 1rem/1.4 var(--font); text-align: left; cursor: pointer; }
+.tp-says { border-top: 1px solid var(--line-soft); padding: 0.3125rem 0; }
+.tp-say span { flex: 1; min-width: 0; }
+.tp-say svg { flex: none; width: 1.125rem; height: 1.125rem; color: var(--ink-soft); transition: transform 0.16s cubic-bezier(0.25, 1, 0.4, 1), color 0.16s; }
+.tp-say:hover { background: var(--tint-soft); }
+.tp-say:hover svg, .tp-say:focus-visible svg { color: var(--gold-text); transform: translateX(3px); }
+.tp-say:active { transform: translateY(1px); }
+.tp-say:focus-visible { outline: 2px solid var(--gold-text); outline-offset: -2px; }
+
+.tp-row-side { align-items: center; }
+.tp-row-side .gp-btn { flex: none; }
+.tp-row > .gp-btn { margin-top: 0.75rem; }
+.gp-foot .tp-told.is-told { color: var(--ink); font-weight: 600; animation: tp-told 0.28s; }
+@keyframes tp-told { 20% { transform: translateX(-5px); } 45% { transform: translateX(5px); } 70% { transform: translateX(-3px); } }
+
+/* RichExport's steps. */
+.tp-steps { list-style: none; margin: 0; padding: 0; }
+.tp-steps li { display: grid; grid-template-columns: 2rem 1fr; gap: 0.875rem; padding: 0.875rem 0; border-top: 1px solid var(--line-soft); }
+.tp-steps i { font-style: normal; width: 2rem; height: 2rem; border-radius: 50%; display: grid; place-items: center; background: var(--gold-soft); color: var(--ink); font-weight: 650; }
+.tp-steps b { display: block; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.tp-steps span { display: block; color: var(--ink-soft); line-height: 1.45; margin-top: 2px; }
+.tp-steps span b { display: inline; }
+a.gp-btn { text-decoration: none; }
+
+/* One column in a narrow window, as RichGlance does it: title, what it is, the button, the cards, the facts. */
+@container (max-width: 56rem) { .tp-side { order: 1; } }
+@media (prefers-reduced-motion: reduce) { .tp-say svg { transition: none; } .gp-foot .tp-told.is-told { animation: none; } }

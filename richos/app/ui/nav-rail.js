@@ -11,6 +11,9 @@
 //                covers and makes inert.
 //   Chats        the app itself: companies, chats, the conversation. Selected while nothing
 //                else on the rail is.
+//   THE TOOLS    the user chooses up to seven for the rail and their order; the others are under the
+//                three dots (`nav-more.js`, rounds 177 to 177.2). What each opens is here either way,
+//                and a tool under the dots selects the dots.
 //   RichFinder   the search palette ⌘K opens (`RichSearch.open`). Selected while it is open.
 //   RichCleaner  RichCleaner's own window (`cleaner_open_window`), in front. Never selected: it
 //                is another window. A gold dot while RichCleaner is on and needs the user (round 145).
@@ -165,7 +168,8 @@
 
   let laidOut = false;
   function paint() {
-    const sel = selected();
+    const open = selected();
+    const sel = window.RichNavMore ? window.RichNavMore.seat(open) : open;
     for (const b of nav.querySelectorAll(".nr-item[data-item]")) {
       const on = b.dataset.item === sel;
       b.classList.toggle("is-sel", on);
@@ -304,8 +308,9 @@
     scribeToolsIn = !!present;
     if (was === scribeToolsIn) return;
     setScribe(scribeState);
-    const b = item("scribe");
-    if (b && scribeToolsIn && !b.hidden) {
+    const arrived = scribeToolsIn && item("scribe") && !item("scribe").hidden;
+    const b = arrived && item(window.RichNavMore ? window.RichNavMore.seat("scribe") : "scribe");
+    if (b) {
       b.classList.remove("suite-new");
       void b.offsetWidth;
       b.classList.add("suite-new");
@@ -360,6 +365,8 @@
     setCleaner,
     setIdentity,
     showPage,
+    /// What a press on a place of the rail steps aside (`clearForRail`), for Customize sidebar.
+    stepAside: () => clearForRail("more"),
     registerToolPage(name, title, surface, { onShow, onHide } = {}) {
       const crumb = document.getElementById("page-crumb");
       pages.set(name, {

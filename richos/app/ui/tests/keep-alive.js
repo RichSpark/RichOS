@@ -9,7 +9,7 @@
 // keep-alive message after 55 idle minutes) is richos-core's, tested there.
 "use strict";
 const path = require("path");
-const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, bootSettled, awaitSettled, flushFrames } = require("./lib/harness");
+const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, pressTool, bootSettled, awaitSettled, flushFrames } = require("./lib/harness");
 const contrast = require("./lib/contrast");
 const APP = "file://" + path.join(UI_DIR, "index.html");
 
@@ -167,7 +167,7 @@ async function main() {
     assertEqual(await page.locator("#kca").isVisible(), false, "the checkbox shows where no chat is open");
     await openChat(page, "general");
     // a page that takes the stage over the chat (RichPass): its header carries the page's name only
-    await page.click("#nr-pass");
+    await pressTool(page, "pass");
     await page.waitForSelector("#page-crumb:not([hidden])");
     assertEqual(await page.locator("#kca").isVisible(), false, "the checkbox shows on the RichPass page");
     await page.click("#nr-chats");

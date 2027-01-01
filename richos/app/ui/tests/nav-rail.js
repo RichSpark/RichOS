@@ -40,7 +40,7 @@
 const fs = require("fs");
 const path = require("path");
 const {
-  loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, shellSettled, flushFrames,
+  loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, pressTool, shellSettled, flushFrames,
   captureSettled, publishShot,
 } = require("./lib/harness");
 const C = require("./lib/contrast");
@@ -50,7 +50,7 @@ const APP = "file://" + path.join(UI_DIR, "index.html");
 const SHOTS = path.join(__dirname, "shots-nav-rail");
 const GLYPH_FLOOR = 3;
 const TEXT_FLOOR = 4.5;
-const ITEMS = ["home", "chats", "finder", "cleaner", "scribe", "pass", "bug"];
+const ITEMS = ["home", "chats", "meet", "cleaner", "scribe", "more", "bug"];
 
 async function newContext(browser, theme, opts) {
   opts = opts || {};
@@ -178,13 +178,13 @@ async function main() {
       let f = await railFacts(page);
       assertEqual(f.selected, ["chats"], "on the app, Chats is the place");
       assert(f.barOn && f.barBesideSelected, "the 3 px gold bar is beside Chats");
-      await page.click("#nr-finder");
+      await pressTool(page, "finder");
       await page.waitForSelector("#search-overlay", { state: "visible" });
       await flushFrames(page);
       assertEqual(await page.evaluate(() => document.activeElement.id), "search-input", "the palette's field has the keyboard");
       f = await railFacts(page);
-      assertEqual(f.selected, ["finder"], "RichFinder is selected while its palette is open");
-      assert(f.barBesideSelected, "the bar slid to RichFinder");
+      assertEqual(f.selected, ["more"], "the three dots, which hold RichFinder, are selected while its palette is open");
+      assert(f.barBesideSelected, "the bar slid to the dots that hold RichFinder");
       // The rail stays reachable over the palette (round 58): its scrim starts at the rail's
       // edge, and a press on Home closes the palette and goes home.
       const reach = await page.evaluate(() => {
@@ -203,7 +203,7 @@ async function main() {
       // closes by its own close and the palette opens in front with the keyboard, never under it.
       await page.click("#nav-corrections");
       await page.waitForSelector("#corrections-overlay", { state: "visible" });
-      await page.click("#nr-finder");
+      await pressTool(page, "finder");
       await page.waitForSelector("#search-overlay", { state: "visible" });
       await page.waitForSelector("#corrections-overlay", { state: "hidden" });
       await flushFrames(page);
@@ -249,7 +249,7 @@ async function main() {
       }), "the RichScribe icon is in front of the sheet's title");
       // Over the sheet the rail is still reachable: RichFinder closes it by its own Close and the
       // palette keeps the keyboard after the sheet's close has handed focus back.
-      await page.click("#nr-finder");
+      await pressTool(page, "finder");
       await page.waitForSelector("#dictation-sheet", { state: "hidden" });
       await page.waitForSelector("#search-overlay", { state: "visible" });
       await flushFrames(page);
@@ -364,7 +364,7 @@ async function main() {
 
     await run.check(`9 ${theme}  glyphs at rest, on hover and selected, the bar and the dot clear 3:1; the tooltip reads at 16 px and 4.5:1`, async () => {
       const lines = [];
-      // The rail's own painted pixels, in the gap between the divider and RichFinder.
+      // The rail's own painted pixels, in the gap between the divider and RichMeet.
       const div = await boxOf(page, "#nav-rail .nr-div");
       const ground = await groundPixel(page, { x: 4, y: div.y + 3, width: 44, height: 3 });
       const measure = async (what, sel, prop, bg) => {
@@ -394,6 +394,10 @@ async function main() {
       await measure("selected bar", "#nav-rail .nr-ind", "backgroundColor");
       await measure("RichScribe's dot", "#nr-scribe .nr-dot", "backgroundColor");
       // The tooltip: shown to the right on hover, its name at 16px and 4.5:1.
+      // RichFinder put on the bar names its shortcut too.
+      await pressTool(page, "customize");
+      await page.click(".nr-row[data-k=finder] .nr-pick");
+      await page.click("#nr-done");
       await page.hover("#nr-finder");
       await page.waitForSelector("#nr-tip", { state: "visible" });
       await flushFrames(page);
@@ -409,6 +413,9 @@ async function main() {
       const ratio = C.round2(C.contrastRatio(C.parseCssColor(tip.fg), C.parseCssColor(tip.bg)));
       assert(tip.size >= 16 && ratio >= TEXT_FLOOR, `the tooltip is ${tip.size}px at ${ratio}:1`);
       lines.push(`${theme} tooltip ${tip.fg} on ${tip.bg} ${ratio}:1 at ${tip.size}px`);
+      await pressTool(page, "customize");
+      await page.click(".nr-row[data-k=finder] .nr-pick");
+      await page.click("#nr-done");
       await page.mouse.move(700, 450);
       await page.waitForSelector("#nr-tip", { state: "hidden" });
       report.push(...lines);
@@ -424,26 +431,26 @@ async function main() {
       }
       await page.keyboard.press("ArrowUp");
       seen.push(await page.evaluate(() => document.activeElement.id));
-      assertEqual(seen, ["nr-chats", "nr-finder", "nr-cleaner", "nr-finder"], "the order focus takes");
+      assertEqual(seen, ["nr-chats", "nr-meet", "nr-cleaner", "nr-meet"], "the order focus takes");
       await page.evaluate(() => document.activeElement.blur());
       return seen.join(" → ");
     });
 
-    await run.check(`RichDesktop ${theme}  appears between RichFinder and RichFiles with a hover and keyboard label`, async () => {
+    await run.check(`RichDesktop ${theme}  appears between RichMeet and RichFiles with a hover and keyboard label`, async () => {
       const desktop = await newContext(browser, theme, { preset: { richDesktop: true, richFiles: true } });
       try {
         const app = await openApp(desktop);
         const item = app.locator("#nr-richdesktop");
         await item.waitFor();
         assertEqual(await item.evaluate(node => [node.previousElementSibling.id, node.nextElementSibling.id]),
-          ["nr-finder", "nr-richfiles"], "RichDesktop's rail neighbors");
+          ["nr-meet", "nr-richfiles"], "RichDesktop's rail neighbors");
         const svg = await item.locator("svg").boundingBox();
         assertEqual([svg.width, svg.height], [20, 20], "the pointer is in the standard rail glyph box");
         await item.hover();
         assertEqual(await app.locator("#nr-tip").innerText(), "RichDesktop");
         assertEqual(await item.getAttribute("aria-describedby"), "nr-tip");
         await app.mouse.move(600, 300);
-        await app.locator("#nr-finder").focus();
+        await app.locator("#nr-meet").focus();
         await app.keyboard.press("ArrowDown");
         assertEqual(await app.evaluate(() => document.activeElement.id), "nr-richdesktop");
         assertEqual(await app.locator("#nr-tip").innerText(), "RichDesktop");
@@ -527,12 +534,12 @@ async function main() {
     });
 
     await run.check(`RichPass ${theme}  opens its page under the header, selected, its icon before its title; Chats and a chat in the sidebar leave it`, async () => {
-      await page.click("#nr-pass");
+      await pressTool(page, "pass");
       await page.waitForSelector("#richpass-page", { state: "visible" });
       await flushFrames(page);
       const f = await railFacts(page);
-      assertEqual(f.selected, ["pass"], "RichPass is selected while its page is shown");
-      assert(f.barBesideSelected, "the bar slid to RichPass");
+      assertEqual(f.selected, ["more"], "the three dots, which hold RichPass, are selected while its page is shown");
+      assert(f.barBesideSelected, "the bar slid to the dots");
       const p = await page.evaluate(() => {
         const ttl = document.querySelector("#richpass-page .app-title");
         const mark = ttl.querySelector(".app-title-mark");
@@ -584,7 +591,7 @@ async function main() {
       await page.click("#nr-chats");
       await page.waitForSelector("#richpass-page", { state: "hidden" });
       assertEqual((await railFacts(page)).selected, ["chats"], "Chats leaves the page");
-      await page.click("#nr-pass");
+      await pressTool(page, "pass");
       await page.waitForSelector("#richpass-page", { state: "visible" });
       await page.click("#rail-nav .nav-thread");
       await page.waitForSelector("#richpass-page", { state: "hidden" });
@@ -605,7 +612,7 @@ async function main() {
 
     await run.check(`RichPass ${theme}  from the page the keyboard leaves it too: Enter on a RichFinder chat result, and Command+N`, async () => {
       const onPage = async () => {
-        await page.click("#nr-pass");
+        await pressTool(page, "pass");
         await page.waitForSelector("#richpass-page", { state: "visible" });
       };
       await onPage();
@@ -631,7 +638,7 @@ async function main() {
     });
 
     await run.check(`RichPass ${theme}  a past repair does not hide a current protection failure`, async () => {
-      await page.click("#nr-pass");
+      await pressTool(page, "pass");
       await page.waitForSelector("#richpass-page", { state: "visible" });
       await flushFrames(page);
       const repaired = {
@@ -691,7 +698,7 @@ async function main() {
       await page.click("#nr-scribe");
       await page.waitForSelector("#dictation-sheet", { state: "visible" });
       await flushFrames(page);
-      await page.hover("#nr-finder");
+      await page.hover("#nr-meet");
       await page.waitForSelector("#nr-tip", { state: "visible" });
       // The label takes no pointer (`pointer-events: none`), so it cannot be hit-tested; its stacking can.
       const z = await page.evaluate(() => ["nr-tip", "dictation-sheet"].map((id) => parseInt(getComputedStyle(document.getElementById(id)).zIndex, 10)));
