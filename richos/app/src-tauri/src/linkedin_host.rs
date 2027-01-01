@@ -41,7 +41,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use richos_core::linkedin_tools::{Block, BrowserApp, BrowserHost, Page, Piece, Switch, Tab};
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type AXUIElementRef = *const c_void;
 type CFTypeRef = *const c_void;
@@ -555,6 +555,10 @@ impl BrowserHost for MacBrowser {
 
     fn sleep(&self, how_long: Duration) {
         std::thread::sleep(how_long);
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
     }
 }
 

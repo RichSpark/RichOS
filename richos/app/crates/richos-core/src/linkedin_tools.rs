@@ -66,9 +66,12 @@
 //! reader uses the existing status scope to check the user's messages in this chat before asking macOS
 //! for permission. A link discovered during research never opens a permission window.
 use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 pub(crate) const WORK_SCOPE: &str = "RICHOS_LINKEDIN_WORK_SCOPE";
 
@@ -207,6 +210,8 @@ pub trait BrowserHost {
     /// Set the app's `AXEnhancedUserInterface`, the switch an assistive app sets.
     fn set_tree_switch(&self, app: &BrowserApp, on: bool) -> Switch;
     fn sleep(&self, how_long: Duration);
+    /// The clock the wait for the permission is measured on.
+    fn now(&self) -> Instant;
 }
 
 /// Chromium builds its page tree only once an assistive app sets the switch (measured above);
@@ -627,9 +632,10 @@ struct Read {
     pressed: usize,
 }
 
-/// One call: the browser, and whether its switch was set by us.
+/// One call: the browser, who asked for the read, and whether the browser's switch was set by us.
 struct Visit<'a> {
     host: &'a dyn BrowserHost,
+    inbox: &'a Inbox,
     app: BrowserApp,
     switched: Option<Option<bool>>,
 }
@@ -727,6 +733,9 @@ impl Visit<'_> {
 
     fn open_and_read(&mut self, url: &str, accept: &dyn Fn(&str) -> bool, tabs_before: Option<&[Tab]>,
         ours: &mut Option<u64>) -> Result<Read, String> {
+        if self.inbox.canceled() {
+            return Err(CANCELED.into());
+        }
         let before = self.host.addresses(&self.app);
         self.host.open(url, &self.app).map_err(|e| format!("{} could not be asked to open {url}: {e}", self.app.name))?;
         *ours = tabs_before.and_then(|before| self.new_tab(before));
@@ -778,40 +787,35 @@ fn page_answer(url: &str, read: &Read) -> Value {
     out
 }
 
+/// What a read that was canceled says. Nobody is given it: a canceled call is not answered.
+const CANCELED: &str = "The read was canceled. Nothing more was opened.";
+
 /// Read the profile, its own "Show all" pages and its companies' About pages in the user's
 /// default browser.
-pub fn read_profile(host: &dyn BrowserHost, url: &str) -> Result<Value, String> {
-    read_profile_once_asked(host, url, &std::cell::Cell::new(false))
-}
-
-/// [`read_profile`], remembering in `asked` whether this server has already shown macOS's
-/// Accessibility request, so a second read (a retry, or another teammate of the same session)
-/// waits for the same request rather than raising it again.
+///
+/// `asked` is when this server showed macOS's Accessibility request, so a second read (a retry, or
+/// another teammate of the same session) waits for the same request rather than raising it again.
+/// `inbox` says when the call is over: then nothing more is opened.
 ///
 /// **Without the permission** a user-requested read asks macOS once (macOS decides whether to show its
-/// request), then waits up to
-/// [`PERMISSION_POLLS`] seconds, [`WORK_PERMISSION_POLLS`] on the work lease, for the user to
-/// allow RichOS: allowed, the read goes on and
+/// request), then waits for the user to allow RichOS: [`PERMISSION_POLLS`] seconds in Rich's own
+/// conversation, [`WORK_PERMISSION_POLLS`] on the work lease.
+/// Allowed, the read goes on and
 /// says so in its `note`; not allowed, it opens nothing and says the pages were NOT read, why,
 /// and the one thing that makes the same read work. Never a result that looks like a read.
-pub fn read_profile_once_asked(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>) -> Result<Value, String> {
-    let work = std::env::var_os(WORK_SCOPE);
-    read_scoped(host, url, asked, work.as_deref().map(Path::new))
-}
-
-fn read_scoped(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>, work: Option<&Path>) -> Result<Value, String> {
+fn read_scoped(host: &dyn BrowserHost, url: &str, asked: &Cell<Option<Instant>>, inbox: &Inbox, work: Option<&Path>) -> Result<Value, String> {
     let url = check_profile_url(url)?;
     let allowed_now = if host.trusted() {
         false
     } else if work.is_some_and(|path| !user_supplied(path, &url)) {
         return Err("The LinkedIn pages were NOT read. RichOS cannot read this profile without macOS Accessibility permission. Nothing was opened.".into());
     } else {
-        wait_for_permission(host, asked, if work.is_some() { WORK_PERMISSION_POLLS } else { PERMISSION_POLLS })?
+        wait_for_permission(host, asked, inbox, work.is_some())?
     };
     let Some(app) = host.default_browser() else {
         return Err("RichOS could not find the default web browser on this Mac. Nothing was opened.".into());
     };
-    let mut visit = Visit { host, app, switched: None };
+    let mut visit = Visit { host, inbox, app, switched: None };
     let mut result = visit_profile(&mut visit, &url);
     visit.finish();
     if allowed_now {
@@ -857,18 +861,22 @@ fn mentions_profile(text: &str, url: &str) -> bool {
     })
 }
 
-fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>, polls: u32) -> Result<bool, String> {
-    let first = !asked.get();
+fn wait_for_permission(host: &dyn BrowserHost, asked: &Cell<Option<Instant>>, inbox: &Inbox, work: bool) -> Result<bool, String> {
+    let first = asked.get().is_none();
     if first {
         host.ask_for_permission();
-        asked.set(true);
+        asked.set(Some(host.now()));
     }
-    let allowed_now = (0..polls).any(|_| {
+    let polls = if work { WORK_PERMISSION_POLLS } else { PERMISSION_POLLS };
+    let since = host.now();
+    while host.now().duration_since(since) < POLL * polls {
         host.sleep(POLL);
-        host.trusted()
-    });
-    if allowed_now {
-        return Ok(true);
+        if inbox.over() {
+            return Err(CANCELED.into());
+        }
+        if host.trusted() {
+            return Ok(true);
+        }
     }
     // AXIsProcessTrustedWithOptions answers false whether or not macOS put its request up, so
     // RichOS cannot know that the user was shown anything. This says what RichOS did, never what
@@ -949,12 +957,7 @@ pub fn tools() -> Value {
     }]})
 }
 
-pub fn call(host: &dyn BrowserHost, name: &str, args: &Value) -> Result<Value, String> {
-    call_once_asked(host, name, args, &std::cell::Cell::new(false))
-}
-
-/// [`call`], with the server's memory of whether it already raised macOS's request.
-pub fn call_once_asked(host: &dyn BrowserHost, name: &str, args: &Value, asked: &std::cell::Cell<bool>) -> Result<Value, String> {
+fn call(host: &dyn BrowserHost, name: &str, args: &Value, asked: &Cell<Option<Instant>>, inbox: &Inbox) -> Result<Value, String> {
     if name != TOOL_NAME {
         return Err("Unknown LinkedIn tool.".into());
     }
@@ -962,12 +965,13 @@ pub fn call_once_asked(host: &dyn BrowserHost, name: &str, args: &Value, asked: 
     if keys.keys().any(|k| k != "url") {
         return Err("Give only the profile's address.".into());
     }
-    read_profile_once_asked(host, args["url"].as_str().ok_or("Give the profile's address.")?, asked)
+    let work = std::env::var_os(WORK_SCOPE);
+    read_scoped(host, args["url"].as_str().ok_or("Give the profile's address.")?, asked, inbox, work.as_deref().map(Path::new))
 }
 
 /// Entry point used before the desktop shell initializes. Stdout is exclusively MCP frames.
 pub fn run_stdio(host: &dyn BrowserHost) -> io::Result<()> {
-    serve(host, io::stdin().lock(), io::stdout().lock())
+    serve(host, Inbox::read(io::BufReader::new(io::stdin())), io::stdout().lock())
 }
 
 /// One frame of the stdio framing both browser readers' servers use: a line, and whether it was
@@ -996,17 +1000,94 @@ pub(crate) fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<(Vec<u8
     Ok((!frame.is_empty() || oversized).then_some((frame, oversized)))
 }
 
+/// One frame as [`read_frame`] gives it.
+pub(crate) type Frame = (Vec<u8>, bool);
+
+/// What the client sends a browser reader, read on its own thread, so a call under way knows when
+/// it is over.
+///
+/// Measured on `claude` 2.1.358 on 2027-01-01 with a tool server that logs its input: when a job's
+/// Stop ends the calling teammate (`stop_task`), and when a Stop interrupts a turn that made the
+/// call itself, Claude Code sends `notifications/cancelled` with the call's request id within 3 ms
+/// and the server lives on, for the other teammates of the session. When Claude Code is gone, the
+/// input ends.
+pub(crate) struct Inbox {
+    frames: Receiver<Frame>,
+    /// Frames that came during a call, still to be handled.
+    waiting: RefCell<VecDeque<Frame>>,
+    /// The id of the request being handled.
+    request: RefCell<Value>,
+    ended: Cell<bool>,
+}
+
+impl Inbox {
+    pub(crate) fn new(frames: Receiver<Frame>) -> Self {
+        Inbox { frames, waiting: RefCell::default(), request: RefCell::default(), ended: Cell::new(false) }
+    }
+
+    pub(crate) fn read(mut reader: impl BufRead + Send + 'static) -> Self {
+        let (send, frames) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(Some(frame)) = read_frame(&mut reader) {
+                if send.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        Self::new(frames)
+    }
+
+    pub(crate) fn next(&self, idle: Duration) -> Result<Frame, RecvTimeoutError> {
+        match self.waiting.borrow_mut().pop_front() {
+            Some(frame) => Ok(frame),
+            None => self.frames.recv_timeout(idle),
+        }
+    }
+
+    /// The request the next calls of [`Inbox::canceled`] ask about.
+    pub(crate) fn handling(&self, id: &Value) {
+        self.request.replace(id.clone());
+    }
+
+    /// Whether the client has canceled the request being handled.
+    pub(crate) fn canceled(&self) -> bool {
+        let mut waiting = self.waiting.borrow_mut();
+        loop {
+            match self.frames.try_recv() {
+                Ok(frame) => waiting.push_back(frame),
+                Err(why) => {
+                    self.ended.set(why == mpsc::TryRecvError::Disconnected);
+                    break;
+                }
+            }
+        }
+        waiting.iter().filter_map(|(frame, _)| serde_json::from_slice::<Value>(frame).ok())
+            .any(|r| r["method"] == "notifications/cancelled" // dialect-exempt: the protocol's own method name
+                && r["params"]["requestId"] == *self.request.borrow())
+    }
+
+    /// Whether nobody waits for the answer anymore: canceled, or the client is gone.
+    fn over(&self) -> bool {
+        self.canceled() || self.ended.get()
+    }
+}
+
 /// JSON-RPC over stdio, one frame per line, the framing `status_tools::serve` uses: an
 /// oversized message is drained through its newline and refused.
-pub fn serve(host: &dyn BrowserHost, mut reader: impl BufRead, mut writer: impl Write) -> io::Result<()> {
+fn serve(host: &dyn BrowserHost, inbox: Inbox, mut writer: impl Write) -> io::Result<()> {
     let mut initialized = false;
     // One server per session (every teammate of the session reads through it): macOS's
     // request is raised at most once in its life.
-    let asked = std::cell::Cell::new(false);
-    while let Some((frame, oversized)) = read_frame(&mut reader)? {
+    let asked = Cell::new(None);
+    while let Ok((frame, oversized)) = inbox.next(Duration::MAX) {
         let reply = match serde_json::from_slice::<Value>(&frame) {
             Ok(r) if !oversized => {
                 let Some(id) = r.get("id") else { continue };
+                inbox.handling(id);
+                // A call canceled while it waited behind another asks macOS and opens nothing.
+                if inbox.canceled() {
+                    continue;
+                }
                 let result = match r["method"].as_str().unwrap_or("") {
                     "initialize" => {
                         initialized = true;
@@ -1016,7 +1097,10 @@ pub fn serve(host: &dyn BrowserHost, mut reader: impl BufRead, mut writer: impl 
                     "ping" => Ok(json!({})),
                     "tools/list" if initialized => Ok(tools()),
                     "tools/call" if initialized => {
-                        let result = call_once_asked(host, r["params"]["name"].as_str().unwrap_or(""), &r["params"]["arguments"], &asked);
+                        let result = call(host, r["params"]["name"].as_str().unwrap_or(""), &r["params"]["arguments"], &asked, &inbox);
+                        if inbox.canceled() {
+                            continue;
+                        }
                         let error = result.is_err();
                         let text = match result { Ok(v) => v.to_string(), Err(e) => e };
                         Ok(json!({"isError":error,"content":[{"type":"text","text":text}]}))
@@ -1040,7 +1124,6 @@ pub fn serve(host: &dyn BrowserHost, mut reader: impl BufRead, mut writer: impl 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     /// A browser with a few pages. Opening an address shows it (or where it redirects) in the one
@@ -1084,6 +1167,9 @@ mod tests {
         tool_selected: Cell<bool>,
         /// The user allows RichOS once this many waits have passed (`trusted` false before).
         allowed_after: Option<u32>,
+        started: Instant,
+        /// After this many waits the client sends the frame.
+        says: RefCell<Option<(u32, Value, mpsc::Sender<Frame>)>>,
     }
 
     fn safari() -> BrowserApp {
@@ -1126,7 +1212,7 @@ mod tests {
                 tool_tabs: RefCell::default(), next_tab: Cell::new(100), closed: RefCell::default(),
                 tabs_readable: true, open_reuses_tab: false, user_opens_tab: false, linger: 0,
                 lingering: RefCell::default(), hidden_bar: false, user_returns: false, tool_selected: Cell::new(true),
-                allowed_after: None }
+                allowed_after: None, started: Instant::now(), says: RefCell::default() }
         }
         fn with(mut self, url: &str, states: Vec<Vec<Piece>>) -> Self {
             self.states.insert(url.into(), states.into_iter().map(|p| page(url, p)).collect());
@@ -1221,8 +1307,13 @@ mod tests {
             self.switches.borrow_mut().push(on);
             Switch::Set { was: self.switch_was }
         }
+        /// Every wait counts as one second.
+        fn now(&self) -> Instant { self.started + Duration::from_secs(self.slept.get().into()) }
         fn sleep(&self, _: Duration) {
             self.slept.set(self.slept.get() + 1);
+            if let Some((_, frame, client)) = self.says.borrow_mut().take_if(|(at, ..)| *at == self.slept.get()) {
+                client.send(sent(&frame)).unwrap();
+            }
             if self.user_returns && self.tool_selected.get() && !self.tool_tabs.borrow().is_empty() {
                 self.tool_selected.set(false);
                 for tab in self.user_tabs.borrow_mut().iter_mut() {
@@ -1236,6 +1327,20 @@ mod tests {
             lingering.iter_mut().for_each(|(_, left)| *left -= 1);
             lingering.retain(|(_, left)| *left > 0);
         }
+    }
+
+    /// A client that stays connected and cancels nothing.
+    fn nobody_cancels() -> Inbox {
+        let (send, frames) = mpsc::channel();
+        std::mem::forget(send);
+        Inbox::new(frames)
+    }
+    /// A read in Rich's own conversation.
+    fn read_profile_once_asked(host: &Fake, url: &str, asked: &Cell<Option<Instant>>) -> Result<Value, String> {
+        read_scoped(host, url, asked, &nobody_cancels(), None)
+    }
+    fn read_profile(host: &Fake, url: &str) -> Result<Value, String> {
+        read_profile_once_asked(host, url, &Cell::new(None))
     }
 
     const PROFILE: &str = "https://www.linkedin.com/in/ada-walker/";
@@ -1457,8 +1562,8 @@ mod tests {
         let scope = dir.join("status.json");
         let mut fake = ada(safari());
         fake.trusted = false;
-        let asked = std::cell::Cell::new(false);
-        let read = |url| read_scoped(&fake, url, &asked, Some(&scope)).unwrap_err();
+        let asked = Cell::new(None);
+        let read = |url| read_scoped(&fake, url, &asked, &nobody_cancels(), Some(&scope)).unwrap_err();
         assert!(read(PROFILE).contains("Accessibility"));
         assert_eq!((fake.asked.get(), fake.slept.get()), (0, 0), "no scope");
         status_tools::write_scope(&scope, &status_tools::StatusToolScope {
@@ -1490,9 +1595,9 @@ mod tests {
         let mut fake = ada(safari());
         fake.trusted = false;
         fake.allowed_after = Some(180);
-        let out = read_scoped(&fake, PROFILE, &Cell::new(false), Some(&scope)).unwrap();
+        let out = read_scoped(&fake, PROFILE, &Cell::new(None), &nobody_cancels(), Some(&scope)).unwrap();
         assert!(out["profile"].to_string().contains("Ada"), "{out}");
-        assert!(read_scoped(&ada(safari()), PROFILE, &asked, Some(&scope)).is_ok());
+        assert!(read_scoped(&ada(safari()), PROFILE, &asked, &nobody_cancels(), Some(&scope)).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1514,7 +1619,7 @@ mod tests {
     fn macos_is_asked_once_however_many_reads_follow() {
         let mut fake = ada(safari());
         fake.trusted = false;
-        let asked = Cell::new(false);
+        let asked = Cell::new(None);
         read_profile_once_asked(&fake, PROFILE, &asked).unwrap_err();
         let again = read_profile_once_asked(&fake, PROFILE, &asked).unwrap_err();
         assert_eq!(fake.asked.get(), 1, "the second read raised macOS's request again");
@@ -1527,11 +1632,11 @@ mod tests {
         let mut fake = ada(safari());
         fake.trusted = false;
         fake.allowed_after = Some(PERMISSION_POLLS + 1);
-        let asked = Cell::new(false);
+        let asked = Cell::new(None);
         read_profile_once_asked(&fake, PROFILE, &asked).unwrap_err();
         assert!(fake.opened.borrow().is_empty());
         fake.sleep(POLL); // the user turns RichOS on, then says so
-        let out = read_scoped(&fake, PROFILE, &asked, None).unwrap();
+        let out = read_scoped(&fake, PROFILE, &asked, &nobody_cancels(), None).unwrap();
         assert!(out["profile"].to_string().contains("Ada"), "{out}");
         assert_eq!(fake.asked.get(), 1, "macOS was asked again although RichOS was allowed");
         assert!(!out["note"].as_str().unwrap_or("").contains("during this read"), "{out}");
@@ -1557,12 +1662,89 @@ mod tests {
             "params":{"name":TOOL_NAME,"arguments":{"url":PROFILE}}}).to_string();
         let input = [json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}).to_string(), call(1), call(2)].join("\n") + "\n";
         let mut out = Vec::new();
-        serve(&fake, io::Cursor::new(input), &mut out).unwrap();
+        serve(&fake, Inbox::read(io::Cursor::new(input)), &mut out).unwrap();
         assert_eq!(fake.asked.get(), 1);
         let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         for reply in &replies[1..] {
             assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
         }
+    }
+
+    fn sent(frame: &Value) -> Frame {
+        (format!("{frame}\n").into_bytes(), false)
+    }
+    /// What Claude Code sends when the job whose teammate made call `id` is stopped ([`Inbox`]).
+    fn stopped(id: u32) -> Value {
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled", // dialect-exempt: the protocol's own method name
+            "params":{"requestId":id,"reason":"AbortError: The operation was aborted."}})
+    }
+    /// The server's replies to an initialize, a read for each id in `reads` and then `rest`.
+    fn served(fake: &Fake, reads: &[u32], rest: &[Value], client: mpsc::Sender<Frame>, frames: Receiver<Frame>) -> Vec<Value> {
+        client.send(sent(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))).unwrap();
+        for id in reads {
+            client.send(sent(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":TOOL_NAME,"arguments":{"url":PROFILE}}}))).unwrap();
+        }
+        rest.iter().for_each(|frame| client.send(sent(frame)).unwrap());
+        drop(client);
+        let mut out = Vec::new();
+        serve(fake, Inbox::new(frames), &mut out).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_read_whose_job_was_stopped_opens_nothing_when_richos_is_allowed_later() {
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        fake.allowed_after = Some(30);
+        let (client, frames) = mpsc::channel();
+        fake.says.replace(Some((5, stopped(1), client.clone())));
+        // `client` stays here, so the connection stays open.
+        let inbox = Inbox::new(frames);
+        inbox.handling(&json!(1));
+        let out = read_scoped(&fake, PROFILE, &Cell::new(None), &inbox, None);
+        assert!(fake.opened.borrow().is_empty(), "the stopped read opened the user's browser: {:?}", fake.opened.borrow());
+        assert_eq!((out, fake.slept.get()), (Err(CANCELED.into()), 5), "the stopped read went on waiting");
+        // Through the server: a canceled call is not answered.
+        fake.slept.set(0);
+        let (client, frames) = mpsc::channel();
+        fake.says.replace(Some((5, stopped(1), client.clone())));
+        assert_eq!(served(&fake, &[1], &[], client, frames).len(), 1);
+        assert!(fake.opened.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_read_stopped_between_two_pages_opens_no_further_page() {
+        let fake = ada(safari());
+        let (client, frames) = mpsc::channel();
+        fake.says.replace(Some((1, stopped(1), client.clone())));
+        let replies = served(&fake, &[1], &[], client, frames);
+        assert_eq!(fake.opened.borrow().as_slice(), &[PROFILE]);
+        assert!(fake.tool_tabs.borrow().is_empty(), "the page's tab was left open");
+        assert_eq!(replies.len(), 1, "a canceled call was answered");
+    }
+
+    #[test]
+    fn a_call_stopped_while_it_waited_its_turn_asks_nothing_and_ends_no_other_call() {
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        let (client, frames) = mpsc::channel();
+        assert_eq!(served(&fake, &[1], &[stopped(1)], client, frames).len(), 1);
+        assert_eq!((fake.asked.get(), fake.slept.get()), (0, 0));
+        let fake = ada(safari());
+        let (client, frames) = mpsc::channel();
+        let replies = served(&fake, &[1, 2], &[stopped(1)], client, frames);
+        assert_eq!((&replies[1]["id"], &replies[1]["result"]["isError"]), (&json!(2), &json!(false)), "{replies:?}");
+    }
+
+    #[test]
+    fn a_read_still_waiting_when_claude_code_is_gone_opens_nothing() {
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        fake.allowed_after = Some(30);
+        let (client, frames) = mpsc::channel();
+        served(&fake, &[1], &[], client, frames);
+        assert!(fake.opened.borrow().is_empty());
     }
 
     #[test]
@@ -1841,7 +2023,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":TOOL_NAME,"arguments":{"url":PROFILE,"x":1}}}),
         ].iter().map(|v| v.to_string() + "\n").collect::<String>();
         let mut out = Vec::new();
-        serve(&fake, io::Cursor::new(input), &mut out).unwrap();
+        serve(&fake, Inbox::read(io::Cursor::new(input)), &mut out).unwrap();
         let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(replies.len(), 4, "a notification was answered");
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
