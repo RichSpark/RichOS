@@ -75,10 +75,10 @@ class MacNameTest {
     private val second = ConversationThread("b", "Budget", companyId = "two", company = "Lumen")
     private val choices = listOf(Company("one", "Harbor"), Company("two", "Lumen"), Company("three", "Den"))
 
-    private fun picker(empty: Boolean = false, current: ConversationThread = first): androidx.compose.runtime.MutableState<ShareSheet> {
+    private fun picker(empty: Boolean = false, current: ConversationThread = first, others: List<ConversationThread> = listOf(second)): androidx.compose.runtime.MutableState<ShareSheet> {
         val state = AppState.of(Session(
             chats = Chats(enabled = true, companies = choices), capabilities = listOf("chats"),
-            threads = if (empty) emptyList() else listOf(current, second), selectedThreadId = if (empty) null else current.id,
+            threads = if (empty) emptyList() else listOf(current) + others, selectedThreadId = if (empty) null else current.id,
         ), emptyList(), null, null)
         val sheet = androidx.compose.runtime.mutableStateOf(ShareSheet(ShareKind.PHOTO, caption = "Notes", destination = state.shareDestination))
         compose.setContent {
@@ -171,6 +171,17 @@ class MacNameTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Notes").assertIsDisplayed()
         assertEquals(draft, selected.value.destination)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun theOnlyEmptyDraftOpensCompaniesDirectly() {
+        val draft = ConversationThread("phone:42", "New chat", titled = false)
+        val selected = picker(current = draft, others = emptyList())
+        compose.onNodeWithText("Choose a company").performClick()
+        compose.onNodeWithText("New chat in").assertIsDisplayed()
+        compose.onNodeWithText("Lumen").performClick()
+        assertEquals(draft.id, selected.value.destination?.id)
+        assertEquals("two", selected.value.newCompany?.id)
         assertTrue(events.isEmpty())
     }
 
