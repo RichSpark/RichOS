@@ -831,12 +831,17 @@ extension PhoneChatsTests {
         var frame = try changed(s, minute: 43)
         frame.chats[0].state = "working"
         await store.apply(.chat(.changes(frame))).value
+        for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(await mac.requests.count == 1)
+        frame.chats[0].last_at = "2026-12-31T12:44:00.000Z"
+        frame.chats[0].state = "needs_you"
+        await store.apply(.chat(.changes(frame))).value
         try await Task.sleep(for: .milliseconds(350))
-        #expect(await mac.requests.isEmpty)
+        #expect(await mac.requests.count == 1)
         frame.chats[0].state = "new"
         await store.apply(.chat(.changes(frame))).value
         for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
-        #expect(await mac.requests.count == 1)
+        #expect(await mac.requests.count == 2)
         #expect(!store.state.needsRecent)
     }
 }
