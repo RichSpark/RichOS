@@ -806,29 +806,11 @@ if ! python3 "$DIR/lib/ios_ui_shards.py" split "$WORK" "$SHARDS" "$TIMES" "${SEL
   echo "  FAIL  native-ios-ui: the test list could not be split"; exit 1
 fi
 
-# One lease covers boot, UI execution and shutdown. Idle booted simulators are not free.
-cat > "$WORK/run-simulator.sh" <<'SIMULATOR'
-#!/usr/bin/env bash
-set -euo pipefail
-work="$1"; xctestrun="$2"; i="$3"; udid="$4"; shift 4
-trap 'rc=$?; python3 "$RICHOS_TESTDEVICES" release-ios --id "$udid" --owner-pid "$RICHOS_TEST_DEVICE_OWNER_PID" >/dev/null || rc=1
-  exit "$rc"' EXIT
-python3 "$RICHOS_TESTDEVICES" boot-ios --id "$udid"
-xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLocale -string en_US
-xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLanguages -array en-US
-xcrun simctl privacy "$udid" grant microphone dev.richos.connect >/dev/null 2>&1 || true
-TZ=UTC python3 "$RICHOS_NATIVE_WORK" -- xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
-  -derivedDataPath "$work/dd-$i" -resultBundlePath "$work/result-$i.xcresult" \
-  "$@"
-SIMULATOR
 export RICHOS_TESTDEVICES="$ROOT/richos/engine/scripts/lib/testdevices.py"
 export RICHOS_TEST_DEVICE_OWNER_PID=$$
 export RICHOS_NATIVE_WORK="$ROOT/richos/engine/scripts/lib/native-work.py"
 START=$(date +%s)
 for i in "${!SIM_UDID[@]}"; do
-  s=$(( i % SHARDS + 1 ))
-  ARGS=()
-  while IFS= read -r a; do [ -n "$a" ] && ARGS+=("$a"); done < "$WORK/shard-$s.args"
   # A completed device needs no simulator on an unchanged retry. Its original
   # enumeration and result bundles are checked against the same input identity.
   if [ -n "$PREVIOUS" ] && [ -f "$PREVIOUS/tests-$i.json" ] && \
@@ -852,27 +834,39 @@ for i in "${!SIM_UDID[@]}"; do
     echo "  FAIL  native-ios-ui: simulator acquisition"; exit 1
   }
   CREATED+=("${SIM_UDID[$i]}")
-  # Enumeration does not execute tests. It proves even unrun/missing cases remain
-  # obligations, rather than relying on whatever a failed bundle happened to list.
-  # A retry copied the previous run's enumeration here above, and xcodebuild refuses to write
-  # over a file (2026-10-23, run 20261023T213406Z-qfskgufe: "Invalid test enumeration output path").
-  rm -f "$WORK/tests-$i.json"
-  python3 "$RICHOS_NATIVE_WORK" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
-    -destination "id=${SIM_UDID[$i]}" "${SELECT[@]}" -enumerate-tests \
-    -test-enumeration-style flat -test-enumeration-format json \
-    -test-enumeration-output-path "$WORK/tests-$i.json" > "$WORK/enumerate-$i.log" 2>&1 || {
-      cat "$WORK/enumerate-$i.log"; echo "  FAIL  native-ios-ui: test enumeration"; exit 1; }
-  python3 "$DIR/lib/ios_ui_shards.py" retry "$WORK" "$PREVIOUS" "$i"
-  ARGS=()
-  while IFS= read -r a; do [ -n "$a" ] && ARGS+=("$a"); done < "$WORK/retry-$i.args"
-  if [ "${#ARGS[@]}" -eq 0 ]; then
-    touch "$WORK/reused-$i"
-    echo 0 > "$WORK/test-$i.rc"
-    python3 "$RICHOS_TESTDEVICES" release-ios --id "${SIM_UDID[$i]}" --owner-pid $$ --if-ours >/dev/null
-    CREATED=("${CREATED[@]/${SIM_UDID[$i]}}")
-    continue
-  fi
-
+  # Xcode launches the test host to enumerate cases. Keep boot, enumeration and
+  # execution under one run-active supervisor until the simulator shuts down.
+  cat > "$WORK/run-simulator.sh" <<'SIMULATOR'
+#!/usr/bin/env bash
+set -euo pipefail
+WORK="$1"; XCTESTRUN="$2"; i="$3"; udid="$4"; DIR="$5"; PREVIOUS="$6"; shift 6
+trap 'rc=$?; python3 "$RICHOS_TESTDEVICES" release-ios --id "$udid" --owner-pid "$RICHOS_TEST_DEVICE_OWNER_PID" >/dev/null || rc=1
+  exit "$rc"' EXIT
+python3 "$RICHOS_TESTDEVICES" boot-ios --id "$udid"
+# Enumeration does not execute tests. It proves even unrun/missing cases remain
+# obligations, rather than relying on whatever a failed bundle happened to list.
+# A retry copied the previous run's enumeration here above, and xcodebuild refuses to write
+# over a file (2026-10-23, run 20261023T213406Z-qfskgufe: "Invalid test enumeration output path").
+rm -f "$WORK/tests-$i.json"
+python3 "$RICHOS_NATIVE_WORK" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
+  -destination "id=$udid" "$@" -enumerate-tests \
+  -test-enumeration-style flat -test-enumeration-format json \
+  -test-enumeration-output-path "$WORK/tests-$i.json" > "$WORK/enumerate-$i.log" 2>&1 || {
+    cat "$WORK/enumerate-$i.log"; echo "  FAIL  native-ios-ui: test enumeration"; exit 1; }
+python3 "$DIR/lib/ios_ui_shards.py" retry "$WORK" "$PREVIOUS" "$i"
+ARGS=()
+while IFS= read -r a; do [ -n "$a" ] && ARGS+=("$a"); done < "$WORK/retry-$i.args"
+if [ "${#ARGS[@]}" -eq 0 ]; then
+  touch "$WORK/reused-$i"
+  exit 0
+fi
+xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLocale -string en_US
+xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLanguages -array en-US
+xcrun simctl privacy "$udid" grant microphone dev.richos.connect >/dev/null 2>&1 || true
+TZ=UTC python3 "$RICHOS_NATIVE_WORK" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "id=$udid" \
+  -derivedDataPath "$WORK/dd-$i" -resultBundlePath "$WORK/result-$i.xcresult" \
+  "${ARGS[@]}"
+SIMULATOR
   # Under proof-run.py (RICHOS_WORKER_TOKENS set), the simulators count against the run the way a
   # mutation pool's workers do (richos/engine/scripts/lib/worker_tokens.py): one runs on this
   # suite's own free slot, whichever simulator holds it, and every other on a token of the budget.
@@ -888,7 +882,7 @@ for i in "${!SIM_UDID[@]}"; do
     # A lease that ends mid-run ends the run at once (exit 75, test-$i.lost): NOT RUN, never a verdict.
     if ${TOKEN[@]+"${TOKEN[@]}"} python3 "$RICHOS_TESTDEVICES" run-active --kind ios-simulator \
          --id "${SIM_UDID[$i]}" --owner-pid $$ --lost-file "$WORK/test-$i.lost" -- bash "$WORK/run-simulator.sh" "$WORK" "$XCTESTRUN" "$i" \
-         "${SIM_UDID[$i]}" "${ARGS[@]}" > "$WORK/test-$i.log" 2>&1; then rc=0; else rc=$?; fi
+         "${SIM_UDID[$i]}" "$DIR" "$PREVIOUS" "${SELECT[@]}" > "$WORK/test-$i.log" 2>&1; then rc=0; else rc=$?; fi
     echo "$rc" > "$WORK/test-$i.rc"; echo $(( $(date +%s) - T0 )) > "$WORK/test-$i.secs" )
 done
 wait
