@@ -789,8 +789,11 @@ fn page_answer(url: &str, read: &Read) -> Value {
     out
 }
 
-/// What a read that was canceled says. Nobody is given it: a canceled call is not answered.
+/// What a read that was canceled between two pages says. A canceled call is not answered.
 const CANCELED: &str = "The read was canceled. Nothing more was opened.";
+/// The same for a read that still waited for the permission.
+const ENDED_WAITING: &str = "The LinkedIn pages were NOT read: the call ended before the user allowed RichOS's macOS \
+    Accessibility permission. Nothing was opened.";
 
 /// Read the profile, its own "Show all" pages and its companies' About pages in the user's
 /// default browser.
@@ -874,7 +877,7 @@ fn wait_for_permission(host: &dyn BrowserHost, asked: &Cell<Option<Instant>>, in
     while host.now().duration_since(since) < POLL * polls {
         host.sleep(POLL);
         if inbox.over() {
-            return Err(CANCELED.into());
+            return Err(ENDED_WAITING.into());
         }
         if host.trusted() {
             return Ok(true);
@@ -1721,7 +1724,7 @@ mod tests {
         inbox.handling(&json!(1));
         let out = read_scoped(&fake, PROFILE, &Cell::new(None), &inbox, None);
         assert!(fake.opened.borrow().is_empty(), "the stopped read opened the user's browser: {:?}", fake.opened.borrow());
-        assert_eq!((out, fake.slept.get()), (Err(CANCELED.into()), 5), "the stopped read went on waiting");
+        assert_eq!((out, fake.slept.get()), (Err(ENDED_WAITING.into()), 5), "the stopped read went on waiting");
         // Through the server: a canceled call is not answered.
         fake.slept.set(0);
         let (client, frames) = mpsc::channel();
