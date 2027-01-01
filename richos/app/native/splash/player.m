@@ -356,7 +356,8 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     atomic_int _status;
     AVAssetReader *_reader;
     AVAssetReaderTrackOutput *_frames;
-    CMSampleBufferRef _preroll[PrerollFrames];
+    CMSampleBufferRef _preroll[PrerollFrames]; // preparation, then media queue
+    dispatch_group_t _warming;       // the decoder's warm-up
     int _frameIndex;                 // preparation, then media queue
     int _frameCount;
     atomic_int _queuedFrames;
@@ -606,12 +607,16 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
         player->_visible = YES;
         [player start];
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), self.timeline, ^{
-        RichSplashPlayer *player = weak;
-        if (player && player.status == VideoPreroll) {
-            fputs("[richos] native splash: display layer did not become ready\n", stderr);
-            [player fail:VideoFailed];
-        }
+    // The display layer's second starts when it has been given frames.
+    dispatch_queue_t timeline = self.timeline;
+    dispatch_group_notify(_warming, timeline, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), timeline, ^{
+            RichSplashPlayer *player = weak;
+            if (player && player.status == VideoPreroll) {
+                fputs("[richos] native splash: display layer did not become ready\n", stderr);
+                [player fail:VideoFailed];
+            }
+        });
     });
 }
 
@@ -623,10 +628,11 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     // Load the decoder while the still is read, not after the window shows: a cold
     // decoder held the movie's clock about 90 ms (median) behind the window in the
     // test VM, a warm one about 20 ms (launch-speed walks of nightlies 149 and 151).
-    // The window waits for none of it, so a decoder that never answers cannot keep
-    // RichOS from showing; the film then fails to its fallback.
+    // The film waits for it, the window does not: a decoder that never answers cannot
+    // keep RichOS from showing, and the page then plays the opening itself.
+    _warming = dispatch_group_create();
     CMSampleBufferRef first = (CMSampleBufferRef)CFRetain(_preroll[0]);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    dispatch_group_async(_warming, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         warmDecoder(first);
         CFRelease(first);
     });
@@ -715,12 +721,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
             RichSplashPlayer *player = weak;
             if (player) dispatch_async(player.timeline, ^{ [player fail:VideoFailed]; });
         }];
-    for (int i = 0; i < PrerollFrames; i++) {
-        [self.renderer enqueueSampleBuffer:_preroll[i]];
-        atomic_fetch_add(&_queuedFrames, 1);
-        CFRelease(_preroll[i]);
-        _preroll[i] = NULL;
-    }
     if (@available(macOS 14.4, *)) {
         _readyObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification
             object:self.video queue:nil usingBlock:^(NSNotification *notification) {
@@ -741,6 +741,20 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{ [weak showRestart]; });
+    // Two decoders starting at once held the film back about 60 ms in the test VM, so
+    // the renderer gets its first frames when the warm-up is over.
+    dispatch_group_notify(_warming, self.media, ^{ [weak fill]; });
+}
+
+// Called on the media queue.
+- (void)fill {
+    if (self.status != VideoPreroll) return;
+    for (int i = 0; i < PrerollFrames; i++) {
+        [self.renderer enqueueSampleBuffer:_preroll[i]];
+        atomic_fetch_add(&_queuedFrames, 1);
+        CFRelease(_preroll[i]);
+        _preroll[i] = NULL;
+    }
     // Read ahead while the first frame becomes ready. The renderer controls its
     // own backpressure and its reader never occupies the clock's queue.
     [self feed];

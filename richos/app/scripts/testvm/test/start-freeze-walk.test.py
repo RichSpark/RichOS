@@ -47,8 +47,9 @@ class Verdicts(unittest.TestCase):
                          [True, True, False, False, False])
 
     def test_a_row_says_how_the_film_ended(self):
-        self.assertEqual([walk.ending(OPENING % (0, 'reached authored endpoint')), walk.ending(OPENING % (0, 'renderer missed the authored endpoint')), walk.ending('')],
-                         ['normal', 'fallback', None])
+        self.assertEqual([walk.ending(OPENING % (0, 'reached authored endpoint')), walk.ending(OPENING % (0, 'renderer missed the authored endpoint')),
+                          walk.ending(OPENING % (0, 'timed out waiting for the renderer')), walk.ending('')],
+                         ['normal', 'fallback', 'fallback', None])
 
     def test_a_film_the_page_took_over_from_has_left_the_screen_too(self):
         self.assertEqual([walk.finished('[richos] native splash: fade complete'), walk.finished(OPENING % (0, 'renderer missed the authored endpoint')),
