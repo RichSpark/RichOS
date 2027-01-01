@@ -1329,7 +1329,11 @@ impl WorkHost {
             if !inactive && !self.may_send(binding, &format!("peer:{through}"), Some(through)) {
                 continue;
             }
-            backend.held_inputs.lock().unwrap().remove(&through);
+            // Live delivery also looks here, but only the queue can send a
+            // worker restart on a safe lease. Keep it until that turn runs.
+            if inactive || !Self::worker_continuation(&message) {
+                backend.held_inputs.lock().unwrap().remove(&through);
+            }
             if !inactive && !waits(&message, through) {
                 return Ok(Some((message, through)));
             }
@@ -1917,6 +1921,9 @@ impl WorkHost {
                 // was: it is not given to it again in this process ([`Inner::delivered`]).
                 if let (Ok(_), Some(through)) = (&result, turn.strip_prefix("peer:").and_then(|n| n.parse::<u64>().ok())) {
                     inner.note_given(&session, through);
+                    if Self::worker_continuation(message) {
+                        backend.held_inputs.lock().unwrap().remove(&through);
+                    }
                 }
             }
             if matches!(&result, Err(CognitionError::Io(_))) {
@@ -5019,10 +5026,10 @@ pub(crate) mod tests {
         cut: Arc<AtomicUsize>,
         prompts: Arc<Mutex<Vec<(String, String)>>>,
         commands: Arc<Mutex<crate::lease_commands::CommandReading>>,
-        before_cut: BeforeCut,
+        during_turn: DuringTurn,
     }
-    /// What happens elsewhere while Stu's turn runs, just before the limit cuts it (run once).
-    type BeforeCut = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+    /// What happens elsewhere during Stu's next prompt, before any refusal (run once).
+    type DuringTurn = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
     impl Cognition for LimitedLease {
         fn session_id(&self)->&str {&self.session}
         fn account(&self)->Option<&str> {Some(&self.account)}
@@ -5030,9 +5037,9 @@ pub(crate) mod tests {
         fn refresh_team(&mut self)->Result<bool,CognitionError> {Ok(true)}
         fn prompt(&mut self,text:&str,_:&mut dyn FnMut(TurnItem))->Result<String,CognitionError> {
             self.prompts.lock().unwrap().push((self.account.clone(),text.to_string()));
+            let elsewhere = self.during_turn.lock().unwrap().take();
+            if let Some(elsewhere) = elsewhere { elsewhere(); }
             if self.cut.fetch_update(Ordering::SeqCst,Ordering::SeqCst,|left|left.checked_sub(1)).is_ok() {
-                let elsewhere=self.before_cut.lock().unwrap().take();
-                if let Some(elsewhere)=elsewhere {elsewhere();}
                 if crate::quota::credits::is_api(&self.account) {
                     let mut frame = balance_error();
                     self.quota.observe_billing_frame(&self.account, &mut frame);
@@ -5050,14 +5057,14 @@ pub(crate) mod tests {
     }
     struct LimitedFactory { quota: Arc<crate::quota::Service>, spawns: Arc<AtomicUsize>, resets_at: u64,
         cut: Arc<AtomicUsize>, prompts: Arc<Mutex<Vec<(String, String)>>>,
-        commands: Arc<Mutex<crate::lease_commands::CommandReading>>, before_cut: BeforeCut }
+        commands: Arc<Mutex<crate::lease_commands::CommandReading>>, during_turn: DuringTurn }
     impl LeaseFactory for LimitedFactory {
         fn spawn(&self)->Result<Box<dyn Cognition>,CognitionError> {unreachable!()}
         fn spawn_work(&self,_:&ThreadBinding)->Result<Box<dyn Cognition>,CognitionError> {
             let n=self.spawns.fetch_add(1,Ordering::SeqCst);
             Ok(Box::new(LimitedLease {quota:self.quota.clone(),session:format!("stu-limited-{n}"),account:self.quota.billing_account().id,
                 resets_at:self.resets_at,cut:self.cut.clone(),prompts:self.prompts.clone(),commands:self.commands.clone(),
-                before_cut:self.before_cut.clone()}))
+                during_turn:self.during_turn.clone()}))
         }
     }
     struct Limited {
@@ -5070,7 +5077,7 @@ pub(crate) mod tests {
         prompts: Arc<Mutex<Vec<(String, String)>>>,
         /// What Stu's leases report running (`Clear` unless a test says otherwise).
         commands: Arc<Mutex<crate::lease_commands::CommandReading>>,
-        before_cut: BeforeCut,
+        during_turn: DuringTurn,
         resets_at: u64,
     }
     /// A quota service with Account 1 in use and Home, both read with room (the probe fixture),
@@ -5094,15 +5101,15 @@ pub(crate) mod tests {
         let resets_at=crate::util::now_millis()+3_600_000;
         let (cut,prompts)=(Arc::new(AtomicUsize::new(cut)),Arc::new(Mutex::new(Vec::new())));
         let commands=Arc::new(Mutex::new(crate::lease_commands::CommandReading::Clear));
-        let before_cut: BeforeCut=Arc::new(Mutex::new(None));
+        let during_turn: DuringTurn=Arc::new(Mutex::new(None));
         let notices=Arc::new(RecordingNotifier::default());
         let host=WorkHost::new(&h.state,Box::new(LimitedFactory {quota:quota.clone(),spawns:Arc::new(AtomicUsize::new(0)),
-            resets_at,cut:cut.clone(),prompts:prompts.clone(),commands:commands.clone(),before_cut:before_cut.clone()}),notices.clone());
+            resets_at,cut:cut.clone(),prompts:prompts.clone(),commands:commands.clone(),during_turn:during_turn.clone()}),notices.clone());
         let clock=Arc::new(RecordedRetryClock::default());
         host.set_retry_clock(clock.clone());
         host.set_quota(quota.clone());
         crate::session_tools::bind(&h.root.join("peer-status.json"),&host.message_scope(&h.binding),"front","rich",None).unwrap();
-        Limited {h,host,quota,clock,notices,cut,prompts,commands,before_cut,resets_at}
+        Limited {h,host,quota,clock,notices,cut,prompts,commands,during_turn,resets_at}
     }
     impl Limited {
         /// Rich hands Stu `text`; returns once the run loop has finished `completed` turns.
@@ -5277,29 +5284,45 @@ pub(crate) mod tests {
         let session = backend.inner.lock().unwrap().lease_session.clone().unwrap();
         stu.host.note_automatic_turn(&backend, &session, true);
         let mut frame = balance_error();
-        frame["parent_tool_use_id"] = "call".into();
-        frame["agent_id"] = "worker-id".into();
-        stu.quota.observe_billing_frame(&route, &mut frame);
-        for _ in 0..2 {
-            stu.host.observe_worker(&backend, &stu.h.binding, &session, &frame);
+        for (call, id) in [("call", "worker-id"), ("another", "second-id")] {
+            frame["parent_tool_use_id"] = call.into();
+            frame["agent_id"] = id.into();
+            stu.quota.observe_billing_frame(&route, &mut frame);
+            for _ in 0..2 {
+                stu.host.observe_worker(&backend, &stu.h.binding, &session, &frame);
+            }
+            assert!(backend.inner.lock().unwrap().worker_limit_notices.contains(call), "worker refusal lost");
         }
-        assert!(backend.inner.lock().unwrap().worker_limit_notices.contains("call"), "worker refusal lost");
         stu.host.note_automatic_turn(&backend, &session, false);
         if near_line {
             assert!(!stu.quota.view().admission.allows_work());
-            // A later correction still goes to Stu while only the worker waits.
-            stu.send("Keep the title", 2);
+            until("waiting for Stu on the plan", || !stu.deliveries("account_moved").is_empty());
+            assert!(stu.deliveries("worker_usage_limit").is_empty(), "sent restart while workers paused");
+
+            // The plan returns during a later correction. Live inbox wakes see
+            // both older restarts, but only the queue may deliver them.
+            struct Live;
+            impl TurnCancel for Live { fn cancel(&self) -> bool { false } }
+            let (host, binding, quota, b) = (stu.host.clone(), stu.h.binding.clone(), stu.quota.clone(), backend.clone());
+            *stu.during_turn.lock().unwrap() = Some(Box::new(move || {
+                b.inner.lock().unwrap().peer_input = Some(Arc::new(Live));
+                quota.before_turn("1", Some(reading(5.)));
+                host.wake_messages(&binding);
+                host.wake_messages(&binding);
+                assert_eq!(b.held_inputs.lock().unwrap().len(), 2);
+            }));
+            stu.send("Keep the title", 3);
             until("waiting for the correction", || !stu.deliveries("Keep the title").is_empty());
-            assert!(stu.deliveries("worker-id").is_empty(), "sent restart while workers paused");
             assert_eq!(stu.deliveries("Keep the title"), ["1"]);
-            stu.quota.before_turn("1", Some(reading(5.)));
-            stu.host.wake_messages(&stu.h.binding);
         } else {
             assert!(!stu.host.wait_for_completed(2, std::time::Duration::from_millis(300)));
             stu.quota.accounts.reset_used("1").unwrap();
         }
-        until("waiting for the worker restart", || !stu.deliveries("worker-id").is_empty());
+        let scope = stu.host.message_scope(&stu.h.binding);
+        until("waiting for both restarts", || !crate::session_tools::undelivered(&scope, "stu").unwrap());
+        assert!(backend.held_inputs.lock().unwrap().is_empty());
         assert_eq!(stu.deliveries("worker-id"), ["1"]);
+        assert_eq!(stu.deliveries("second-id"), ["1"]);
         stu.end();
     }
 
@@ -5411,7 +5434,7 @@ pub(crate) mod tests {
         let (quota,home)=account_one_and_home_with_room(&h);
         let stu=stu_with_a_usage_limit(h,quota.clone(),1);
         let elsewhere=(quota.clone(),home.id.clone());
-        *stu.before_cut.lock().unwrap()=Some(Box::new(move || {
+        *stu.during_turn.lock().unwrap()=Some(Box::new(move || {
             let (quota,home)=elsewhere;
             let now=crate::util::now_millis();
             assert_eq!(quota.limit_reached("1",Some(now+3_600_000)),crate::claude_accounts::AfterLimit::Continue);
@@ -5460,7 +5483,7 @@ pub(crate) mod tests {
         let (quota,home)=account_one_and_home_with_room(&h);
         let stu=stu_with_a_usage_limit(h,quota.clone(),1);
         let elsewhere=(quota.clone(),home.id.clone());
-        *stu.before_cut.lock().unwrap()=Some(Box::new(move || {
+        *stu.during_turn.lock().unwrap()=Some(Box::new(move || {
             let (quota,home)=elsewhere;
             let now=crate::util::now_millis();
             assert_eq!(quota.limit_reached("1",Some(now+3_600_000)),crate::claude_accounts::AfterLimit::Continue);
@@ -5517,7 +5540,7 @@ pub(crate) mod tests {
         let stu=stu_with_a_usage_limit(h,quota.clone(),1);
         *stu.commands.lock().unwrap()=crate::lease_commands::CommandReading::Running(1);
         let elsewhere=(quota.clone(),home.id.clone());
-        *stu.before_cut.lock().unwrap()=Some(Box::new(move || {
+        *stu.during_turn.lock().unwrap()=Some(Box::new(move || {
             let (quota,home)=elsewhere;
             let now=crate::util::now_millis();
             assert_eq!(quota.limit_reached("1",Some(now+3_600_000)),crate::claude_accounts::AfterLimit::Continue);
@@ -5563,7 +5586,7 @@ pub(crate) mod tests {
         let (quota,home)=account_one_and_home_with_room(&h);
         let stu=stu_with_a_usage_limit(h,quota.clone(),1);
         let elsewhere=(quota.clone(),home.id.clone());
-        *stu.before_cut.lock().unwrap()=Some(Box::new(move || {
+        *stu.during_turn.lock().unwrap()=Some(Box::new(move || {
             let (quota,home)=elsewhere;
             let now=crate::util::now_millis();
             assert_eq!(quota.limit_reached("1",Some(now+3_600_000)),crate::claude_accounts::AfterLimit::Continue);
