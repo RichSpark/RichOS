@@ -706,6 +706,14 @@ struct StoredConfig {
     /// answers Ink for anything this build cannot draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resources_view: Option<String>,
+    /// **The tools on the navigation rail** (CEO, 2027-01-01, rounds 177 to 177.2): which are on it
+    /// and which under its three dots, in the user's order. An absent key reads as "never changed",
+    /// and the rail then has the order the app ships with (`ui/nav-more.js`, which knows the tools).
+    ///
+    /// Kept as it stands in the file and read by [`ConfigStore::sidebar_tools`], so a shape only a
+    /// later build knows never costs the user his other settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidebar_tools: Option<serde_json::Value>,
     #[serde(default)]
     cleaner_on: bool,
     #[serde(default)]
@@ -746,6 +754,17 @@ fn idle_session_minutes_default() -> u32 {
 /// The views the resources square can be drawn in. The first is the default.
 pub const RESOURCES_VIEWS: [&str; 2] = ["ink", "readout"];
 
+/// One tool of the navigation rail: on the rail, or under its three dots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarTool {
+    pub id: String,
+    pub on: bool,
+    /// Chosen, but its place was filled while the tool was not on this Mac: it is under the dots until
+    /// a place is free.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+}
+
 impl Default for StoredConfig {
     fn default() -> Self {
         StoredConfig {
@@ -779,6 +798,7 @@ impl Default for StoredConfig {
             show_context_meter: false,
             show_richos_monitor: false,
             resources_view: None,
+            sidebar_tools: None,
             cleaner_on: false,
             cleaner_inbox_first: false,
             cleaner_root: None,
@@ -1516,6 +1536,22 @@ impl ConfigStore {
         }
         self.config.resources_view = Some(view.to_string());
         self.persist_choice(&["resources_view"])
+    }
+
+    /// The user's tools on the navigation rail, in his order. Empty while he never changed them.
+    pub fn sidebar_tools(&self) -> Vec<SidebarTool> {
+        let stored = self.config.sidebar_tools.clone();
+        stored.and_then(|tools| serde_json::from_value(tools).ok()).unwrap_or_default()
+    }
+
+    /// Save them. What is not a tool's name is refused.
+    pub fn set_sidebar_tools(&mut self, tools: &[SidebarTool]) -> io::Result<()> {
+        let name = |id: &str| (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if tools.is_empty() || tools.len() > 64 || !tools.iter().all(|tool| name(&tool.id)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "these are not the sidebar's tools"));
+        }
+        self.config.sidebar_tools = Some(serde_json::to_value(tools)?);
+        self.persist_choice(&["sidebar_tools"])
     }
 
     // ---- idle conversation sessions (follow-ups, decision 3) -----------------------
@@ -3135,6 +3171,39 @@ mod tests {
         }
         let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(kept["resources_view"], "sparkline", "a later build's view is not flattened");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_tools_on_the_navigation_rail_and_their_order_survive_a_reopen() {
+        let path = tmp_path("sidebar-tools");
+        std::fs::remove_file(&path).ok();
+        let chosen: Vec<SidebarTool> = [("place", true, false), ("meet", false, false), ("richdesktop", true, true)]
+            .map(|(id, on, waits)| SidebarTool { id: id.into(), on, waits }).into();
+        {
+            let mut store = ConfigStore::open(&path).unwrap();
+            assert!(store.sidebar_tools().is_empty(), "nothing chosen yet");
+            store.set_font_scale(120).unwrap();
+            assert!(!on_disk(&path).contains_key("sidebar_tools"), "a choice nobody made is not written");
+            assert!(store.set_sidebar_tools(&[]).is_err());
+            assert!(store.set_sidebar_tools(&[SidebarTool { id: "../x".into(), on: true, waits: false }]).is_err());
+            store.set_sidebar_tools(&chosen).unwrap();
+        }
+        let mut store = ConfigStore::open(&path).unwrap();
+        assert_eq!(store.sidebar_tools(), chosen);
+        store.set_oxford_comma(true).unwrap();
+        assert_eq!(ConfigStore::open(&path).unwrap().sidebar_tools(), chosen, "another setting leaves it alone");
+
+        // What only a later build can read: the shipped order here, his other settings kept and the
+        // value left in the file.
+        let mut json = serde_json::Value::Object(on_disk(&path));
+        json["sidebar_tools"] = serde_json::json!({"rows": 2});
+        std::fs::write(&path, json.to_string()).unwrap();
+        let mut store = ConfigStore::open(&path).unwrap();
+        assert!(store.sidebar_tools().is_empty());
+        assert_eq!(store.font_scale(), 120);
+        store.set_oxford_comma(false).unwrap();
+        assert_eq!(on_disk(&path)["sidebar_tools"], serde_json::json!({"rows": 2}));
         std::fs::remove_file(&path).unwrap();
     }
 

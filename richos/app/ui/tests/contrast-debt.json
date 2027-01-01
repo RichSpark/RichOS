@@ -39,6 +39,34 @@
       "why": "The RichPass page (round 58), COVERED SOMEWHERE ELSE: it is shown only after the navigation rail's RichPass item is pressed, which no surface driver here does. tests/nav-rail.js check 12 opens it in both themes and runs this same walk (window.__contrastProbe) over it, failing on any failing or unprovable pair under #richpass-page, and holds every text on it to 16px or more."
     },
     {
+      "id": "nr-menu",
+      "why": "The menu of the navigation rail's three dots (rounds 177 to 177.2), COVERED SOMEWHERE ELSE: tests/nav-more.js opens it in both themes, runs this same walk (window.__contrastProbe) over it, fails on a failing or unprovable pair and requires a least number of pairs to have been measured."
+    },
+    {
+      "id": "nr-card",
+      "why": "Customize sidebar (rounds 177 to 177.2), COVERED SOMEWHERE ELSE: tests/nav-more.js opens it in both themes, runs this same walk (window.__contrastProbe) over it, fails on a failing or unprovable pair and requires a least number of pairs to have been measured."
+    },
+    {
+      "id": "meet-page",
+      "why": "RichMeet's page (rounds 177 to 177.2), COVERED SOMEWHERE ELSE: tests/nav-more.js opens it in both themes, runs this same walk (window.__contrastProbe) over it, fails on a failing or unprovable pair and requires a least number of pairs to have been measured."
+    },
+    {
+      "id": "place-page",
+      "why": "RichPlace's page (rounds 177 to 177.2), COVERED SOMEWHERE ELSE: tests/nav-more.js opens it in both themes, runs this same walk (window.__contrastProbe) over it, fails on a failing or unprovable pair and requires a least number of pairs to have been measured."
+    },
+    {
+      "id": "vision-page",
+      "why": "RichVision's page (rounds 177 to 177.2), COVERED SOMEWHERE ELSE: tests/nav-more.js opens it in both themes, runs this same walk (window.__contrastProbe) over it, fails on a failing or unprovable pair and requires a least number of pairs to have been measured."
+    },
+    {
+      "id": "export-page",
+      "why": "RichExport's page (rounds 177 to 177.2), COVERED SOMEWHERE ELSE: tests/nav-more.js opens it in both themes, runs this same walk (window.__contrastProbe) over it, fails on a failing or unprovable pair and requires a least number of pairs to have been measured."
+    },
+    {
+      "id": "nr-scrim",
+      "why": "The shade beside Customize sidebar, on the same footing as the rail's scrim: a translucent sheet with no text in it and no boundary of its own. The card itself is measured by tests/nav-more.js."
+    },
+    {
       "id": "nr-tip",
       "why": "The navigation rail's tooltip (round 58), COVERED SOMEWHERE ELSE: it exists only while a rail item is hovered or has keyboard focus, which no surface driver here does. tests/nav-rail.js check 9 shows it by hover in both themes and holds its 16px text to 4.5:1 (ink on ground, 14.55:1 dark and 14.90:1 light)."
     },

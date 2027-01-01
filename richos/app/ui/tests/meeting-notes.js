@@ -598,7 +598,7 @@ async function main() {
   await run.check("RichBrief sits below RichScribe and controls the same recording and pause", async () => {
     const page = await open("dark", {});
     assertEqual(await page.locator("#nr-brief").count(), 1);
-    assertEqual(await page.locator("#nr-scribe + #nr-brief + #nr-pass").count(), 1);
+    assertEqual(await page.locator("#nr-scribe + #nr-brief").count(), 1);
     await page.click("#nr-brief");
     assertEqual(await page.getAttribute("#nr-brief", "aria-current"), "page");
     await page.click("#bp-start");

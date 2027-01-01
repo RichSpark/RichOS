@@ -6,7 +6,7 @@
 // bridge answers `chat_context` per chat and delivers `rich://context-meter` as a lease would.
 "use strict";
 const path = require("path");
-const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, bootSettled, awaitSettled, flushFrames } = require("./lib/harness");
+const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, pressTool, bootSettled, awaitSettled, flushFrames } = require("./lib/harness");
 const contrast = require("./lib/contrast");
 const APP = "file://" + path.join(UI_DIR, "index.html");
 
@@ -200,7 +200,7 @@ async function main() {
     );
     await page.keyboard.press("Escape");
     // a page that takes the stage over the chat (RichPass) is not a chat: no meter
-    await page.click("#nr-pass");
+    await pressTool(page, "pass");
     await page.waitForSelector("#page-crumb:not([hidden])");
     assertEqual(await page.locator("#ctx-meter").isVisible(), false, "the meter shows on the RichPass page");
     await page.click("#nr-chats");

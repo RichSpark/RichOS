@@ -2,7 +2,7 @@
 
 const path = require("path");
 const { loadPlaywright, createRun, assert, assertEqual, UI_DIR,
-  leaveHome, shellSettled, flushFrames, captureSettled, publishShot, SHOT_DIR } = require("./lib/harness");
+  leaveHome, pressTool, shellSettled, flushFrames, captureSettled, publishShot, SHOT_DIR } = require("./lib/harness");
 const contrast = require("./lib/contrast");
 
 async function open(browser, theme, available = true, delayTools = false, shortcutStarting = false) {
@@ -165,8 +165,8 @@ async function main() {
       const page = await open(browser, theme);
       try {
         assertEqual(await page.locator("#nav-rail .nr-group [data-item]").evaluateAll(items =>
-          items.map(node => node.dataset.item).slice(0, 10)),
-        ["home", "chats", "finder", "richdesktop", "richfiles", "glance", "cleaner", "scribe", "brief", "pass"], "rail order");
+          items.filter(node => !node.classList.contains("nr-under")).map(node => node.dataset.item).slice(0, 10)),
+        ["home", "chats", "meet", "richdesktop", "richfiles", "glance", "cleaner", "scribe", "brief", "more"], "rail order");
         const records = [];
         for (const [name, section] of [["brief", "brief-page"], ["glance", "glance-page"]]) {
           await page.click("#nr-" + name);
@@ -303,7 +303,7 @@ async function main() {
   await run.check("late rail items move the selection bar without another press", async () => {
     const page = await open(browser, "dark", true, true);
     try {
-      await page.click("#nr-pass");
+      await pressTool(page, "pass");
       const centers = async () => {
         await flushFrames(page);
         return page.locator("#nav-rail").evaluate(nav => {
@@ -315,16 +315,16 @@ async function main() {
         });
       };
       const first = await centers();
-      assert(Math.abs(first.selected - first.bar) <= 1, "the bar starts beside RichPass");
+      assert(Math.abs(first.selected - first.bar) <= 1, "the bar starts beside the dots, which hold RichPass");
       await page.evaluate(() => window.releaseGlanceStatus());
       await page.locator("#nr-glance").waitFor();
       const withGlance = await centers();
-      assert(withGlance.selected > first.selected, "RichGlance moves RichPass down");
+      assert(withGlance.selected > first.selected, "RichGlance moves the dots down");
       assert(Math.abs(withGlance.selected - withGlance.bar) <= 1, "the bar follows when RichGlance appears");
       await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ available: true }));
       await page.locator("#nr-brief").waitFor();
       const withBrief = await centers();
-      assert(withBrief.selected > withGlance.selected, "RichBrief moves RichPass down");
+      assert(withBrief.selected > withGlance.selected, "RichBrief moves the dots down");
       assert(Math.abs(withBrief.selected - withBrief.bar) <= 1, "the bar follows when RichBrief appears");
       await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({ available: false }));
       await page.locator("#nr-brief").waitFor({ state: "hidden" });

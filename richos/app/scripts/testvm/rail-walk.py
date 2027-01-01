@@ -13,17 +13,17 @@ should still retain the same effect as clicking the home button on the nav rail"
 
 STEPS (in the guest, never on the host's screen, CEO section 65):
   identity, first-run   as folders-walk.py
-  rail         the rail on the conversation screen: its eight items by DOM id and where they sit, photographed
+  rail         the rail on the conversation screen: its items, the three dots among them, by DOM id and where they sit, photographed
                in light and dark; the first-run question was photographed by new-user-walk.py (not here)
-  hover        the real pointer rests on RichFinder: its label (#nr-tip) is on screen to the right
-  items        RichFinder opens the palette, RichCleaner its window, Bust a bug its panel, the initials circle
+  hover        the real pointer rests on RichMeet: its label (#nr-tip) is on screen to the right
+  items        RichFinder, from the menu of the three dots, opens the palette, RichCleaner its window, Bust a bug its panel, the initials circle
                Settings: each opened by a real click on the rail item and photographed
   spend        Settings, Token spend: the rail is still on the left, a click on Chats leaves Token spend
   scribe       RichScribe opened from the rail (when the app offers it): over the sheet the hover label shows
                and the activity square's menu opens on a real right-click and a real click on Readout takes;
                put back to Ink
   home         the Home button and the RichOS wordmark both lead to Home; on Home no rail item is on screen
-  richfiles-hover  (optional) RichFiles open from the rail, the real pointer rests on RichCleaner, RichFinder
+  richfiles-hover  (optional) RichFiles open from the rail, the real pointer rests on RichCleaner, RichMeet
                and Chats in turn: each photographed whole and cropped around its label (#nr-tip), whose
                readable name beside its button is judged from the pictures, not the DOM
   cleaner-close  (optional) RichCleaner's window, opened from the rail, closes with a real click on its red
@@ -49,7 +49,7 @@ command = folders.command
 
 STEPS = ['identity', 'first-run', 'rail', 'hover', 'items', 'spend', 'scribe', 'home-screen']
 OPTIONAL = ['richfiles-hover', 'cleaner-close', 'net-cut', 'net-restore', 'richpass-download', 'first-click', 'richpass-page', 'richpass-links', 'richpass-protect', 'richpass-html']
-ITEMS = ['nr-home', 'nr-chats', 'nr-finder', 'nr-cleaner', 'nr-scribe', 'nr-bug', 'res-square', 'nr-me']
+ITEMS = ['nr-home', 'nr-chats', 'nr-meet', 'nr-cleaner', 'nr-scribe', 'nr-more', 'nr-bug', 'res-square', 'nr-me']
 
 
 class Walk(folders.Walk):
@@ -82,6 +82,16 @@ class Walk(folders.Walk):
             raise StepFailed(f'#{dom_id} is not on screen')
         self.pointer(*c)
 
+    def click_under(self, name):
+        """A tool the three dots hold: a real click on the dots, then on its line in their menu."""
+        self.click_id('nr-more')
+        time.sleep(1)
+        line = self.nodes('--title', name, '--role', 'AXMenuItem')
+        if not line:
+            raise StepFailed(name + ' is not in the menu of the three dots')
+        n = line[0]
+        self.pointer(round(n['x'] + n['w'] / 2), round(n['y'] + n['h'] / 2))
+
     def escape(self):
         self.script('tell application "System Events" to key code 53')
         time.sleep(1.5)
@@ -110,21 +120,21 @@ class Walk(folders.Walk):
         return got
 
     def hover(self):
-        x, y = self.center('nr-finder')
+        x, y = self.center('nr-meet')
         self.pointer(x, y, 'hover')
         time.sleep(1.2)
         tip = self.nodes('--id', 'nr-tip')
-        self.shot('hover-finder.png')
-        ev = {'finder_center': [x, y], 'tip': [{k: n.get(k) for k in ('x', 'y', 'w', 'h', 'value', 'title')} for n in tip],
-              'tip_text_on_screen': self.text_on_screen('RichFinder')}
+        self.shot('hover-meet.png')
+        ev = {'meet_center': [x, y], 'tip': [{k: n.get(k) for k in ('x', 'y', 'w', 'h', 'value', 'title')} for n in tip],
+              'tip_text_on_screen': self.text_on_screen('RichMeet')}
         self.facts['hover'] = ev
         self.save()
         if not ev['tip_text_on_screen']:
-            raise StepFailed('no RichFinder label while the pointer rests on its item: ' + json.dumps(ev))
+            raise StepFailed('no RichMeet label while the pointer rests on its item: ' + json.dumps(ev))
         return ev
 
     def richfiles_hover(self):
-        """With RichFiles open, the real pointer rests on RichCleaner, RichFinder and Chats in turn;
+        """With RichFiles open, the real pointer rests on RichCleaner, RichMeet and Chats in turn;
         each label is photographed whole and cropped where the page draws it. The DOM always holds
         the label, so whether it is READABLE is read from the pictures (look at the crops)."""
         self.script('tell application "RichOS" to activate')
@@ -149,7 +159,7 @@ class Walk(folders.Walk):
         time.sleep(2)
         ev = {'window': self.script('tell application "System Events" to tell process "RichOS" to '
                                     'get {position, size} of front window')}
-        for dom_id, name in [('nr-cleaner', 'cleaner'), ('nr-finder', 'finder'), ('nr-chats', 'chats')]:
+        for dom_id, name in [('nr-cleaner', 'cleaner'), ('nr-meet', 'meet'), ('nr-chats', 'chats')]:
             x, y = self.center(dom_id)
             self.pointer(x, y, 'hover')
             time.sleep(1.5)
@@ -166,18 +176,18 @@ class Walk(folders.Walk):
                          frame], 60)
         self.facts['richfiles_hover'] = ev
         self.save()
-        missing = [n for n in ('cleaner', 'finder', 'chats') if not ev[n]['tip']]
+        missing = [n for n in ('cleaner', 'meet', 'chats') if not ev[n]['tip']]
         if missing:
             raise StepFailed('no hover label in the page for: ' + ', '.join(missing) + ' ' + json.dumps(ev))
         return ev
 
     def items(self):
         ev = {}
-        # RichFinder: the palette
-        self.click_id('nr-finder')
+        # RichFinder, under the three dots: the palette
+        self.click_under('RichFinder')
         time.sleep(2)
         self.shot('item-finder.png')
-        ev['finder_palette'] = bool(self.nodes('--role', 'AXTextField', '--first')) and self.text_on_screen('Search')
+        ev['finder_palette'] = bool(self.nodes('--title', 'Search', '--role', 'AXComboBox'))
         self.escape()
         # Bust a bug: the panel
         self.click_id('nr-bug')
@@ -208,6 +218,8 @@ class Walk(folders.Walk):
         time.sleep(1)
         self.facts['items'] = ev
         self.save()
+        if not ev['finder_palette']:
+            raise StepFailed('RichFinder in the menu of the three dots opened no palette: ' + json.dumps(ev))
         if not (ev['bug_panel_after_first_click'] or ev.get('bug_panel_after_second_click')):
             raise StepFailed('Bust a bug on the rail opened no panel: ' + json.dumps(ev))
         if not ev['settings_open']:
@@ -252,13 +264,13 @@ class Walk(folders.Walk):
         time.sleep(3)
         self.shot('scribe-sheet.png')
         ev = {'sheet_open': bool(self.nodes('--id', 'dictation-sheet'))}
-        x, y = self.center('nr-finder')
+        x, y = self.center('nr-meet')
         self.pointer(x, y, 'hover')
         time.sleep(1.2)
         self.shot('scribe-hover.png')
-        ev['hover_label_over_sheet'] = bool(self.nodes('--id', 'nr-tip')) and self.text_on_screen('RichFinder')
+        ev['hover_label_over_sheet'] = bool(self.nodes('--id', 'nr-tip')) and self.text_on_screen('RichMeet')
         if not ev['hover_label_over_sheet']:
-            raise StepFailed('no RichFinder label while the RichScribe sheet is open: ' + json.dumps(ev))
+            raise StepFailed('no RichMeet label while the RichScribe sheet is open: ' + json.dumps(ev))
         c = self.center('res-square')
         if not c:
             raise StepFailed('the activity square is not on screen')
@@ -317,15 +329,15 @@ class Walk(folders.Walk):
         entry_controls = ('setup-close', 'memory-setup-later', 'first-run-later',
                           'entity-picker-later', 'home-enter')
         deadline = time.monotonic() + 45
-        while not self.center('nr-pass'):
+        while not self.center('nr-more'):
             if time.monotonic() >= deadline:
                 self.shot('richpass-entry-failure.png')
-                raise StepFailed('the RichPass rail item did not appear after app startup')
+                raise StepFailed('the navigation rail did not appear after app startup')
             control = next((item for item in entry_controls if self.center(item)), None)
             if control:
                 self.click_id(control)
             time.sleep(0.5)
-        self.click_id('nr-pass')
+        self.click_under('RichPass')
         self.wait_for('Download RichPass')
 
     def save_panel(self, directory):

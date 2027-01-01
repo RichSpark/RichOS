@@ -291,6 +291,7 @@ const APP_SURFACES = [
   { name: "RichBrief page", file: "index.html", show: "#brief-page" },
   { name: "RichGlance page", file: "index.html", show: "#glance-page" },
   { name: "RichPass page", file: "index.html", show: "#richpass-page" },
+  ...["meet", "place", "vision", "export"].map((k) => ({ name: "Rich" + k[0].toUpperCase() + k.slice(1) + " page", file: "index.html", show: "#" + k + "-page" })),
   { name: "RichDesktop page", file: "index.html", show: "#richdesktop-page", viewport: { width: 1680, height: 1050 } },
   { name: "RichDesktop page at 1280 × 800", file: "index.html", show: "#richdesktop-page", viewport: { width: 1280, height: 800 } },
   { name: "RichScribe sheet", file: "index.html", panel: "#dictation-sheet", open: "window.RichDictation && window.RichDictation.open()" },
@@ -329,7 +330,7 @@ async function openAppSurface(browser, s, theme, scale) {
     }
   }
   await page.evaluate(([theme, scale]) => { document.documentElement.dataset.theme = theme; document.documentElement.style.setProperty("--app-font-scale", String(scale / 100)); }, [theme, scale]);
-  if (s.show) await page.evaluate((sel) => { document.querySelectorAll(".rp-page, #brief-page, #glance-page").forEach((p) => { p.hidden = true; });
+  if (s.show) await page.evaluate((sel) => { document.querySelectorAll(".rp-page, #brief-page, #glance-page, .tool-page").forEach((p) => { p.hidden = true; });
     const e = document.querySelector(sel); e.hidden = false; e.style.display = "block"; }, s.show);
   if (s.open) await (typeof s.open === "function" ? s.open(page) : page.evaluate(s.open));
   if (s.panel) await page.locator(s.panel).waitFor({ state: "visible" });

@@ -725,10 +725,11 @@
     // A press on a rail item or My Mac goes where it goes: the details step aside first (what it
     // opens would sit behind their scrim otherwise). Capture, so it runs before the item's own
     // handler. As nav-rail.js's clearForRail: Bust a bug reports the screen as it is, Settings
-    // opens over anything and RichCleaner is another window, so the details stay for those.
+    // opens over anything, RichCleaner is another window and the three dots only open their menu,
+    // so the details stay for those.
     btn.closest("nav").addEventListener("click", (e) => {
       const hit = sheetOpen() && e.target.closest(".nr-item, #res-square");
-      if (hit && !["bug", "me", "cleaner"].includes(hit.dataset.item)) closeSheet();
+      if (hit && !["bug", "me", "cleaner", "more"].includes(hit.dataset.item)) closeSheet();
     }, true);
     // Command-K opens RichFinder from anywhere: the details step aside for it too.
     document.addEventListener("keydown", (e) => {

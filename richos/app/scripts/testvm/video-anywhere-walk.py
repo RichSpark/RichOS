@@ -48,6 +48,15 @@ WHAT IT DOES, in the guest, never on the host's screen (CEO ruling 65):
           seconds recorded and stopped (the choices are kept only when the recording made a file),
           the app relaunched, then the home screen's button and the one in Settings each opened and
           read; each must read On and Hidden (frames r1-sheet, r2-home-choices, r3-settings-choices).
+  navbar  (not run unless named; after seed) rounds 177 to 177.2 (CEO, 2027-01-01: "make sure the
+          "Make a video" feature still works as expected despite all those navbar changes"): one
+          recording with the real mouse, in the dark and then the light theme. In each: the
+          navigation bar, a tool's label, the menu of the three dots, Customize sidebar, a tool
+          while it is dragged, the changed bar and the pages of RichMeet, RichPlace, RichVision and
+          RichExport, each held still while a frame is taken of the window. The saved file is kept,
+          and the frame of it at each of those moments is put beside the window's (pairs/*.jpg),
+          with how far the two are apart. Then the app is quit and opened again, and the bar must
+          be as it was left. A guest has no H.264 encoder and records WebM, with its picture.
   meter   (not run unless named) round 95: in a chat, Microphone On, one frame of the choices in
           the light theme and one in the dark (meter-light, meter-dark); the colors beside
           Microphone are read from each frame's pixels and must be the unlit and the lit bar's.
@@ -102,7 +111,7 @@ home_video = load('home_video_walk', 'home-video-walk.py')
 standard = home_video.standard
 StepFailed = home_video.StepFailed
 
-STEPS = ['seed', 'button', 'record', 'still', 'meter', 'richfiles', 'remember']
+STEPS = ['seed', 'button', 'record', 'still', 'meter', 'richfiles', 'remember', 'navbar']
 NAME = r'RichOS-\d{4}-\d\d-\d\d-at-\d\d\.\d\d\.\d\d\.mp4'
 
 
@@ -128,6 +137,25 @@ class Walk(home_video.Walk):
     def escape(self):
         self.key(53)
         time.sleep(1.5)
+
+    def under_the_dots(self, name):
+        """A tool the three dots hold, or Customize sidebar: the dots, then its line in their menu."""
+        self.press('--id', 'nr-more')
+        self.until(lambda: self.node('--title', name, '--role', 'AXMenuItem'), 10, name + ' is not in the menu of the three dots')
+        self.press('--title', name, '--role', 'AXMenuItem')
+
+    def bar(self):
+        """The tools on the navigation bar, top to bottom."""
+        edge = self.node('--id', 'nr-chats')['x']
+        named = [(n['y'], str(n.get('title') or n.get('desc') or '')) for n in self.ax('find', '--role', 'AXButton') if abs((n.get('x') or 0) - edge) <= 3]
+        return [name.split(',')[0] for _, name in sorted(named) if name.startswith('Rich')]
+
+    def middle(self, node):
+        return '%d,%d' % (node['x'] + node['w'] / 2, node['y'] + node['h'] / 2)
+
+    def real_click(self, node):
+        at = self.middle(node)
+        self.pointer(at, at)
 
     # ---- the steps ------------------------------------------------------------------------
     def to_the_conversation(self):
@@ -360,6 +388,126 @@ class Walk(home_video.Walk):
             raise StepFailed('after a relaunch the buttons did not start with On and Hidden: ' + json.dumps(result))
         return result
 
+    def navbar(self):
+        self.to_the_conversation()
+        self.set_theme('Dark theme')
+        self.choose('Off', 'Shown')
+        self.press('--title', 'Start recording', '--role', 'AXButton')
+        self.until(self.recording, 20, 'the button beside the settings button never became Stop')
+        began = time.monotonic()
+        web = self.node('--role', 'AXWebArea')
+        moments = []
+
+        def moment(name):
+            """What is on the screen held still for about four seconds, the window's picture in the middle."""
+            time.sleep(1.8)
+            at = time.monotonic() - began
+            frame = self.shot('nav-' + name)
+            moments.append({'name': name, 'at': round((at + time.monotonic() - began) / 2, 2), 'frame': frame})
+            time.sleep(1.8)
+
+        def page(k, name):
+            node = self.node('--id', 'nr-' + k)
+            if node:
+                self.real_click(node)
+            else:
+                self.real_click(self.node('--id', 'nr-more'))
+                self.real_click(self.until(lambda: self.node('--title', name, '--role', 'AXMenuItem'), 10, name + ' is not in the menu'))
+            self.pointer('%d,%d' % (web['x'] + web['w'] - 120, web['y'] + web['h'] - 30), hover=True)
+
+        result = {'bars': {}}
+        for theme, held, over, off, on in (('dark', 'RichCleaner', 'RichMeet', 'RichMeet', 'RichPlace'),
+                                           ('light', 'RichPlace', 'RichCleaner', 'RichCleaner', 'RichVision')):
+            if theme == 'light':
+                self.set_theme('Light theme')
+                self.escape()
+                self.real_click(self.node('--id', 'nr-chats'))
+            elsewhere = '%d,%d' % (web['x'] + web['w'] / 2, web['y'] + web['h'] / 2)
+            self.pointer(elsewhere, hover=True)
+            moment(theme + '-1-bar')
+            self.pointer(self.middle(self.node('--id', 'nr-chats')), self.middle(self.node('--id', 'nr-' + ('meet' if theme == 'dark' else 'cleaner'))), hover=True)
+            moment(theme + '-2-tooltip')
+            self.real_click(self.node('--id', 'nr-more'))
+            moment(theme + '-3-menu')
+            self.real_click(self.until(lambda: self.node('--title', 'Customize sidebar', '--role', 'AXMenuItem'), 10, 'no Customize sidebar in the menu'))
+            self.until(lambda: self.node('--title', 'Done', '--role', 'AXButton'), 10, 'Customize sidebar did not open')
+            moment(theme + '-4-customize')
+
+            def row(name):
+                return self.node('--title', name, '--role', 'AXCheckBox')
+
+            start, end = self.middle(row(held)), self.middle(row(over))
+            x, y = end.split(',')
+            # the button stays down while the row rests over its new place, five seconds at a point
+            hand = subprocess.Popen([str(HERE / 'pointer-drag.sh'), self.vm, start, end, '%d,%s' % (int(x) + 1, y), end, '--rest', '5'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            # asking the app where things are takes longer here than the hand can hold, so the picture is
+            # taken while it rests, and it shows whether the bar has changed
+            time.sleep(5)
+            at = time.monotonic() - began
+            frame = self.shot('nav-' + theme + '-5-dragging')
+            still_down = hand.poll() is None
+            moments.append({'name': theme + '-5-dragging', 'at': round((at + time.monotonic() - began) / 2, 2), 'frame': frame})
+            said = hand.communicate(timeout=60)[0]
+            if hand.returncode or not still_down:
+                raise StepFailed('the row was not held for its picture: ' + said[-300:])
+            time.sleep(1)
+            for name in (off, on):
+                self.real_click(row(name))
+                time.sleep(0.8)
+            self.real_click(self.node('--title', 'Done', '--role', 'AXButton'))
+            self.pointer(elsewhere, hover=True)
+            moment(theme + '-6-changed-bar')
+            result['bars'][theme] = self.bar()
+            for n, (k, name) in enumerate((('meet', 'RichMeet'), ('place', 'RichPlace'), ('vision', 'RichVision'), ('export', 'RichExport GPT Exporter')), 7):
+                page(k, name)
+                moment('%s-%d-%s' % (theme, n, name.split()[0]))
+        self.press('--id', 'video-anywhere-stop')
+        result['recorded_s'] = round(time.monotonic() - began, 1)
+        if not self.to_the_sheet(60):
+            raise StepFailed('the sheet has no video to save: ' + str(self.words('could not record')))
+        result.update(self.save('navbar', keep=True))
+        if not result['read_back']['video']:
+            raise StepFailed('no picture in the file: ' + json.dumps(result['read_back']))
+        result['pairs'] = self.pairs(self.out / result['video'], moments, web)
+        self.press('--title', 'Done', '--role', 'AXButton')
+        time.sleep(1)
+        left = self.bar()
+        self.launch_with_tone('after the bar was changed')
+        self.to_the_conversation()
+        result['bars']['after the app was opened again'] = self.bar()
+        self.shot('nav-after-restart')
+        if result['bars']['after the app was opened again'] != left:
+            raise StepFailed('the bar is not as it was left: ' + json.dumps(result['bars']))
+        return result
+
+    def pairs(self, video, moments, web):
+        """The window's picture at each moment and the file's frame of that moment, side by side, and
+        how far the two are apart (the mean difference of a channel, 0 to 255)."""
+        from PIL import Image, ImageChops, ImageStat
+        folder = self.out / 'pairs'
+        folder.mkdir(exist_ok=True)
+        width = int(guest(self.vm, 'osascript -l JavaScript -e ' + shlex.quote("ObjC.import('AppKit'); $.NSScreen.mainScreen.frame.size.width")).strip())
+        rows = []
+        for m in moments:
+            frame = folder / (m['name'] + '-file.png')
+            code, _, err = home_video.host(['ffmpeg', '-v', 'error', '-y', '-ss', '%.2f' % m['at'], '-i', video, '-frames:v', '1', frame])
+            if code or not frame.exists():
+                raise StepFailed('no frame of %s at %.2f s: %s' % (m['name'], m['at'], err[-300:]))
+            shot = Image.open(self.out / m['frame']).convert('RGB')
+            scale = shot.width / width
+            window = shot.crop([round(v * scale) for v in (web['x'], web['y'], web['x'] + web['w'], web['y'] + web['h'])])
+            film = Image.open(frame).convert('RGB')
+            window = window.resize(film.size)
+            apart = sum(ImageStat.Stat(ImageChops.difference(window, film)).mean) / 3
+            both = Image.new('RGB', (film.width * 2 + 12, film.height), (255, 0, 255))
+            both.paste(window, (0, 0))
+            both.paste(film, (film.width + 12, 0))
+            both.save(folder / (m['name'] + '.jpg'), quality=90)
+            frame.unlink()
+            rows.append({'moment': m['name'], 'at_s': m['at'], 'apart': round(apart, 2), 'pair': 'pairs/' + m['name'] + '.jpg'})
+        return rows
+
     def record(self):
         self.choose('On', 'Shown')
         time.sleep(2)
@@ -373,7 +521,7 @@ class Walk(home_video.Walk):
             raise StepFailed('Stop is not beside the settings button: ' + json.dumps(result))
         result['recording_frame'] = self.shot('4-recording')
         # every screen he goes to: a tool's page, Settings, the home screen
-        self.press('--id', 'nr-pass')
+        self.under_the_dots('RichPass')
         time.sleep(3)
         result['another_page'] = {'still_recording': self.recording(), 'frame': self.shot('5-another-page')}
         # a line of that page highlighted with the real mouse, the way a hand selects text (a new
