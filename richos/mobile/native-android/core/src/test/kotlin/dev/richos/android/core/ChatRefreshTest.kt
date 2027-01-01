@@ -93,6 +93,30 @@ class ChatRefreshTest {
         assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), core.words())
     }
 
+    /** Reading far back in the open chat, a glance at another app, one new reply meanwhile. */
+    @Test fun readingFarBackAndOneNewReply() = runTest {
+        mac[a] = (1..300).map { row(a, it) }
+        val (core, owner) = paired()
+        core.dispatch(Action.LoadOlder); core.dispatch(Action.LoadOlder)
+        core.dispatch(Action.RememberReading(ReadingAnchor("$a-120", 0)))
+        owner.backgrounded(); advanceTimeBy(1_000)
+        mac[a] = (1..301).map { row(a, it) }
+        owner.foregrounded(); advanceTimeBy(5_000); runCurrent()
+        assertTrue(core.state.messages.any { it.id == "$a-120" })
+    }
+
+    @Test fun returnToAnAnchorBeyondANonOverlappingPage() = runTest {
+        mac[a] = (1..40).map { row(a, it) }
+        val (core, owner) = paired()
+        val anchor = ReadingAnchor("$a-20", 17)
+        core.dispatch(Action.RememberReading(anchor))
+        owner.backgrounded(); advanceTimeBy(1_000)
+        mac[a] = (1..200).map { row(a, it) }
+        owner.foregrounded(); advanceTimeBy(5_000); runCurrent()
+        assertEquals(anchor, core.state.readingAnchor)
+        assertEquals((1L..200L).toList(), core.state.messages.map { it.cursor })
+    }
+
     private fun ev(name: String, id: Int, body: JsonElement) = "id: $id\nevent: $name\ndata: $body\n\n"
 
     /** A is open and nothing is touched. Rich writes one 30-second answer in B, a few words every 100 ms. */
@@ -113,4 +137,16 @@ class ChatRefreshTest {
         assertEquals(listOf(b), gets)
     }
 
+    /** Reading 70 messages back in A, over to B, one reply comes in A, back to A. */
+    @Test fun readingPlaceAfterVisitingAnotherChat() = runTest {
+        mac[a] = (1..100).map { row(a, it) }
+        val (core, _) = paired()
+        core.dispatch(Action.RememberReading(ReadingAnchor("$a-30", 0)))
+        core.dispatch(Action.SelectThread(b)); advanceTimeBy(2_000)
+        mac[a] = (1..101).map { row(a, it) }
+        live.send(ev("message", 950, Json.encodeToJsonElement(Row.serializer(), row(a, 101).copy(cursor = 950))))
+        advanceTimeBy(5_000)
+        core.dispatch(Action.SelectThread(a)); advanceTimeBy(5_000); runCurrent()
+        assertTrue(core.state.messages.any { it.id == "$a-30" })
+    }
 }

@@ -369,6 +369,17 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
     val savedIndex = savedReading?.let { a -> projected.asReversed().indexOfFirst { it.id == a.messageId } } ?: -1
     val controller = rememberThreadController(startFollowing = savedReading == null && model.scroll == ScrollPose.FOLLOWING,
         initialIndex = savedIndex.coerceAtLeast(0), initialOffset = if (savedIndex >= 0) savedReading?.offset ?: 0 else 0)
+    // A nonoverlapping refresh can temporarily remove the keyed row. Restore
+    // its offset when history reaches it, unless the reader has taken over.
+    if (savedReading != null) {
+        var waiting by remember(savedReading.messageId) { mutableStateOf(savedIndex < 0) }
+        LaunchedEffect(savedReading.messageId, savedIndex < 0) {
+            if (waiting && savedIndex >= 0 && !controller.follow.interacting) {
+                controller.list.scrollToItem(savedIndex, savedReading.offset)
+            }
+            waiting = savedIndex < 0
+        }
+    }
     val scope = rememberCoroutineScope()
     var headerPx by remember { mutableIntStateOf(0) }
     var zonePx by remember { mutableIntStateOf(0) }

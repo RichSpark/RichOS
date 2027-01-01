@@ -85,11 +85,24 @@ internal fun Session.finishedPages() = threads.filter { it.state != "working" }.
 
 internal fun Session.due(id: String) = if (id !in chats.loaded) this else copy(chats = chats.copy(loaded = chats.loaded - id))
 
+internal fun Session.anchor(id: String) = if (id == selectedThreadId) readingAnchor else chats.drafts[id]?.anchor
+
+internal fun Session.needsEarlierPage(id: String): Boolean {
+    val target = anchor(id)?.messageId ?: return false
+    return olderAvailable[id] == true && cache[id].orEmpty().none { it.id == target }
+}
+
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
     val complete = rows.lastOrNull { it.role == "rich" }?.complete != false
     if (!hello && !complete) return due(id)
-    return copy(cache = cache + (id to rows), olderAvailable = olderAvailable + (id to more),
+    // A saved reading place can keep the prefix before the first shared row.
+    // Never sort a stream cursor against a position in a page.
+    val held = cache[id].orEmpty()
+    val overlap = if (more && anchor(id) != null) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val window = if (overlap > 0) held.take(overlap) + rows else rows
+    val earlier = if (overlap > 0) (held.first().cursor > 1) else more
+    return copy(cache = cache + (id to window), olderAvailable = olderAvailable + (id to earlier),
         chats = chats.copy(loaded = if (complete) chats.loaded + id else chats.loaded - id))
 }
 

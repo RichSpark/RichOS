@@ -483,11 +483,7 @@ class RichCore private constructor(
             // Selection may have changed while this request was connecting.
             val thread = h.threadId ?: h.messages.firstOrNull()?.threadId
                 ?: s.selectedThreadId?.takeUnless { "chats" in h.capabilities || it.startsWith(LOCAL) }
-            // Keep the open reader's place if hello repeats the same tail.
-            val held = s.cache[thread].orEmpty()
-            val reading = thread == s.selectedThreadId && s.readingAnchor != null &&
-                h.messages.isNotEmpty() && held.takeLast(h.messages.size) == h.messages
-            val rows = if (reading) held else bounded(h.messages)
+            val rows = bounded(h.messages)
             val modern = "chats" in h.capabilities
             val named = h.threadId?.takeIf { id ->
                 (s.pairing.macThreadId == null || id != s.selectedThreadId) &&
@@ -514,7 +510,8 @@ class RichCore private constructor(
             val next = s.updateChats(change, replace = false)
             pendingPages?.let { pages ->
                 val changed = change.chats.filter { it !in s.threads }.map { it.id }
-                pages.value = (pages.value + changed).intersect(next.finishedPages())
+                pages.value = pages.value.filterTo(mutableSetOf()) { it in next.chats.loaded && next.needsEarlierPage(it) } +
+                    (pages.value + changed).intersect(next.finishedPages())
             }
             next
         } ?: s
@@ -855,9 +852,11 @@ class RichCore private constructor(
             if (historyJob != null) return@withLock null
             if (refresh != null) {
                 pendingPages?.let { it.value -= refresh }
-                if (refresh !in session.dueChats()) return@withLock null
+                if (refresh in session.chats.loaded) {
+                    if (!session.needsEarlierPage(refresh)) return@withLock null
+                } else if (refresh !in session.dueChats()) return@withLock null
             }
-            val newest = refresh != null || state.missingHistory
+            val newest = if (refresh == null) state.missingHistory else refresh !in session.chats.loaded
             val oldest = if (newest) Long.MAX_VALUE else thread?.let { session.cache[it] }?.minOfOrNull { it.cursor }
             if (!visible || !session.online || thread == null || oldest == null || (!newest && !hasOlder(thread)) || !session.paired ||
                 p.apiBase == null || p.deviceId == null || p.challenge == null
@@ -876,9 +875,11 @@ class RichCore private constructor(
             if (result != null) mutex.withLock {
                 if (!visible || historyJob !== operation || generation != mine || session.pairing.apiBase != p.apiBase) return@withLock
                 val (answer, challenge) = result
-                if (!session.online || refresh != null && (refresh !in session.dueChats() || refresh in pendingPages?.value.orEmpty())) return@withLock
+                if (!session.online || refresh != null && refresh in pendingPages?.value.orEmpty()) return@withLock
+                if (oldest == Long.MAX_VALUE && refresh != null && refresh !in session.dueChats()) return@withLock
                 val next = if (oldest == Long.MAX_VALUE) session.page(thread, answer.messages, answer.more) else {
                     val held = session.cache[thread].orEmpty()
+                    if (held.firstOrNull()?.cursor != oldest || answer.more && answer.messages.none { it.cursor < oldest }) return@withLock
                     val rows = bounded(answer.messages + held, held.size + answer.messages.size)
                     session.copy(cache = session.cache + (thread to rows), olderAvailable = session.olderAvailable + (thread to answer.more))
                 }
@@ -1610,6 +1611,11 @@ class RichCore private constructor(
         if (next.pairing.challenge != session.pairing.challenge) challengeLearnedAt = next.pairing.challenge?.let { ports.clock.now() }
         pendingPages?.let { pages ->
             if (session.online != next.online) pages.value = next.finishedPages()
+            if (next.online && (session.cache !== next.cache || !session.online)) {
+                for (id in next.chats.loaded) {
+                    if ((!session.online || session.cache[id] !== next.cache[id]) && next.needsEarlierPage(id)) pages.value += id
+                }
+            }
             if (next.online && !next.chats.list && (session.chats.list || session.selectedThreadId != next.selectedThreadId)) {
                 next.selectedThreadId?.takeIf { it != refreshing && it in next.dueChats() }?.let { pages.value += it }
             }
