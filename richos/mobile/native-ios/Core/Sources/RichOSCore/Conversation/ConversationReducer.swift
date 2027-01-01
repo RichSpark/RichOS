@@ -491,7 +491,7 @@ public enum ConversationReducer {
     /// the order they were sent. Also the order a relaunch restores, so the screen does not rearrange
     /// when the next frame arrives.
     static func ordered(_ messages: [Message]) -> [Message] {
-        messages.enumerated().sorted { a, b in
+        var rows = messages.enumerated().sorted { a, b in
             // Live IDs count across chats. Only compare them with other live IDs.
             if a.element.cursor != nil, b.element.cursor != nil,
                (a.element.isPage == false) != (b.element.isPage == false) {
@@ -505,6 +505,20 @@ public enum ConversationReducer {
                 return a.element.sentAt != b.element.sentAt ? a.element.sentAt < b.element.sentAt : a.offset < b.offset
             }
         }.map(\.element)
+        // A Mac send arrives as intake_<n> before the turn's own row. This order
+        // also holds across a replay or restore. An older turn with the same
+        // words must never hide a newer send, nor can an unsent phone bubble.
+        if rows.contains(where: { $0.id.hasPrefix("intake_") }) {
+            var projected = Set<String>()
+            for i in rows.indices.reversed() where rows[i].author == .me && rows[i].cursor != nil {
+                if rows[i].id.hasPrefix("intake_") {
+                    if projected.contains(rows[i].text) { rows.remove(at: i) }
+                } else {
+                    projected.insert(rows[i].text)
+                }
+            }
+        }
+        return rows
     }
 
     /// The text request body (contract §5.2), in the reference's field order, serialized once.

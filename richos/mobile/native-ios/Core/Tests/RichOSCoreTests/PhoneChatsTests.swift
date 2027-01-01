@@ -1227,3 +1227,38 @@ extension PhoneChatsTests {
         }
     }
 }
+
+extension PhoneChatsTests {
+    @Test func macStandInRetiresAcrossReplayAndRestore() async throws {
+        let id = "thr_lease"
+        func row(_ key: String, _ cursor: Int) -> Message {
+            var message = StreamRow(id: key, threadID: id, cursor: cursor, role: "ceo",
+                                    text: "Call the landlord", complete: true).message
+            message.isPage = false
+            return message
+        }
+        let previous = row("t8:user", 1), pending = row("intake_7", 2), final = row("t9:user", 3)
+        for held in [false, true] {
+            var s = try paired()
+            s = Reducer.reduce(s, .inThread(id, .messagesArrived([previous, pending]))).state
+            if held { s = Reducer.reduce(s, .chat(.new(id: "pen", company: "lumen"))).state }
+            func rows(_ state: AppState) -> [Message] {
+                held ? state.book?.windows[id]?.messages ?? [] : Transcript.visible(state)
+            }
+            func saved(_ state: AppState) async throws -> AppState {
+                let disk = MemoryStorage()
+                try await EffectRunner(storage: disk).run([.persist], state: state)
+                let restored = try await EffectRunner(storage: disk).load()
+                return try #require(restored)
+            }
+            s = try await saved(s)
+            #expect(rows(s) == [previous, pending])
+            let resumed = Reducer.reduce(s, .inThread(id, .messagesArrived([pending, final]))).state
+            #expect(rows(resumed) == [previous, final])
+            // A previous version could already have saved both rows.
+            if held { s.book?.windows[id]?.messages.append(final) } else { s.messages.append(final) }
+            let upgraded = try await saved(s)
+            #expect(rows(upgraded) == [previous, final])
+        }
+    }
+}
