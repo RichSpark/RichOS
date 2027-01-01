@@ -100,7 +100,7 @@ internal fun Session.needsEarlierPage(id: String): Boolean {
 // Only a page proves where older rows start. A live row's cursor counts across chats.
 internal fun Session.historyCursor(id: String): Long? {
     val first = cache[id]?.firstOrNull() ?: return null
-    return first.cursor.takeIf { "chats" !in capabilities || (pagedRows[id] ?: 0) > 0 }
+    return first.cursor.takeIf { (pagedRows[id] ?: 0) > 0 }
 }
 
 /** A trim can remove part or all of the paged prefix, on disk or when leaving a chat. */
@@ -114,6 +114,18 @@ internal fun Session.withPage(id: String, rows: List<Row>, more: Boolean, paged:
     pagedRows = pagedRows + (id to paged),
 )
 
+// Older builds did not mark page rows. Only recover a reading place when the saved
+// positions run without a gap into the same row at the same position on the Mac.
+private fun List<Row>.matchesPage(page: List<Row>, overlap: Int): Boolean {
+    val start = page.first().cursor - overlap
+    if (start < 1 || this[overlap].cursor != page.first().cursor) return false
+    val seen = page.mapTo(mutableSetOf()) { it.id }
+    return (0 until overlap).all { i ->
+        val row = this[i]
+        row.threadId == page.first().threadId && row.cursor == start + i && seen.add(row.id)
+    }
+}
+
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
     // A team job can keep a chat working long after the words are finished.
@@ -126,11 +138,13 @@ internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boo
     }
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
-    val overlap = if (more && historyCursor(id) != null && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val shared = if (more && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    // A known zero means the window starts with a live row. Never infer a cursor for it.
+    val prefix = pagedRows[id] ?: if (shared > 0 && held.matchesPage(rows, shared)) shared else 0
+    val overlap = if (prefix > 0) shared else -1
     val window = if (overlap > 0) held.take(overlap) + page else page
     val earlier = if (overlap > 0) (held.first().cursor > 1) else more
     // If live rows lie between two pages, their hub IDs are still not history positions.
-    val prefix = pagedRows[id] ?: 0
     return withPage(id, window, earlier, if (overlap > prefix) prefix else window.size).copy(
         chats = chats.copy(loaded = if (complete) chats.loaded + id else chats.loaded - id))
 }

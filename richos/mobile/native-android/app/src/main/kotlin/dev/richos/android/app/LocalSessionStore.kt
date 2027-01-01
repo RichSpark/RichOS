@@ -27,8 +27,10 @@ class LocalSessionStore(dir: File, private val clock: Clock = Clock { System.cur
         val cached = try { history.read() } catch (_: IOException) { historyUnreadable = true; null }
         lastHistory = cached
         // A legacy session carries its own history and cursor until its first successful new write.
-        return if (saved.cache.isNotEmpty() || cached?.identity != identity(saved)) saved.copy(online = false)
-        else saved.copy(cache = cached.rows, olderAvailable = cached.older, pagedRows = cached.pagedRows, streamCursor = cached.cursor, online = false)
+        if (saved.cache.isNotEmpty() || cached?.identity != identity(saved)) return saved.copy(online = false)
+        // A tail replay need not include a page. Get one on the first connection after upgrading.
+        return saved.copy(cache = cached.rows, olderAvailable = cached.older, pagedRows = cached.pagedRows.orEmpty(),
+            streamCursor = cached.cursor.takeIf { cached.pagedRows != null }, online = false)
     }
 
     override suspend fun write(session: Session) {
