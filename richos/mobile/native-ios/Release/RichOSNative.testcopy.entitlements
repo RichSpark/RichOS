@@ -9,6 +9,7 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(RICHOS_KEYCHAIN_GROUP)</string>
+		<string>$(AppIdentifierPrefix)$(RICHOS_BUNDLE_ID).signing</string>
 	</array>
 </dict>
 </plist>

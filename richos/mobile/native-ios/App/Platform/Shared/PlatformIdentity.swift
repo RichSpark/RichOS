@@ -12,6 +12,8 @@ enum PlatformIdentity {
     static var appGroup: String? { value("RichOSAppGroup") }
     /// `<team prefix>.<bundle id>.shared`: the Keychain group holding the reply-preview key.
     static var keychainGroup: String? { value("RichOSKeychainGroup") }
+    /// The notification extension has neither this setting nor this entitlement.
+    static var shareSigningGroup: String? { value("RichOSShareSigningGroup") }
     /// `<team prefix>.<bundle id>`: the app's own application identifier, which is always one of its
     /// Keychain groups and is no extension's (each extension's application identifier is its own).
     /// The device signing key lives here, where only the app can read it (security review I-4).

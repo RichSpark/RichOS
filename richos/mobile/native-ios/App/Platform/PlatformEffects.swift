@@ -56,13 +56,11 @@ final class PlatformEffects: EffectHandler, @unchecked Sendable {
         try await Task.detached { try FileRecordingStore.recover(recording) }.value
     }
 
-    /// The device signing keys, in the app's own Keychain group (security review I-4). Only the app
-    /// signs: the Share extension passes no signed connection (`ShareViewController`, `transport:
-    /// nil`) and leaves every share for the app to send, and the notification extension reads only
-    /// the reply-preview key, which stays in the shared group. A key an earlier build left in the
-    /// shared group (the default then) is moved on first use.
+    /// The app always uses its private item. Only a verified copy can be used by Share.
     static func identityStore() -> KeychainIdentityStore {
-        KeychainIdentityStore(accessGroup: PlatformIdentity.appOnlyKeychainGroup, legacyAccessGroup: PlatformIdentity.keychainGroup)
+        KeychainIdentityStore(accessGroup: PlatformIdentity.appOnlyKeychainGroup,
+                              legacyAccessGroup: PlatformIdentity.keychainGroup,
+                              shareAccessGroup: PlatformIdentity.shareSigningGroup)
     }
 
     /// What the app sends on launch and every time it becomes active, so the core's microphone state
