@@ -258,8 +258,8 @@ fn quit_and_stop_the_work_records_his_stop_on_every_open_job() {
         assert!(!job.accepts_input(), "{thread}: a stopped job still takes input");
     }
     assert!(
-        session_tools::pending(&scope("one"), "stu").unwrap().is_none_or(|(m, _)| !m.handoff),
-        "the next launch would hand Stu the stopped job again"
+        session_tools::pending(&scope("one"), "stu").unwrap().is_none(),
+        "the next launch would hand Stu the stopped job, or its Stop, again"
     );
     assert_eq!(
         std::fs::read(record_path("three", &finished.id)).unwrap(),

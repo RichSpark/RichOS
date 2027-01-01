@@ -225,10 +225,10 @@ fn review_active(scope: &StatusToolScope, row: &Assignment, session: &str, name:
         && watcher().is_some() && !waiting()
 }
 
-/// The job-specific evidence shared by the chat, status tool, Quit and updater.
-pub(crate) fn active_since(scope: &StatusToolScope, row: &Assignment, launches: Option<&work_status::Launches>, turns: &[Turn]) -> Option<u64> {
+/// Whether `turn` works on this job.
+pub(crate) fn serves(turn: &Turn, row: &Assignment, launches: Option<&work_status::Launches>) -> bool {
     let state = row.reported_state();
-    turns.iter().filter(|turn| match &turn.cause {
+    match &turn.cause {
         Cause::Input(id) => id == &row.id,
         Cause::Monitor(names) => state != Some(AssignmentState::Blocked)
             && launches.is_some_and(|l| l.workers.iter().any(|(session, name, _)|
@@ -236,7 +236,13 @@ pub(crate) fn active_since(scope: &StatusToolScope, row: &Assignment, launches: 
         Cause::WorkerResult(tasks) => state != Some(AssignmentState::Blocked)
             && launches.is_some_and(|launches| launches.tasks.iter()
                 .any(|(session, id)| session == &turn.session && tasks.contains(id))),
-    }).map(|turn| turn.started_at).min().or_else(|| {
+    }
+}
+
+/// The job-specific evidence shared by the chat, status tool, Quit and updater.
+pub(crate) fn active_since(scope: &StatusToolScope, row: &Assignment, launches: Option<&work_status::Launches>, turns: &[Turn]) -> Option<u64> {
+    let state = row.reported_state();
+    turns.iter().filter(|turn| serves(turn, row, launches)).map(|turn| turn.started_at).min().or_else(|| {
         // The reviewer belongs to the app. A provider switch cannot end it.
         (state != Some(AssignmentState::Blocked) && launches?.workers.iter().any(|(session, name, open)|
             *open && review_active(scope, row, session, name))).then_some(row.updated_at_ms)

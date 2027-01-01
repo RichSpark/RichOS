@@ -149,7 +149,18 @@ impl CommandsReading {
 /// **The leases alive in this process**, by session id, with their state files: registered when
 /// a supervised lease starts and removed when it is dropped. Every one of them is read, the
 /// conversation's, a parked desk's, a spare's and every back end's, so none can hide a command.
-pub struct LiveLeases(Mutex<BTreeMap<String, PathBuf>>);
+///
+/// **A lease nobody has given a message runs nothing for Rich.** Claude Code starts short
+/// commands of its own in separate groups when a session starts (a Keychain lookup with
+/// `security`, RichOS's SessionStart hook). They were counted as his, so a Quit right after
+/// the first setup asked about work nobody had begun. Until its first message
+/// ([`Self::given_input`]) a lease therefore counts as clear, whatever its file says.
+pub struct LiveLeases(Mutex<BTreeMap<String, Lease>>);
+
+struct Lease {
+    state: PathBuf,
+    given_input: bool,
+}
 
 static PROCESS_LEASES: LiveLeases = LiveLeases(Mutex::new(BTreeMap::new()));
 
@@ -162,12 +173,22 @@ impl LiveLeases {
         &PROCESS_LEASES
     }
     pub fn register(&self, session: &str, state: &Path) {
-        self.0.lock().unwrap().insert(session.to_string(), state.to_path_buf());
+        self.0.lock().unwrap().insert(session.to_string(), Lease { state: state.to_path_buf(), given_input: false });
+    }
+    /// A message goes to this lease: from now on what it runs counts.
+    pub fn given_input(&self, session: &str) {
+        if let Some(lease) = self.0.lock().unwrap().get_mut(session) {
+            lease.given_input = true;
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn counts(&self, session: &str) -> bool {
+        self.0.lock().unwrap().get(session).is_some_and(|lease| lease.given_input)
     }
     /// The lease is gone: forget it and remove its file.
     pub fn retire(&self, session: &str) {
-        if let Some(state) = self.0.lock().unwrap().remove(session) {
-            std::fs::remove_file(state).ok();
+        if let Some(lease) = self.0.lock().unwrap().remove(session) {
+            std::fs::remove_file(lease.state).ok();
         }
     }
     pub(crate) fn contains(&self, session: &str) -> bool {
@@ -180,7 +201,8 @@ impl LiveLeases {
 
     /// Include the excluded group count for local diagnostics, never argv or paths.
     pub fn reading_with_helpers(&self) -> (CommandsReading, usize) {
-        let states: Vec<PathBuf> = self.0.lock().unwrap().values().cloned().collect();
+        let states: Vec<PathBuf> = self.0.lock().unwrap().values()
+            .filter(|lease| lease.given_input).map(|lease| lease.state.clone()).collect();
         let mut helpers = 0;
         let reading = CommandsReading::of(states.iter().map(|state| {
             let (reading, excluded) = snapshot(state);
@@ -253,12 +275,32 @@ mod tests {
         std::fs::write(&a, json!({"outside_provider_groups": [11]}).to_string()).unwrap();
         leases.register("a", &a);
         leases.register("b", &b);          // started, no snapshot yet
+        leases.given_input("a");
+        leases.given_input("b");
         assert_eq!(leases.reading(), CommandsReading { running: 1, unreadable: 1 });
         std::fs::write(&b, json!({"outside_provider_groups": []}).to_string()).unwrap();
         assert_eq!(leases.reading(), CommandsReading { running: 1, unreadable: 0 });
         leases.retire("a");
         assert!(!a.exists(), "a retired lease's file was left behind");
         assert_eq!(leases.reading(), CommandsReading { running: 0, unreadable: 0 });
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// First setup, then Quit: the groups of a session nobody has written to are
+    /// Claude Code's own start. The same lease counts from its first message on.
+    #[test]
+    fn a_lease_counts_nothing_as_rich_s_until_it_is_given_a_message() {
+        let dir = root("no-message");
+        let leases = LiveLeases::new();
+        let (spare, starting) = (dir.join("spare.json"), dir.join("starting.json"));
+        std::fs::write(&spare, json!({"outside_provider_groups": [1808]}).to_string()).unwrap();
+        leases.register("spare", &spare);
+        leases.register("starting", &starting);          // no snapshot yet
+        assert_eq!(leases.reading(), CommandsReading::default(), "Claude Code's own start was counted as Rich's command");
+        leases.given_input("spare");
+        assert_eq!(leases.reading(), CommandsReading { running: 1, unreadable: 0 });
+        leases.register("spare", &spare);                // the same session in a new process
+        assert_eq!(leases.reading(), CommandsReading::default());
         std::fs::remove_dir_all(dir).ok();
     }
 

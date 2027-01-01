@@ -3939,6 +3939,7 @@ impl NativeClient {
             operation_cancel: Arc::clone(&self.operation_cancel),
             action_grants: self.action_grants.clone(),
             process_fence: self.child.fence(),
+            session_id: self.session_id.clone(),
             settle_workers_on_stop: self.settle_workers_on_stop,
             next_id: self.next_id.clone(),
             pending: Arc::clone(&self.pending),
@@ -4027,6 +4028,7 @@ impl NativeClient {
                 let lead=self.reader_state.lock().unwrap().lead.clone();
                 if let Some(lead)=lead {lead.began();}
             }
+            crate::lease_commands::LiveLeases::process().given_input(&self.session_id);
             if let Err(error) = Self::write_line(&self.stdin, &msg) {
                 self.current_prompt.lock().unwrap().retain(|pending| pending.command_uuid != command_uuid);
                 return Err(error);
@@ -4271,6 +4273,7 @@ pub struct NativeCancelHandle {
     operation_cancel: Arc<Mutex<OperationCancellation>>,
     action_grants: Vec<ActionGrant>,
     process_fence: crate::owned_process::ProcessFence,
+    session_id: String,
     settle_workers_on_stop: bool,
     next_id: Arc<AtomicI64>,
     /// The client's control-reply table, so a `stop_task` is answered the way every other
@@ -4293,13 +4296,18 @@ const STOP_TASK_ENDING_WAIT: Duration = Duration::from_secs(5);
 impl NativeCancelHandle {
     /// One control request, answered by the provider or refused by name.
     fn confirmed_control(&self,what:&str,request:Value)->Result<(),String> {
+        self.control(what,request).map(|_|())
+    }
+
+    /// [`Self::confirmed_control`], with the provider's answer.
+    fn control(&self,what:&str,request:Value)->Result<Value,String> {
         let id=format!("richos_set_model_{}",self.next_id.fetch_add(1,Ordering::SeqCst));
         let (tx,rx)=channel();self.pending.lock().unwrap().insert(id.clone(),tx);
         let result=(|| {
             NativeClient::write_line(&self.stdin,&json!({"type":"control_request","request_id":id,"request":request})).map_err(|error|error.to_string())?;
             let response=rx.recv_timeout(HANDSHAKE_TIMEOUT).map_err(|error|format!("{what} was not confirmed: {error}"))?;
             if response["response"]["subtype"]!="success" {return Err(format!("{what} refused: {}",response["response"]["error"]))}
-            Ok(())
+            Ok(response["response"]["response"].clone())
         })();
         self.pending.lock().unwrap().remove(&id);result
     }
@@ -4334,6 +4342,38 @@ impl TurnCancel for NativeCancelHandle {
         self.send_observed_input(id, text, None, completed)
     }
 
+    fn interrupt(&self, own_turn: bool) -> bool {
+        // The lock every input is sent under, so none slips between the look and the request.
+        let _operation = self.operation_cancel.lock().unwrap();
+        if self.reader_closed.load(Ordering::SeqCst) { return false; }
+        if !own_turn && !self.current_prompt.lock().unwrap().iter().any(|pending| !pending.not_yet_ours()) { return false; }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        // Without `spare_background_tasks` Claude Code also ends every teammate running in the
+        // background, another job's included (measured on 2.1.358).
+        NativeClient::write_line(&self.stdin, &json!({
+            "type": "control_request",
+            "request_id": format!("richos_interrupt_{id}"),
+            "request": { "subtype": "interrupt", "spare_background_tasks": true }
+        })).is_ok()
+    }
+
+    fn prompt_running(&self) -> bool {
+        self.current_prompt.lock().unwrap().iter()
+            .any(|pending| matches!(pending.sink, TurnSink::Prompt(_)) && !pending.not_yet_ours())
+    }
+
+    fn withdraw(&self, id: Option<&str>) -> bool {
+        if self.reader_closed.load(Ordering::SeqCst) { return false; }
+        let waiting = self.current_prompt.lock().unwrap().iter().find(|pending| pending.not_yet_ours()
+            && !pending.awaiting_connection && match id {
+                Some(id) => pending.command_uuid == id,
+                None => matches!(pending.sink, TurnSink::Prompt(_)),
+            }).map(|pending| pending.command_uuid.clone());
+        // Claude Code names the input `cancelled` first, which ends it here, and then answers.
+        waiting.is_some_and(|uuid| self.control("Withdrawing a message",
+            json!({"subtype":"cancel_async_message","message_uuid":uuid})).is_ok_and(|answer| answer["cancelled"] == true)) // dialect-exempt: the vendor's own field name, matched verbatim
+    }
+
     fn send_observed_input(&self, id: &str, text: &str, started: Option<Box<dyn FnOnce() + Send>>,
         completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>) -> Result<bool, String> {
         let operation = self.operation_cancel.lock().unwrap();
@@ -4357,6 +4397,7 @@ impl TurnCancel for NativeCancelHandle {
         }
         let message = json!({"type":"user", "uuid":id,
             "message":{"role":"user", "content":[{"type":"text", "text":text}]}});
+        crate::lease_commands::LiveLeases::process().given_input(&self.session_id);
         if let Err(error) = NativeClient::write_line(&self.stdin, &message) {
             self.current_prompt.lock().unwrap().retain(|pending| pending.command_uuid != id);
             return Err(error.to_string());
@@ -4818,7 +4859,18 @@ impl NativeTurnScope {
                 obligation_desk: Some(obligation_desk),
             })
             .map_err(CognitionError::Io)?;
-        } else if let Some(path)=&self.assignments_scope {let _=std::fs::remove_file(path);}
+        } else if let Some(path)=&self.assignments_scope {
+            // An agent's report can be taken into the person's turn while it still runs. That
+            // turn keeps the request it was given, on the binding just made, and its grant is
+            // reopened with the others. A report in a turn of its own finds the grant closed
+            // and gets no scope, so it can never open a job.
+            match crate::assignment_tools::read_scope(path) {
+                Ok(running) if running.actions_allowed => crate::assignment_tools::write_scope(path,
+                    &crate::assignment_tools::AssignmentToolScope {actions_allowed:false,
+                        obligation_desk:Some(obligation_desk),..running}).map_err(CognitionError::Io)?,
+                _ => {let _=std::fs::remove_file(path);}
+            }
+        }
         let mut current_recording = false;
         if let (Some(status_path), Some(state_root)) = (&self.status_scope, &profile_state) {
             let status=crate::status_tools::StatusToolScope {version:1,state_root:state_root.clone(),
@@ -5718,6 +5770,104 @@ impl Cognition for NativeCognition {
 pub(crate) mod native_driver_tests {
     use super::*;
 
+    /// The interrupt of a job's Stop leaves what runs in the background and what is queued, and
+    /// is sent only while a turn runs: an idle session has nothing to end.
+    #[test]
+    fn a_turn_is_interrupted_only_while_it_runs_and_its_background_work_is_spared() {
+        let (client, _) = fixture_client("interrupt-spares", r#"
+exec python3 -u -c '
+import json,sys
+def read():return json.loads(sys.stdin.readline())
+def send(frame):print(json.dumps(frame),flush=True)
+read()
+send({"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}})
+first=read()
+send({"type":"command_lifecycle","command_uuid":first["uuid"],"state":"started"})
+send({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Writing."}}})
+stop=read()
+assert stop["request"]=={"subtype":"interrupt","spare_background_tasks":True},stop
+send({"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":True})
+second=read()
+assert second["type"]=="user",second
+send({"type":"command_lifecycle","command_uuid":second["uuid"],"state":"started"})
+send({"type":"result","stop_reason":"end_turn"})
+sys.stdin.read()
+'
+"#);
+        let handle = client.cancel_handle();
+        assert!(!handle.interrupt(false), "an idle session was interrupted");
+        let mut interrupted = false;
+        let ended = client.prompt("Write the guide", &mut |item| if matches!(item, TurnItem::Text { .. }) && !interrupted {
+            interrupted = handle.interrupt(false);
+        }).unwrap();
+        assert!(interrupted);
+        assert_eq!(ended, STOP_REASON_CANCELLED);
+        assert!(!handle.interrupt(false), "a finished turn was interrupted");
+        assert!(!handle.is_closed(), "the session did not outlive the interrupt");
+        assert_eq!(client.prompt("And the list", &mut |_| {}).unwrap(), "end_turn");
+    }
+
+    /// A message waiting behind a running turn can be taken back, and that turn goes on. One
+    /// that has begun cannot.
+    #[test]
+    fn a_queued_message_is_withdrawn_and_the_running_turn_goes_on() {
+        let (client, _) = fixture_client("withdraw-queued", r#"
+exec python3 -u -c '
+import json,sys
+def read():return json.loads(sys.stdin.readline())
+def send(frame):print(json.dumps(frame),flush=True)
+read()
+send({"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}})
+first=read()
+send({"type":"command_lifecycle","command_uuid":first["uuid"],"state":"started"})
+send({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Writing."}}})
+second=read()
+send({"type":"command_lifecycle","command_uuid":second["uuid"],"state":"queued"})
+back=read()
+assert back["request"]=={"subtype":"cancel_async_message","message_uuid":"second-job"},back
+send({"type":"command_lifecycle","command_uuid":"second-job","state":"cancelled"})  # dialect-exempt: a wire value of the vendor, matched verbatim
+send({"type":"control_response","response":{"subtype":"success","request_id":back["request_id"],"response":{"cancelled":True}}})  # dialect-exempt: a wire value of the vendor, matched verbatim
+send({"type":"result","stop_reason":"end_turn"})
+sys.stdin.read()
+'
+"#);
+        let handle = client.cancel_handle();
+        assert!(!handle.prompt_running());
+        let (ended, outcome) = channel();
+        let mut ended = Some(ended);
+        let mut withdrawn = None;
+        let finished = client.prompt("Write the guide", &mut |item| if matches!(item, TurnItem::Text { .. }) {
+            let Some(ended) = ended.take() else { return };
+            assert!(handle.prompt_running());
+            assert!(!handle.withdraw(None), "the running turn was taken back");
+            assert!(handle.send_input("second-job", "Write the list", Box::new(move |outcome| ended.send(outcome.result).unwrap())).unwrap());
+            withdrawn = Some(handle.withdraw(Some("second-job")));
+        }).unwrap();
+        assert_eq!(withdrawn, Some(true));
+        assert_eq!(outcome.recv().unwrap().unwrap(), STOP_REASON_CANCELLED);
+        assert_eq!(finished, "end_turn", "the running turn was cut off");
+    }
+
+    /// Both ways a message reaches a lease make its commands count (`LiveLeases`).
+    #[test]
+    fn a_lease_counts_its_commands_from_the_first_message_it_is_given() {
+        let leases = crate::lease_commands::LiveLeases::process();
+        let script = write_script("counts-from-first-message", SILENT_AFTER_HANDSHAKE);
+        let client = NativeClient::spawn(&script, fixture_root(), &doctrine_fixture(), &skills_fixture()).unwrap();
+        let state = script.with_extension("lease.json");
+        for live in [false, true] {
+            leases.register(&client.session_id, &state);
+            assert!(!leases.counts(&client.session_id));
+            if live {
+                assert!(client.cancel_handle().send_input("live-input", "Carry on", Box::new(|_| {})).unwrap());
+            } else {
+                drop(client.enqueue_prompt("Hello", None).unwrap());
+            }
+            assert!(leases.counts(&client.session_id), "live: {live}");
+        }
+        leases.retire(&client.session_id);
+    }
+
     #[test]
     fn only_a_consumed_cancellation_can_replace_a_late_wake() {
         let prompt = || NativeResponse::channel(Arc::new(Mutex::new(Vec::new())), String::new());
@@ -5935,6 +6085,103 @@ read -r prompt
         assert!(operate(&running).is_err(),"the notice's turn did not take the seat");
         operate(&started.binding).unwrap();
     }
+    /// **A report taken into the person's running turn leaves that turn able to open the job**
+    /// ("Please go on with it." after "Quit and stop the work": Stu's report came while Rich
+    /// answered, his handoff was refused with "RichOS has not opened this conversation for
+    /// assignments" and the job ran with no record and no Stop). A report in a turn of its own
+    /// still gets nothing.
+    #[test]
+    fn a_report_inside_the_persons_turn_keeps_that_turns_right_to_open_a_job() {
+        input_taken_into_his_turn("report-inside-his-turn",r#"{"from":"stu","text":"The job is stopped."}"#);
+    }
+
+    /// The same for a waiting-work notice without an order of its own, which his message can
+    /// release into the turn it starts.
+    #[test]
+    fn a_waiting_notice_inside_the_persons_turn_keeps_that_turns_request() {
+        input_taken_into_his_turn("waiting-inside-his-turn",
+            r#"{"from":"ecs-waiting","text":"{\"event\":\"waiting_condition\",\"status\":\"ready\",\"next_action\":null}"}"#);
+    }
+
+    fn input_taken_into_his_turn(name:&str,report:&str) {
+        use crate::ledger::{Ledger,Source};
+        let script=write_script(name,r#"
+exec python3 -u -c '
+import json,os,sys,time
+root=sys.argv[1]
+def read():return json.loads(sys.stdin.readline())
+def send(frame):print(json.dumps(frame),flush=True)
+waiting=[]
+def take():return waiting.pop(0) if waiting else read()
+def started(command):send({"type":"command_lifecycle","command_uuid":command["uuid"],"state":"started"})
+def hook(command):
+    send({"type":"control_request","request_id":"hook-"+command["uuid"],"request":{"subtype":"hook_callback","callback_id":"richos-input-context","input":{"hook_event_name":"UserPromptSubmit","prompt":command["message"]["content"][0]["text"]}}})
+    reply=read()
+    while reply["type"]=="user":
+        waiting.append(reply);reply=read()
+    assert "decision" not in reply["response"]["response"],reply
+def pause(name):
+    open(os.path.join(root,name),"w").close()
+    while not os.path.exists(os.path.join(root,name+"-go")):time.sleep(0.01)
+read()
+send({"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}})
+his=take();started(his);hook(his)
+report=take();hook(report);started(report)
+pause("joined")
+send({"type":"result","stop_reason":"end_turn"})
+alone=take();started(alone);hook(alone)
+pause("alone")
+send({"type":"result","stop_reason":"end_turn"})
+sys.stdin.read()
+' "$(dirname "$0")"
+"#);
+        let root=script.parent().unwrap();
+        let python=std::process::Command::new("python3").args(["-c","import sys;print(sys.executable)"]).output().unwrap();
+        let bridge=crate::ecs::EcsBridge::new(Path::new(String::from_utf8_lossy(&python.stdout).trim()),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("engine"),&root.join("ecs")).unwrap();
+        let mut rich=NativeCognition::start_with_continuity(&script,root,root,&skills_fixture(),&script,bridge,None).unwrap();
+        rich.client.action_grants.retain(|grant|matches!(grant,ActionGrant::Continuity(_)|ActionGrant::Assignments(_)));
+        rich.engine_profile=Some(fixture_profile(root));
+        let assignments=rich.assignments_scope.clone().unwrap();
+        let status_path=rich.status_scope.clone().unwrap();
+        let mut ledger=Ledger::open(root.join("conversation-ledger.jsonl")).unwrap();
+        let company=crate::entity::EntityId::parse("depot").unwrap();
+        let thread=ledger.create_thread("Care guide",&company).unwrap();
+        let binding=ledger.thread_binding(&thread).unwrap();
+        let mut given=|rich:&mut NativeCognition,text:&str,source:Source| {
+            let turn=ledger.record_prompt_received(&binding,text,source).unwrap();
+            rich.prepare_work_turn(&binding,&turn,&turn,crate::cognition::WorkTurnInput {source,text,live_meeting_at:None},&mut |_|{}).unwrap();
+            (rich.enqueue_prompt(text,Box::new(||Ok(()))).unwrap(),turn)
+        };
+        let reached=|name:&str| {
+            let limit=std::time::Instant::now()+Duration::from_secs(60);
+            while !root.join(name).exists() {
+                assert!(std::time::Instant::now()<limit,"the provider never reached {name}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        let (his,turn)=given(&mut rich,"Please go on with it.",Source::Text);
+        let (joined,_)=given(&mut rich,report,Source::Agent);
+        reached("joined");
+        let scope=crate::status_tools::StatusToolScope {version:1,state_root:root.join("engine-state"),
+            entity_id:"depot".into(),thread_id:thread.clone()};
+        let saved=crate::session_tools::delegate(&status_path,&scope,json!({"text":"Write the care guide."}));
+        std::fs::write(root.join("joined-go"),"").unwrap();
+        his.wait(&mut |_|{}).unwrap();joined.wait(&mut |_|{}).unwrap();
+        assert_eq!(saved.expect("his turn lost the right to open his job")["instruction_ledger_ref"],format!("ledger:{thread}:{turn}"));
+        let jobs=crate::assignment::read_all(&scope.state_root,"depot",&thread).unwrap();
+        assert_eq!(jobs.len(),1,"the job he asked for is not on record");
+        assert!(jobs[0].accepts_input(),"the job on record cannot be stopped");
+
+        let (alone,_)=given(&mut rich,report,Source::Agent);
+        reached("alone");
+        let open=assignments.exists();
+        std::fs::write(root.join("alone-go"),"").unwrap();
+        alone.wait(&mut |_|{}).unwrap();
+        assert!(!open,"a report in its own turn could open a job");
+    }
+
     #[test]
     fn a_rejected_rate_limit_event_is_a_usage_limit() {
         assert_usage_limit(one_limited_turn("limit-rejected", r#"
