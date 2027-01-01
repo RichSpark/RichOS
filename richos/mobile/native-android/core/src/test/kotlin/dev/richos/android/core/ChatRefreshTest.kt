@@ -31,8 +31,13 @@ class ChatRefreshTest {
         if (!legacyPages) rows else rows.map { it.copy(complete = true, state = "complete") })
     private fun list() = buildJsonArray { for ((id, rows) in mac) add(buildJsonObject {
         val text = rows.last { it.kind == "text" }
-        put("id", id); put("title", id); put("company_id", "north"); put("last_at", text.createdAt); put("last_words", text.text)
-        put("state", if (id != jobChat && rows.all { it.complete }) "new" else "working") }) }
+        put("id", id); put("title", id); put("last_at", text.createdAt); put("last_words", text.text)
+        if (!id.startsWith("call:")) put("company_id", "north")
+        put("state", when {
+            id == jobChat || rows.any { !it.complete } -> "working"
+            id.startsWith("call:") -> "needs_you"
+            else -> "new"
+        }) }) }
     private fun hello(t: String) = "id: 900\nevent: hello\ndata: " + buildJsonObject {
         put("challenge", "c"); put("thread_id", t); put("capabilities", JsonArray(listOf("text", "chats").map(::JsonPrimitive)))
         put("companies", buildJsonArray { add(buildJsonObject { put("id", "north"); put("name", "North") }) })
@@ -311,9 +316,23 @@ class ChatRefreshTest {
         assertFalse(b in page.chats.loaded)
     }
 
+    @Test fun heldCallKeepsItsColonInStreamAndHistory() = runTest {
+        val call = "call:planning"
+        mac[call] = (1..101).map { row(call, it) }
+        val (phone, _) = paired()
+        phone.dispatch(Action.SelectThread(call))
+        advanceTimeBy(1000)
+        assertTrue("thread_id=$call" in lastPath, lastPath)
+        phone.dispatch(Action.LoadOlder)
+        assertEquals(call, gets.last())
+        assertEquals(mac[call], phone.state.messages)
+        val encoded = ConnectionOwner.eventsPath(phone.state.copy(selectedThreadId = "call:a&b?c=x"))
+        assertTrue("thread_id=call:a%26b%3Fc%3Dx" in encoded, encoded)
+    }
+
     @Test fun chatsConvergeAfterShortWalks() = runTest {
         val initial = Fixtures.fixture("offline").session
-        val ids = listOf(a, b) + (3..20).map { "thr_$it" }
+        val ids = listOf(a, b, "call:planning") + (4..20).map { "thr_$it" }
         val cache = ids.associateWith { id -> (1..4).map { row(id, it) } }
         val entries = ids.map { ConversationThread(it, it, lastAt = at(4), state = "new") }
         val base = initial.copy(threads = entries, selectedThreadId = a, cache = cache, olderAvailable = emptyMap(),
@@ -372,7 +391,9 @@ class ChatRefreshTest {
             val replay = random.nextBoolean()
             val stream = EventStream { request, onOpen, onBytes ->
                 val path = request.url.substringBefore("&auth=")
+                // The events route takes the raw query value, even for call:<id>.
                 val id = path.substringAfter("thread_id=").substringBefore('&')
+                assertTrue(id in mac, path)
                 delay(1500)
                 assertNull(deliver)
                 onOpen(200)

@@ -300,7 +300,7 @@ class MacApi(private val http: Http, private val keys: DeviceKeys) {
      * pressed "They do not match" on the Mac, or the window closed) is the final answer it is.
      */
     suspend fun macConfirmed(apiBase: String, deviceId: String, challenge: String, threadId: String?): Pair<Boolean, String> {
-        val thread = threadId?.let { "thread_id=${Signing.encodeURIComponent(it)}&" } ?: ""
+        val thread = threadId?.let { "${eventThreadQuery(it)}&" } ?: ""
         return try {
             true to signedQuery(apiBase, deviceId, challenge, "/api/events?${thread}before=0&limit=1").challenge
         } catch (e: TransportFailure) {
@@ -340,7 +340,7 @@ class MacApi(private val http: Http, private val keys: DeviceKeys) {
 
     /** Older rows of one conversation (contract §5.5): `{"messages":[row…],"more":bool}`, oldest first. */
     suspend fun backfill(apiBase: String, deviceId: String, challenge: String, threadId: String, before: Long, limit: Int = 50): Pair<Backfill, String> {
-        val path = "/api/events?thread_id=${Signing.encodeURIComponent(threadId)}&before=$before&limit=$limit"
+        val path = "/api/events?${eventThreadQuery(threadId)}&before=$before&limit=$limit"
         val signed = signedQuery(apiBase, deviceId, challenge, path)
         val answer = runCatching { lenient.decodeFromString(Backfill.serializer(), signed.response.text) }.getOrElse { throw TransportFailure("fault", retryable = true) }
         return answer to signed.challenge
@@ -414,3 +414,6 @@ class MacApi(private val http: Http, private val keys: DeviceKeys) {
         }
     }
 }
+
+// /api/events reads the raw thread_id. A held call is named call:<id> on the Mac.
+internal fun eventThreadQuery(id: String) = "thread_id=" + Signing.encodeURIComponent(id).replace("%3A", ":")

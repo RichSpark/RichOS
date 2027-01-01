@@ -3,6 +3,7 @@ package dev.richos.android.core
 import dev.richos.android.core.protocol.HttpRequest
 import dev.richos.android.core.protocol.MacApi
 import dev.richos.android.core.protocol.Signing
+import dev.richos.android.core.protocol.eventThreadQuery
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
@@ -426,7 +427,7 @@ class ConnectionOwner(
             val thread = state.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
             val needRecent = "chats" in state.capabilities && (state.chats.loaded.isEmpty() ||
                 state.threads.recentChats().any { it.id != thread && it.id !in state.chats.loaded })
-            val query = listOfNotNull(thread?.let { "thread_id=${Signing.encodeURIComponent(it)}" },
+            val query = listOfNotNull(thread?.let(::eventThreadQuery),
                 "recent=20".takeIf { needRecent })
             val base = "/api/events" + if (query.isEmpty()) "" else "?" + query.joinToString("&")
             val frame = state.streamCursor ?: 0L
