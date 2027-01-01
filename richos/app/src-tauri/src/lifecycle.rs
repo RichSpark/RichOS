@@ -471,6 +471,7 @@ mod tests {
         std::fs::write(file.path(), snapshot.to_string()).unwrap();
         let leases = richos_core::lease_commands::LiveLeases::new();
         leases.register("conversation", file.path());
+        leases.given_input("conversation");
         leases.reading()
     }
 

@@ -2837,6 +2837,10 @@ impl Spine {
                 return Ok(());
             }
         }
+        if self.waits_for_his_answer(turn_id,binding)? {
+            if !self.held_turns.iter().any(|(held,_)|held==turn_id) {self.held_turns.push((turn_id.to_string(),binding.clone()));}
+            return Ok(());
+        }
         if let Some(claim)=self.control.for_thread(binding.thread_id()).stop_claim().filter(|claim|
             claim.covers(turn_id, self.ledger.turn(turn_id).and_then(|turn|turn.intake_id))) {
             // Preserve the existing durable Stop cut without submitting pre-Stop input.
@@ -2846,6 +2850,20 @@ impl Spine {
         }
         let delivery=self.prepare_delivery(turn_id,binding,text,allow_recovery)?;
         self.dispatch_delivery(delivery)
+    }
+
+    /// **A waiting order's notice brings its own request and its own job, and a turn has one.**
+    /// Taken into the turn that answers the user it would replace what he has just written, and
+    /// the job he asked for would be recorded as that order's. It gets a turn of its own at the
+    /// next boundary after his ([`Self::deliver_held`]).
+    fn waits_for_his_answer(&self,turn_id:&str,binding:&ThreadBinding)->Result<bool,SpineError> {
+        let own_order=self.ledger.turn(turn_id).filter(|turn|turn.source==Source::Agent)
+            .and_then(|turn|serde_json::from_str::<crate::session_tools::Message>(&turn.user_text).ok())
+            .is_some_and(|message|message.from=="ecs-waiting" && message.instruction.is_some());
+        Ok(own_order && self.ledger.thread_turns(binding.thread_id())?.iter().any(|turn|
+            matches!(turn.source,Source::Text|Source::Jam)
+                && matches!(turn.state,crate::ledger::TurnState::Received|crate::ledger::TurnState::InFlight)
+                && !self.held_turns.iter().any(|(held,_)|held==&turn.id)))
     }
 
     /// **What the app's end cut off in this chat carries on now**: his words just opened it.
@@ -3627,7 +3645,8 @@ impl Spine {
         }
     }
 
-    /// Held saved turns whose chat the user has been active in since are delivered now, in
+    /// Held saved turns whose chat the user has been active in since, and waiting orders his
+    /// own turn came before, are delivered now, in
     /// the order they were held; the rest keep waiting. A turn settled meanwhile (stopped,
     /// replaced) is dropped.
     fn deliver_held(&mut self) -> Result<(), SpineError> {
@@ -4502,6 +4521,43 @@ mod talk_revision_tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(!control.is_empty() && control.iter().all(|r| *r >= window));
         assert!(!spoken.is_empty() && spoken.iter().all(|r| *r >= window), "window {window}, Talk {spoken:?}");
+    }
+
+    /// "Please go on with it." can release a saved order whose condition has come true. Its
+    /// notice waits until his message is answered; a notice without an order of its own, which
+    /// replaces nothing, does not.
+    #[test]
+    fn a_waiting_order_gets_its_own_turn_after_his_and_never_joins_it() {
+        let dir = std::env::temp_dir().join(crate::util::new_id("waiting-order"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut spine = Spine::new(Ledger::open(dir.join("ledger.jsonl")).unwrap());
+        let company = Entity::new("alpha", "Alpha", &["/fixture/alpha"]).unwrap();
+        spine.set_entity_registry(EntityRegistry::new(vec![company]).unwrap());
+        let thread = spine.create_thread("A", &EntityId::parse("alpha").unwrap()).unwrap();
+        spine.switch_thread(&thread).unwrap();
+        let mock = MockCognition::new("m", vec!["One", "Two"]);
+        let prompts = mock.prompts.clone();
+        spine.attach_lease(Box::new(mock));
+        let binding = spine.active_binding().unwrap().clone();
+        let his = spine.ledger.record_prompt_received(&binding, "Please go on with it.", Source::Text).unwrap();
+        spine.ledger.mark_turn_started(&his, "m").unwrap();
+        let file = |spine: &mut Spine, text: &str, instruction: serde_json::Value| {
+            let notice = serde_json::json!({"from": "ecs-waiting", "text": text, "instruction": instruction}).to_string();
+            let turn = spine.ledger.record_prompt_received(&binding, &notice, Source::Agent).unwrap();
+            spine.deliver(&turn, &binding, &notice, true).unwrap();
+        };
+        let given = |text: &str| prompts.lock().unwrap().iter().filter(|prompt| prompt.contains(text)).count();
+
+        file(&mut spine, "the earlier order", serde_json::json!({"ledger_ref": "ledger:a:earlier", "sha256": "a".repeat(64)}));
+        file(&mut spine, "only news", serde_json::Value::Null);
+        assert_eq!((given("the earlier order"), given("only news")), (0, 1), "the order joined his running turn");
+        spine.drain_intake().unwrap();
+        assert_eq!(given("the earlier order"), 0, "the order joined his running turn at a boundary");
+        spine.ledger.complete_turn(&his, "end_turn").unwrap();
+        spine.drain_intake().unwrap();
+        assert_eq!(given("the earlier order"), 1, "the order lost its own turn");
+        drop(spine);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
