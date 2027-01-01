@@ -159,6 +159,133 @@ class PhoneChatsTest {
 
     private val file = Attachment("file", "note.pdf", "application/pdf", 4, "a".repeat(64))
 
+    @Test fun unboundChatIsAnExactShareTarget() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        core.event("chats", """{"chats":[{"id":"unbound","title":"Notes"}]}""")
+        val shown = core.dispatch(Action.SelectThread("unbound")).shareDestination
+        assertEquals("unbound", shown?.id)
+        core.dispatch(Action.OpenedFromNotification("row", "thr_catalog"))
+        core.dispatch(Action.Share("shared", "unbound", "For these notes"))
+        assertEquals("unbound", core.state.outbox.single().threadId)
+        assertEquals("thr_catalog", core.state.selectedThreadId)
+    }
+
+    @Test fun theCompanyGoesOnTheNamedDraftEvenAfterANotification() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        val local = core.dispatch(Action.NewChat(null)).selectedThreadId!!
+        core.dispatch(Action.Compose("My draft"))
+        assertEquals(local, core.state.shareDestination?.id)
+        assertFailsWith<CoreError> { core.dispatch(Action.Share("file", local, "", listOf(file))) }
+        core.dispatch(Action.OpenedFromNotification("row", "thr_catalog"))
+        core.dispatch(Action.Share("file", local, "Caption", companyId = "lumen"))
+        assertEquals("thr_catalog", core.state.selectedThreadId)
+        assertEquals("My draft", core.dispatch(Action.SelectThread(local)).draft)
+        assertEquals("lumen", core.state.currentChat?.companyId)
+        assertEquals(local, core.state.outbox.single().threadId)
+        assertEquals("lumen", core.state.outbox.single().startCompany)
+        dev.execute(DevRequest.Restart)
+        dev.core.dispatch(Action.Network(true))
+        assertEquals("My draft", dev.core.state.draft)
+        assertEquals("thr_file", dev.core.state.selectedThreadId)
+    }
+
+    @Test fun sharingIntoAWaitingChatFollowsItsFirstMessage() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        val local = core.dispatch(Action.NewChat("den")).selectedThreadId!!
+        core.dispatch(Action.Compose("First"))
+        core.dispatch(Action.Send)
+        core.dispatch(Action.Compose("Later"))
+        assertEquals(local, core.state.shareDestination?.id)
+        core.dispatch(Action.Share("share", local, "Second", companyId = "den"))
+        assertEquals(listOf("den", null), core.state.outbox.map { it.startCompany })
+        core.dispatch(Action.Network(true))
+        assertEquals(2, dev.export().receipts.size)
+        assertEquals(core.state.selectedThreadId, dev.export().receipts.last().threadId)
+        assertEquals("Later", core.state.draft)
+    }
+
+    @Test fun newChatFromTheSheetDoesNotTakeOverAnOpenDraft() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        val local = core.dispatch(Action.NewChat("den")).selectedThreadId!!
+        core.dispatch(Action.Compose("Leave here"))
+        core.dispatch(Action.Share("share", null, "Separate", companyId = "den"))
+        assertNotEquals(local, core.state.outbox.single().threadId)
+        assertEquals(local, core.state.selectedThreadId)
+        assertEquals("Leave here", core.state.draft)
+    }
+
+    @Test fun firstReceiptWhileSharingKeepsTheSameDestination() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        val local = core.dispatch(Action.NewChat("den")).selectedThreadId!!
+        core.dispatch(Action.Compose("First"))
+        core.dispatch(Action.Send)
+        core.dispatch(Action.Network(true))
+        val accepted = core.state.selectedThreadId!!
+        assertNotEquals(local, accepted)
+        core.dispatch(Action.OpenedFromNotification("row", "thr_catalog"))
+        core.dispatch(Action.Share("share", local, "Next", companyId = "den"))
+        assertEquals(accepted, dev.export().receipts.last().threadId)
+        assertEquals("thr_catalog", core.state.selectedThreadId)
+    }
+
+    @Test fun aMissingOrArchivedChatDoesNotChooseAnotherDestination() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        core.event("chats", """{"chats":[{"id":"thr_lease","title":"Lease","company_id":"lumen","archived":true}]}""")
+        assertNull(core.state.shareDestination)
+        assertFailsWith<CoreError> { core.dispatch(Action.Share("x", "thr_lease", "private", companyId = "lumen")) }
+        core.event("chats", """{"gone":["thr_lease"]}""")
+        assertNull(core.state.shareDestination)
+        assertTrue(core.state.outbox.isEmpty())
+    }
+
+    @Test fun firstShareWaitsForItsCompanyAndMakesOneChat() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.frame("hello", JsonObject(hello + ("chats" to JsonArray(emptyList()))))
+        assertTrue(core.state.threads.isEmpty())
+        fun share(company: String?) = parseAction("""{"type":"share","clientId":"first","threadId":null,"text":"Start here","companyId":${JsonPrimitive(company)}}""")
+        assertFailsWith<CoreError> { core.dispatch(share(null)) }
+        assertFailsWith<CoreError> { core.dispatch(share("removed")) }
+        assertTrue(core.state.threads.isEmpty())
+        assertTrue(core.state.outbox.isEmpty())
+        core.dispatch(share("lumen"))
+        dev.execute(DevRequest.Restart)
+        val queued = dev.core.state.outbox.single()
+        assertEquals("lumen", queued.startCompany)
+        assertEquals("lumen", dev.core.state.threads.single().companyId)
+        assertEquals(queued.threadId, dev.core.state.threads.single().id)
+        assertNull(dev.core.state.selectedThreadId)
+        dev.core.dispatch(Action.Network(true))
+        assertEquals(listOf("first"), dev.export().calls)
+        assertEquals("thr_first", dev.core.state.threads.single().id)
+    }
+
+    @Test fun newChatShareWithFileLeavesTheNotificationChatAndDraftAlone() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        core.dispatch(Action.OpenedFromNotification("row", "thr_catalog"))
+        core.dispatch(Action.Compose("unsent"))
+        core.dispatch(Action.Share("photo", null, "edited caption", listOf(file), "den"))
+        val queued = core.state.outbox.single()
+        assertEquals("thr_catalog", core.state.selectedThreadId)
+        assertEquals("unsent", core.state.draft)
+        assertEquals("den", queued.startCompany)
+        assertEquals("edited caption", queued.text)
+        assertEquals(listOf(file), queued.attachments)
+        assertFalse("thread_id" in Json.parseToJsonElement(queued.wire!!).jsonObject)
+        assertEquals("thr_catalog", core.state.shareDestination?.id)
+    }
+
     @Test fun sharesLeaveTheOpenNewChatAlone() = runTest {
         val core = DevRuntime.create().core
         core.openLease()

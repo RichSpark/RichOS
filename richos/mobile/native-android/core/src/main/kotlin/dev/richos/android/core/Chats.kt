@@ -51,7 +51,7 @@ data class Chats(
     // A missing mark means due. Keep the words readable until the whole page arrives.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val loaded: Set<String> = emptySet(),
     val drafts: Map<String, Draft> = emptyMap(),
-    // Only while another message for the provisional chat is still in the outbox.
+    // For queued messages and sheets still addressing a recently accepted draft.
     val destinations: Map<String, String> = emptyMap(),
 )
 

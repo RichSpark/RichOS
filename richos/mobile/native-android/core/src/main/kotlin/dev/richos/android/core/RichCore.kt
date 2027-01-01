@@ -187,21 +187,45 @@ class RichCore private constructor(
             mutex.withLock {
                 if (!session.paired) throw CoreError("Pair this phone with your Mac first")
                 // A notification may have moved the phone since the person saw the sheet.
-                val threadId = action.threadId
-                if (state.shareChats.none { it.id == threadId && it.companyId == action.companyId }) {
-                    throw CoreError("Choose a chat first.")
+                // A receipt can give a local draft its Mac id while the sheet is open.
+                val id = action.threadId?.let { session.chats.destinations[it] ?: it }
+                val chat = id?.let { target ->
+                    state.shareChats.find { it.id == target } ?: throw CoreError("Choose a chat first.")
+                }
+                var next = session
+                val threadId = when {
+                    chat == null -> {
+                        if (action.companyId.isNullOrBlank()) throw CoreError("Choose a company first.")
+                        val newChat = newThread(action.companyId)
+                        next = session.copy(threads = listOf(newChat) + session.threads)
+                        newChat.id
+                    }
+                    chat.local && chat.companyId == null -> {
+                        val company = session.chats.companies.find { it.id == action.companyId }
+                            ?: throw CoreError("Choose a company first.")
+                        next = session.assignCompany(chat.id, company)
+                        chat.id
+                    }
+                    chat.companyId != action.companyId -> throw CoreError("Choose a chat first.")
+                    else -> chat.id
                 }
                 val text = action.text.trim()
-                if (action.files.isEmpty()) {
+                val item = if (action.files.isEmpty()) {
                     if (text.isEmpty()) throw CoreError("There is nothing to send")
                     val sentAt = isoMillis(ports.clock.now())
-                    enqueue(OutboxItem(clientId = action.clientId, threadId = threadId, kind = "text", text = text, queuedAt = sentAt,
-                        wire = Wire.text(action.clientId, threadId, text, sentAt)))
+                    OutboxItem(clientId = action.clientId, threadId = threadId, kind = "text", text = text, queuedAt = sentAt,
+                        wire = Wire.text(action.clientId, threadId, text, sentAt))
                 } else {
                     checkAttachments(action.files)
-                    enqueue(enqueueAttachments(action.files, text, threadId, action.clientId))
+                    enqueueAttachments(action.files, text, threadId, action.clientId)
                 }
-                emit()
+                if (next !== session) {
+                    // The choice and the message survive a restart together.
+                    enqueueConsuming(listOf(item), next)
+                } else {
+                    enqueue(item)
+                    emit()
+                }
             }
             flush()
         }
@@ -293,20 +317,14 @@ class RichCore private constructor(
             commit(next.copy(chats = next.chats.copy(list = true)))
         }
         is Action.NewChat -> mutex.withLock {
-            if ("chats" !in session.capabilities || session.chats.companies.isEmpty()) throw CoreError("This Mac needs a newer RichOS app.")
-            val companies = session.chats.companies
-            val company = if (action.companyId == null) companies.singleOrNull()
-                else companies.find { it.id == action.companyId } ?: throw CoreError("Choose a company first.")
-            val chat = ConversationThread(LOCAL + ports.ids.next(), "New chat", false, company?.id, company?.name, isoMillis(ports.clock.now()))
+            val chat = newThread(action.companyId)
             leaveChat()
             commit(session.openThread(chat.id).copy(threads = listOf(chat) + session.threads))
         }
         is Action.ChooseCompany -> mutex.withLock {
             val company = session.chats.companies.find { it.id == action.id }
             if (!state.newChat || company == null) throw CoreError("Choose a company first.")
-            commit(session.copy(threads = session.threads.map {
-                if (it.id == session.selectedThreadId) it.copy(companyId = company.id, company = company.name) else it
-            }))
+            commit(session.assignCompany(session.selectedThreadId!!, company))
         }
         is Action.SeenReply -> seenReply(action)
         is Action.SelectThread -> mutex.withLock {
@@ -656,9 +674,21 @@ class RichCore private constructor(
         return flush()
     }
 
+    private fun Session.assignCompany(id: String, company: Company) = copy(threads = threads.map {
+        if (it.id == id) it.copy(companyId = company.id, company = company.name) else it
+    })
+
+    private fun newThread(companyId: String?): ConversationThread {
+        if ("chats" !in session.capabilities || session.chats.companies.isEmpty()) throw CoreError("This Mac needs a newer RichOS app.")
+        val companies = session.chats.companies
+        val company = if (companyId == null) companies.singleOrNull()
+            else companies.find { it.id == companyId } ?: throw CoreError("Choose a company first.")
+        return ConversationThread(LOCAL + ports.ids.next(), "New chat", false, company?.id, company?.name, isoMillis(ports.clock.now()))
+    }
+
     /** The journal and consumed input commit together; replay uses the same stable client IDs. */
     private suspend fun enqueueConsuming(items: List<OutboxItem>, consumed: Session) {
-        if (items.any { it.threadId.startsWith(LOCAL) && session.threads.find { chat -> chat.id == it.threadId }?.companyId == null }) {
+        if (items.any { it.threadId.startsWith(LOCAL) && consumed.threads.find { chat -> chat.id == it.threadId }?.companyId == null }) {
             throw CoreError("Choose a company first.")
         }
         ports.performance.mark("send-requested")
@@ -784,8 +814,12 @@ class RichCore private constructor(
         before.filter { it.clientId !in left }.flatMap { it.attachments.orEmpty() }.forEach { ports.files.delete(it.id) }
         return mutex.withLock {
             val live = outbox.all().map { it.threadId }.toSet()
-            if (session.chats.destinations.keys.any { it !in live }) {
-                commit(session.copy(chats = session.chats.copy(destinations = session.chats.destinations.filterKeys { it in live })))
+            val destinations = session.chats.destinations
+            if (destinations.isNotEmpty()) {
+                // An open share sheet may still name a draft accepted in this batch.
+                val recent = destinations.keys.toList().takeLast(20)
+                val keep = destinations.filterKeys { it in live || it in recent }
+                if (keep.size != destinations.size) commit(session.copy(chats = session.chats.copy(destinations = keep)))
             }
             lastSend = report
             // Every response's challenge replaces the one held (contract §3.3).
