@@ -100,8 +100,15 @@ public actor LiveConnection {
         var lastFrameIsHello = false
     }
 
+    // Only a hello supplies recent pages. A replay also skips unchanged rows,
+    // including the live reply that the phone clears on leaving the app.
+    static func canResume(_ model: ThreadModel, wantsRecent: Bool) -> Bool {
+        !wantsRecent && model.rows.values.allSatisfy(\.complete)
+    }
+
     func restore(_ replay: Replay) {
         guard task == nil, !stopped else { return }
+        guard Self.canResume(replay.model, wantsRecent: wantsRecent) else { return }
         model = replay.model; told = replay.told
         lastFrameID = replay.lastFrameID; threadID = replay.threadID
         lastFrameIsHello = replay.lastFrameIsHello

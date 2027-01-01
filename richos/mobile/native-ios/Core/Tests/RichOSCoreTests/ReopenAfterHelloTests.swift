@@ -160,3 +160,33 @@ extension ReopenAfterHelloTests {
         _ = try await host.dispatch(.backgrounded(at: 4))
     }
 }
+
+extension ReopenAfterHelloTests {
+    @Test func aReturnWithAMissingPageOrPartialReplyAsksForHello() async throws {
+        for missingPage in [true, false] {
+            let row = missingPage ? HubLikeStream.row(4) :
+                HubLikeStream.row(4).replacingOccurrences(of: "ceo", with: "rich")
+                    .replacingOccurrences(of: "true", with: "false")
+            let stream = HubLikeStream(cursor: 4, frames: [(4, row)], live: [row])
+            let network = NetworkEffects(transport: LifecycleMac(), stream: stream, identities: PairedMemoryIdentityStore(),
+                                         clock: FixedClock(ms: 5), sleep: Waits(instant: true).sleep)
+            let host = try await host(network)
+            _ = try await host.dispatch(.foregrounded(at: 1))
+            #expect(await becomes {
+                guard let state = try? await host.currentState() else { return false }
+                return missingPage ? state.messages.contains { $0.id == "turn_4:user" } : state.reply != nil
+            })
+            if missingPage {
+                let directory = ChatFrame(chats: [Chat(id: "other", title: "Another chat")])
+                _ = try await host.dispatch(.chat(.snapshot(["chats"], directory, "thr_5c1e", nil)))
+            }
+            _ = try await host.dispatch(.backgrounded(at: 2))
+            _ = try await host.dispatch(.foregrounded(at: 3))
+            #expect(await becomes { await stream.opened.count == 2 })
+            let path = try #require(await stream.opened.last?.target)
+            #expect(!path.contains("since="))
+            #expect(path.contains("recent=20") == missingPage)
+            _ = try await host.dispatch(.backgrounded(at: 4))
+        }
+    }
+}
