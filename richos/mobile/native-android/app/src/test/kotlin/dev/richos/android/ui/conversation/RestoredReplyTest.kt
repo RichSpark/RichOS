@@ -18,6 +18,8 @@ import dev.richos.android.app.LocalSessionStore
 import dev.richos.android.core.Action
 import dev.richos.android.core.AppState
 import dev.richos.android.core.Clock
+import dev.richos.android.core.ConnectionOwner
+import dev.richos.android.core.EventStream
 import dev.richos.android.core.LinkStatus
 import dev.richos.android.core.OutboxItem
 import dev.richos.android.core.OutboxStorage
@@ -31,11 +33,17 @@ import dev.richos.android.core.Transport
 import dev.richos.android.core.dev.Fixtures
 import dev.richos.android.core.protocol.DeviceKeys
 import dev.richos.android.core.protocol.Http
+import dev.richos.android.core.protocol.MacApi
 import dev.richos.android.core.protocol.Row
 import dev.richos.android.ui.RichApp
 import dev.richos.android.ui.UiEvent
 import dev.richos.android.ui.model.TimeLabels
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -94,6 +102,7 @@ class RestoredReplyTest {
         http = Http { request ->
             val before = request.url.substringAfter("before=").substringBefore('&').toInt()
             requests += before
+            delay(requestMs)
             HttpResponse(200, mapOf("x-richos-challenge" to "next"), page(minOf(before - 1, latest), 50).toByteArray())
         },
         keys = object : DeviceKeys {
@@ -104,6 +113,7 @@ class RestoredReplyTest {
     )
 
     private val requests = mutableListOf<Int>()
+    private var requestMs = 0L
     private var latest = 0
     private fun row(n: Int, cursor: Int = n) =
         """{"id":"r$n","thread_id":"general","cursor":$cursor,"role":"rich","text":"message $n","created_at":"$replyAt"}"""
@@ -161,6 +171,66 @@ class RestoredReplyTest {
         assertEquals(listOf(161), requests)
         assertEquals((111..260).map { "r$it" }, core.state.messages.map { it.id })
         assertEquals(1, shown("message 165"))
+    }
+
+    @Test fun readingBackFromTheLastPageRowBeforeLiveMessages() = runBlocking {
+        val first = liveWindow(150, 249)
+        first.dispatch(Action.LoadOlder)
+        requests.clear()
+        val core = RichCore.open(ports())
+        assertEquals("r150", core.state.messages.first().id)
+        core.dispatch(Action.Network(true))
+        core.dispatch(Action.LoadOlder)
+        assertEquals(listOf(150), requests)
+        assertEquals((100..249).map { "r$it" }, core.state.messages.map { it.id })
+    }
+
+    @Test fun readingBackAfterRestart() = restartReading(300, 2, 150)
+
+    @Test fun readingBackManyPagesAfterRestart() = restartReading(1000, 14, 340)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun restartReading(total: Int, loads: Int, at: Int) = runTest {
+        LocalSessionStore(dir).write(Fixtures.fixture("offline").session)
+        val first = RichCore.open(ports())
+        hello(first, total)
+        repeat(loads) { first.dispatch(Action.LoadOlder) }
+        assertEquals(loads, requests.size)
+        val anchor = ReadingAnchor("r$at", 0)
+        first.dispatch(Action.RememberReading(anchor))
+        first.dispatch(Action.Network(false))
+        requests.clear()
+        requestMs = 150L
+
+        val ports = ports()
+        val core = RichCore.open(ports)
+        assertEquals("r${at - 20}", core.state.messages.first().id)
+        fun position() = compose.onAllNodesWithText("message $at").fetchSemanticsNodes().single().boundsInRoot.top
+        show(core.state)
+        val top = position()
+        var missing = false
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            core.states.collect { state -> if (state.messages.none { it.id == anchor.messageId }) missing = true }
+        }
+        val stream = EventStream { _, opened, bytes ->
+            opened(200)
+            val data = """{"thread_id":"general","chats":[{"id":"general","title":"General"}],"capabilities":["chats"],${page(total, 100).drop(1)}"""
+            bytes("event: hello\ndata: $data\n\n".toByteArray())
+            delay(15_000) // The Mac keeps a quiet stream open.
+            bytes(": keepalive\n\n".toByteArray())
+            awaitCancellation()
+        }
+        val owner = ConnectionOwner(core, MacApi(ports.http, ports.keys), stream)
+        backgroundScope.launch { owner.run() }
+        repeat(1200) { delay(25) }
+        assertTrue("Connection after restart: ${core.state.connection}", core.state.online)
+        assertTrue("reading row $at disappeared, history reads: $requests", !missing)
+        assertEquals(emptyList<Int>(), requests)
+        show(core.state)
+        val after = position()
+        println("Message $at of $total at $top px on restart and $after px after hello, history reads: ${requests.size}")
+        assertTrue(top > 0)
+        assertEquals(top, after)
     }
 
     /** What the last process saved, then a new process: the reply as it was mid-stream. */

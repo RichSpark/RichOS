@@ -990,7 +990,8 @@ class RichCore private constructor(
                     val held = session.cache[thread].orEmpty()
                     if (session.historyCursor(thread) != oldest || answer.more && answer.messages.none { it.cursor < oldest }) return@withLock
                     val rows = (answer.messages + held).distinctBy { it.id }
-                    session.withPage(thread, rows, answer.more)
+                    val paged = (session.pagedRows[thread] ?: 0) + (rows.size - held.size)
+                    session.withPage(thread, rows, answer.more, paged)
                 }
                 commit(Echoes.reconcile(next.copy(pairing = session.pairing.copy(challenge = challenge))))
             }
@@ -1423,7 +1424,7 @@ class RichCore private constructor(
                     threads = emptyList(),
                     chats = Chats(enabled = true, list = true),
                     selectedThreadId = null,
-                    cache = emptyMap(), olderAvailable = emptyMap(), pageStarts = emptyMap(), streamCursor = null, readingAnchor = null,
+                    cache = emptyMap(), olderAvailable = emptyMap(), pagedRows = emptyMap(), streamCursor = null, readingAnchor = null,
                     sent = emptyList(), echoes = emptyList(),
                     pairing = Pairing(phase = PairingPhase.EXCHANGING, apiBase = link.origin, route = routeOf(link.origin)),
                 ),
