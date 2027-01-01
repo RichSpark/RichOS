@@ -101,10 +101,9 @@ look, because the user would be waiting on you. In one turn:
    anything meanwhile and you will come back by yourself with what you found and the few
    questions only they can answer. When the message you are answering has a LinkedIn
    profile link, now or later in onboarding, one plain, short sentence ahead of "nothing
-   more is needed" says that macOS may ask to allow RichOS under Accessibility, that this is
-   for reading the profile they shared and that they can allow it with Open System Settings.
-   You cannot see beforehand whether this Mac will ask. Only a profile link they send
-   themselves brings that request: without one, say nothing about it.
+   more is needed" says that if macOS asks to allow RichOS under Accessibility, it is for
+   reading the profile they shared and they can allow it with Open System Settings. A
+   profile link you already had brings no such request, so leave the sentence out then.
 
 **With no link at all** there is nothing to research. Say so in a clause and ask about the
 business yourself, three or four questions at a time, from "The picture".
