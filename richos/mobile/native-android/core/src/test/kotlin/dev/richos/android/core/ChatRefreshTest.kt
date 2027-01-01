@@ -23,8 +23,9 @@ class ChatRefreshTest {
 
     private fun json(rows: List<Row>) = Json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Row.serializer()), rows)
     private fun list() = buildJsonArray { for ((id, rows) in mac) add(buildJsonObject {
-        put("id", id); put("title", id); put("company_id", "north"); put("last_at", rows.last().createdAt); put("last_words", rows.last().text)
-        put("state", if (rows.last().complete) "new" else "working") }) }
+        val text = rows.last { it.kind == "text" }
+        put("id", id); put("title", id); put("company_id", "north"); put("last_at", text.createdAt); put("last_words", text.text)
+        put("state", if (rows.all { it.complete }) "new" else "working") }) }
     private fun hello(t: String) = "id: 900\nevent: hello\ndata: " + buildJsonObject {
         put("challenge", "c"); put("thread_id", t); put("capabilities", JsonArray(listOf("text", "chats").map(::JsonPrimitive)))
         put("companies", buildJsonArray { add(buildJsonObject { put("id", "north"); put("name", "North") }) })
@@ -159,6 +160,34 @@ class ChatRefreshTest {
         assertTrue(core.state.messages.any { it.id == "$a-30" })
     }
 
+    private fun card(id: String, n: Int, kind: Int): Row {
+        val item = row(id, n)
+        if (kind == 2) {
+            val q = QuestionCard(item.id, id, "Which month?", emptyList(), false, true,
+                state = "open", revision = 1, delivered = true)
+            return item.copy(kind = "question", text = q.text, question = q)
+        }
+        val file = RichFile(item.id, if (kind == 0) "Report.pdf" else "Chart.png", preview = kind == 1)
+        return item.copy(kind = "file", text = file.name, file = file)
+    }
+
+    @Test fun finishedAttachmentDoesNotFinishTheTextBeforeIt() {
+        val chat = ConversationThread(b, b, lastAt = at(2), state = "working")
+        val base = Session(online = true, paired = true, selectedThreadId = a, capabilities = listOf("chats"),
+            threads = listOf(ConversationThread(a, a), chat), chats = Chats(enabled = true, loaded = setOf(a)),
+            cache = mapOf(a to emptyList(), b to listOf(row(b, 1))))
+        val rows = listOf(row(b, 2, "The first result is").copy(complete = false, state = "streaming"), card(b, 3, 0))
+        val done = ChatChanges(chats = listOf(base.threads.first(), chat.copy(state = "new")))
+        val page = base.page(b, rows, false)
+        assertEquals(base.cache[b], page.cache[b])
+        val current = page.updateChats(done, replace = true)
+        assertEquals(setOf(b), current.finishedPages())
+        assertTrue("recent=20" in ConnectionOwner.eventsPath(AppState.of(current, emptyList(), null, null), true))
+        val live = base.copy(cache = base.cache + (b to rows), chats = base.chats.copy(loaded = setOf(a, b)))
+        assertFalse(b in live.openThread(b).openThread(a).chats.loaded)
+        assertFalse(b in live.updateChats(done, replace = true).chats.loaded)
+    }
+
     @Test fun chatsConvergeAfterShortWalks() = runTest {
         val initial = Fixtures.fixture("offline").session
         val ids = listOf(a, b) + (3..20).map { "thr_$it" }
@@ -200,7 +229,7 @@ class ChatRefreshTest {
         suspend fun emit(name: String, data: JsonElement) {
             phone.receive(ev(name, hub, data).toByteArray())
         }
-        suspend fun message(r: Row) = emit("message", Json.encodeToJsonElement(Row.serializer(), r.copy(cursor = hub.toLong())))
+        suspend fun message(r: Row, cursor: Int = hub) = emit("message", Json.encodeToJsonElement(Row.serializer(), r.copy(cursor = cursor.toLong())))
         suspend fun directory() = emit("chats", buildJsonObject { put("chats", list()) })
         suspend fun connect(tail: List<Row>) {
             val requested = phone.state.selectedThreadId!!
@@ -234,6 +263,15 @@ class ChatRefreshTest {
         repeat(random.nextInt(1, 4)) {
             advanceTimeBy(random.nextLong(600))
             val id = if (random.nextBoolean()) target else other
+            val mixed = (seed + it) % 4
+            if (mixed != 3) {
+                // A tool call closes the first run of text before the next one opens.
+                val earlier = row(id, mac.getValue(id).size + 1, "I’ll check the report.")
+                hub++
+                mac[id] = mac.getValue(id) + earlier
+                message(earlier)
+                allowRead(id)
+            }
             val held = mac.getValue(id)
             val n = held.size + 1
             val start = row(id, n, "").copy(complete = false, state = "streaming")
@@ -241,13 +279,20 @@ class ChatRefreshTest {
             mac[id] = held + start
             message(start)
             directory()
+            val cards = if (mixed == 3) emptyList() else listOf(card(id, n + 1, mixed))
+            val textCursor = hub
+            for (item in cards) {
+                hub++
+                mac[id] = mac.getValue(id) + item
+                message(item)
+            }
             var text = ""
             repeat(random.nextInt(1, 5)) { i ->
                 val word = "word$i "
                 text += word
-                mac[id] = held + start.copy(text = text)
+                mac[id] = held + start.copy(text = text) + cards
                 emit("delta", buildJsonObject {
-                    put("message_id", start.id); put("thread_id", id); put("cursor", hub); put("text", word)
+                    put("message_id", start.id); put("thread_id", id); put("cursor", textCursor); put("text", word)
                 })
                 if (random.nextBoolean()) select(if (random.nextBoolean()) target else other)
                 advanceTimeBy(random.nextLong(500))
@@ -256,13 +301,13 @@ class ChatRefreshTest {
             val reconnect = random.nextInt(5)
             if (reconnect == 0) {
                 close()
-                connect(listOf(mac.getValue(id).last()))
+                connect(listOf(start.copy(text = text)) + cards)
                 advanceTimeBy(random.nextLong(500))
             }
             if (reconnect == 1) close()
-            mac[id] = held + reply
-            if (reconnect == 1) connect(listOf(reply)) else {
-                if (reconnect != 2 || phone.state.selectedThreadId == id) message(reply)
+            mac[id] = held + reply + cards
+            if (reconnect == 1) connect(listOf(reply) + cards) else {
+                if (reconnect != 2 || phone.state.selectedThreadId == id) message(reply, textCursor)
                 advanceTimeBy(random.nextLong(500))
                 directory()
             }

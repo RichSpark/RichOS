@@ -94,7 +94,8 @@ internal fun Session.needsEarlierPage(id: String): Boolean {
 
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
-    val complete = rows.lastOrNull { it.role == "rich" }?.complete != false
+    // Finished cards can follow text that is still arriving.
+    val complete = rows.all { it.complete }
     if (!hello && !complete) return due(id)
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
@@ -120,7 +121,7 @@ internal fun Session.openThread(id: String?): Session {
     val held = Draft(draft, pendingAttachments, readingAnchor)
     var drafts = chats.drafts
     if (old != null) drafts = if (held == Draft()) drafts - old else drafts + (old to held)
-    val leaving = if (old != null && cache[old]?.lastOrNull { it.role == "rich" }?.complete == false) due(old) else this
+    val leaving = if (old != null && cache[old].orEmpty().any { !it.complete }) due(old) else this
     val entering = drafts[id] ?: Draft()
     return copy(
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
@@ -134,7 +135,7 @@ internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session
     val previous = threads.associate { it.id to it.lastAt }
     val loaded = chats.loaded.filterTo(mutableSetOf()) { id ->
         id !in gone && id in cache && (!replace && id == selectedThreadId ||
-            incoming[id]?.lastAt.orEmpty() <= previous[id].orEmpty() && cache[id]?.lastOrNull { it.role == "rich" }?.complete != false)
+            incoming[id]?.lastAt.orEmpty() <= previous[id].orEmpty() && cache[id].orEmpty().all { it.complete })
     }
     val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values
     val removed = selectedThreadId in gone
