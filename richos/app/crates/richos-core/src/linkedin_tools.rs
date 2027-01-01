@@ -1523,6 +1523,21 @@ mod tests {
     }
 
     #[test]
+    fn turned_on_after_the_minute_the_same_read_works_when_the_user_says_so() {
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        fake.allowed_after = Some(PERMISSION_POLLS + 1);
+        let asked = Cell::new(false);
+        read_profile_once_asked(&fake, PROFILE, &asked).unwrap_err();
+        assert!(fake.opened.borrow().is_empty());
+        fake.sleep(POLL); // the user turns RichOS on, then says so
+        let out = read_scoped(&fake, PROFILE, &asked, None).unwrap();
+        assert!(out["profile"].to_string().contains("Ada"), "{out}");
+        assert_eq!(fake.asked.get(), 1, "macOS was asked again although RichOS was allowed");
+        assert!(!out["note"].as_str().unwrap_or("").contains("during this read"), "{out}");
+    }
+
+    #[test]
     fn allowed_while_it_waits_the_read_goes_on_and_says_so() {
         let mut fake = ada(safari());
         fake.trusted = false;
