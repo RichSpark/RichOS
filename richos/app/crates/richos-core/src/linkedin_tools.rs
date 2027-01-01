@@ -92,11 +92,18 @@ pub const MAX_PAGE_CHARS: usize = 60_000;
 /// How often the browser is read while a page loads, and how many reads at most: 20 s a page.
 pub const POLL: Duration = Duration::from_millis(1000);
 pub const MAX_POLLS: u32 = 20;
-/// How long a read waits, one [`POLL`] at a time, for the user to allow RichOS in macOS's
-/// Accessibility request before it reports the permission missing. The request appears at the
-/// first read (measured on a clean macOS guest and in the app, 2026-11-12); a user who allows it
-/// within this minute gets the read done in the same call, with nothing to repeat.
+/// How long a read in Rich's own conversation waits, one [`POLL`] at a time, for the user to
+/// allow RichOS in macOS's Accessibility request before it reports the permission missing. The
+/// request appears at the first read (measured on a clean macOS guest and in the app,
+/// 2026-11-12); a user who allows it meanwhile gets the read done in the same call, with nothing
+/// to repeat. One minute: the user is waiting for Rich's reply.
 pub const PERMISSION_POLLS: u32 = 60;
+/// The same wait on the work lease: ten minutes. Rich has told the user to get on with their day
+/// and macOS's request comes more than a minute later (81 s in the app, 2027-01-01), so a user
+/// who allows RichOS a few minutes after that must still get the profile read. Only the teammate
+/// waits. It stays under Claude Code's 30-minute limit for a silent tool call and under the
+/// 20 minutes after which `stall_watch.py` reports a teammate that writes nothing.
+pub const WORK_PERMISSION_POLLS: u32 = 600;
 /// How often, and how many times at most, a closed tab is looked for until it has left the tab
 /// bar: 2 s.
 pub const CLOSE_POLL: Duration = Duration::from_millis(250);
@@ -783,7 +790,8 @@ pub fn read_profile(host: &dyn BrowserHost, url: &str) -> Result<Value, String> 
 ///
 /// **Without the permission** a user-requested read asks macOS once (macOS decides whether to show its
 /// request), then waits up to
-/// [`PERMISSION_POLLS`] seconds for the user to allow RichOS: allowed, the read goes on and
+/// [`PERMISSION_POLLS`] seconds, [`WORK_PERMISSION_POLLS`] on the work lease, for the user to
+/// allow RichOS: allowed, the read goes on and
 /// says so in its `note`; not allowed, it opens nothing and says the pages were NOT read, why,
 /// and the one thing that makes the same read work. Never a result that looks like a read.
 pub fn read_profile_once_asked(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>) -> Result<Value, String> {
@@ -798,7 +806,7 @@ fn read_scoped(host: &dyn BrowserHost, url: &str, asked: &std::cell::Cell<bool>,
     } else if work.is_some_and(|path| !user_supplied(path, &url)) {
         return Err("The LinkedIn pages were NOT read. RichOS cannot read this profile without macOS Accessibility permission. Nothing was opened.".into());
     } else {
-        wait_for_permission(host, asked)?
+        wait_for_permission(host, asked, if work.is_some() { WORK_PERMISSION_POLLS } else { PERMISSION_POLLS })?
     };
     let Some(app) = host.default_browser() else {
         return Err("RichOS could not find the default web browser on this Mac. Nothing was opened.".into());
@@ -849,13 +857,13 @@ fn mentions_profile(text: &str, url: &str) -> bool {
     })
 }
 
-fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>) -> Result<bool, String> {
+fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>, polls: u32) -> Result<bool, String> {
     let first = !asked.get();
     if first {
         host.ask_for_permission();
         asked.set(true);
     }
-    let allowed_now = (0..PERMISSION_POLLS).any(|_| {
+    let allowed_now = (0..polls).any(|_| {
         host.sleep(POLL);
         host.trusted()
     });
@@ -868,7 +876,7 @@ fn wait_for_permission(host: &dyn BrowserHost, asked: &std::cell::Cell<bool>) ->
     let request = if first { "RichOS asked macOS for it just now" }
         else { "RichOS already asked macOS for it during an earlier read" };
     Err(format!("The LinkedIn pages were NOT read: RichOS does not have the macOS Accessibility \
-        permission it reads the browser with. {request} and it was not allowed within {PERMISSION_POLLS} \
+        permission it reads the browser with. {request} and it was not allowed within {polls} \
         seconds. Once the user allows RichOS under System Settings, Privacy & Security, Accessibility, the \
         same read works. Nothing was opened."))
 }
@@ -1476,8 +1484,14 @@ mod tests {
         ledger.record_prompt_received(&binding, later, Source::Text).unwrap();
         ledger.record_prompt_received(&binding, "Also LinkedIn.com/in/third", Source::Jam).unwrap();
         assert_eq!([PROFILE, later, spoken].map(|url| user_supplied(&scope, url)), [true; 3]);
-        read(later);
-        assert_eq!(fake.asked.get(), 1);
+        assert!(read(later).contains("not allowed within 600 seconds"));
+        assert_eq!((fake.asked.get(), fake.slept.get()), (1, WORK_PERMISSION_POLLS), "a teammate's read waits while the user gets on with the day");
+        // Allowed three minutes after the request: the same call reads the profile.
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        fake.allowed_after = Some(180);
+        let out = read_scoped(&fake, PROFILE, &Cell::new(false), Some(&scope)).unwrap();
+        assert!(out["profile"].to_string().contains("Ada"), "{out}");
         assert!(read_scoped(&ada(safari()), PROFILE, &asked, Some(&scope)).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
