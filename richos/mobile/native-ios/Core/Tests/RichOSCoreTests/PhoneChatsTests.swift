@@ -1289,3 +1289,39 @@ extension PhoneChatsTests {
         #expect(s.messages.map(\.id) == historyPage(1...140).messages.map(\.id))
     }
 }
+
+extension PhoneChatsTests {
+    @Test func liveFileBeforeItsReplyCannotProveThePageOrder() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.openPage(historyPage(1...100)))).state
+        var mac = historyPage(101...145).messages
+        var file = try CoreJSON.decode(StreamRow.self, from: Data(RichFileTests.fileRow.utf8))
+        file.threadID = "thr_lease"
+        file.cursor = 107
+        mac[6] = file
+        var live = mac
+        live.swapAt(5, 6)
+        s = Reducer.reduce(s, .messagesArrived(live.enumerated().map { i, row in
+            var m = row.message
+            m.cursor = 5000 + i
+            m.isPage = false
+            return m
+        })).state
+        let anchor = ReadingAnchor(messageID: "m35", offset: 4)
+        s = Reducer.reduce(s, .rememberReading(anchor)).state
+        s = Reducer.reduce(s, .chat(.open("thr_catalog"))).state
+        let page = RecentChat(thread_id: "thr_lease", messages: Array(mac.suffix(30)), more: true)
+        s = Reducer.reduce(s, .chat(.recent(page))).state
+        let held = try #require(s.book?.windows["thr_lease"])
+        #expect(held.messages.map(\.id) == page.messages.map(\.id))
+        #expect(!held.beginning && held.anchor == anchor)
+        s = Reducer.reduce(s, .chat(.open("thr_lease"))).state
+        let all = historyPage(1...100).messages + mac
+        let hello = RecentChat(thread_id: "thr_lease", messages: Array(all.suffix(100)), more: true)
+        let opened = Reducer.reduce(s, .chat(.openPage(hello)))
+        #expect(opened.effects.contains(.loadOlder(before: "m46")))
+        s = Reducer.reduce(opened.state, .olderLoaded(all.prefix(45).map(\.pageMessage), reachedBeginning: true)).state
+        #expect(s.messages.map(\.id) == all.map(\.id))
+        #expect(s.readingAnchor == anchor)
+    }
+}
