@@ -105,8 +105,15 @@ class SpeckleTest {
             val xml = File(res, "$dir/themes.xml").readText()
             assertTrue("$dir: launch_ground is one flat color", Regex("""<color name="launch_ground">#[0-9A-Fa-f]{8}</color>""").containsMatchIn(xml))
         }
-        assertTrue("no splash-screen attribute points anywhere else",
-            res.walkTopDown().filter { it.isFile && it.extension == "xml" }.none { it.readText().contains("windowSplashScreen") })
+        // A notification tap should show the same system icon as a launcher tap on Android 13+.
+        val preferred = """<item name="android:windowSplashScreenBehavior">icon_preferred</item>"""
+        val v33 = File(res, "values-v33/themes.xml")
+        assertTrue("Android 13+ asks for the icon on every launch", v33.isFile && preferred in v33.readText())
+        for (file in res.walkTopDown().filter { it.isFile && it.extension == "xml" }) {
+            val xml = file.readText()
+            val rest = if (file == v33) xml.replaceFirst(preferred, "") else xml
+            assertTrue("$file: no other splash attribute", "windowSplashScreen" !in rest)
+        }
         // And the one surface there is to ask for is the phone's whole-screen ground.
         assertEquals(listOf("MOBILE"), Speckle.Surface.entries.map { it.name })
     }
