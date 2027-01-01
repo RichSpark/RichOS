@@ -12,7 +12,7 @@ class HistoryLoadTest {
     private suspend fun core(http: Http, olderFlag: Boolean = true): RichCore {
         var saved = Fixtures.fixture("offline").session.copy(
             cache = mapOf("general" to listOf(Row("new", "general", 100, "rich", text = "new"))),
-            olderAvailable = mapOf("general" to olderFlag),
+            pagedRows = mapOf("general" to 1), olderAvailable = mapOf("general" to olderFlag),
         )
         val keys = object : DeviceKeys {
             override suspend fun publicPoint(origin: String) = DevKeys.point
