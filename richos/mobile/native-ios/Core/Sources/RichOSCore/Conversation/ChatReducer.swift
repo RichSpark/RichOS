@@ -4,6 +4,7 @@ public enum ChatAction: Codable, Equatable, Sendable {
     case snapshot([String], ChatFrame, String?, MacJob?, complete: Bool = true)
     case legacy([Chat])
     case changes(ChatFrame)
+    case activity(String)
     case recent(RecentChat)
     case retryRecent(afterMs: Int64)
     case list
@@ -42,6 +43,10 @@ extension ConversationReducer {
         case .changes(let frame):
             let due = s.book?.apply(frame) ?? []
             refreshPages(s, due, &effects)
+        case .activity(let id):
+            guard id != s.mac?.threadID, s.book?.canCreate == true, s.book?.entry(id) != nil else { return }
+            s.book?.loaded.remove(id)
+            if s.book?.newest.contains(id) == true { refreshPages(s, [id], &effects) }
         case .recent(let recent):
             let id = recent.thread_id
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }

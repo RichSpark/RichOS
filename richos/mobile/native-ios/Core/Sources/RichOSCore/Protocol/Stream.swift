@@ -190,20 +190,27 @@ public struct ThreadModel: Equatable, Sendable {
 
     private static func isStandIn(_ row: StreamRow) -> Bool { row.role == "ceo" && row.id.hasPrefix("intake_") }
 
-    public mutating func merge(_ row: StreamRow) {
-        guard belongs(row.threadID) else { return }
+    /// For live activity elsewhere, report just the chat ID. None of its
+    /// words belong in this transcript.
+    @discardableResult
+    public mutating func merge(_ row: StreamRow) -> String? {
+        guard belongs(row.threadID) else { return row.threadID }
         rows[row.id] = row
         if row.role == "ceo", !Self.isStandIn(row) {
             // The Mac's own stand-in retires when the projected row with the same text arrives.
             for (id, held) in rows where Self.isStandIn(held) && held.text == row.text { rows[id] = nil }
         }
+        return nil
     }
 
-    public mutating func apply(_ delta: StreamDelta) {
-        guard belongs(delta.threadID), var row = rows[delta.messageID] else { return }
+    @discardableResult
+    public mutating func apply(_ delta: StreamDelta) -> String? {
+        guard belongs(delta.threadID) else { return delta.threadID }
+        guard var row = rows[delta.messageID] else { return nil }
         row.text += delta.text
         row.complete = false
         rows[delta.messageID] = row
+        return nil
     }
 
     public mutating func apply(hello: StreamHello) {
@@ -220,14 +227,16 @@ public struct ThreadModel: Equatable, Sendable {
     public var view: [StreamRow] { rows.values.sorted { $0.cursor != $1.cursor ? $0.cursor < $1.cursor : $0.id < $1.id } }
 
     /// Applies one decoded SSE event; unknown event names are ignored (additive protocol).
-    public mutating func apply(_ event: SSEParser.Event) throws {
+    @discardableResult
+    public mutating func apply(_ event: SSEParser.Event) throws -> String? {
         let data = Data(event.data.utf8)
         switch event.event {
         case "hello": apply(hello: try CoreJSON.decode(StreamHello.self, from: data))
-        case "message": merge(try CoreJSON.decode(StreamRow.self, from: data))
-        case "delta": apply(try CoreJSON.decode(StreamDelta.self, from: data))
+        case "message": return merge(try CoreJSON.decode(StreamRow.self, from: data))
+        case "delta": return apply(try CoreJSON.decode(StreamDelta.self, from: data))
         default: break
         }
+        return nil
     }
 }
 

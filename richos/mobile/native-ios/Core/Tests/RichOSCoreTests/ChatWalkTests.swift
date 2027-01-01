@@ -151,8 +151,8 @@ private final class ChatWalk {
     }
     func directory() { act(.chat(.changes(ChatFrame(chats: Self.ids.map(entry))))) }
     func message(_ row: StreamRow) {
-        model.merge(row)
-        publish()
+        if let other = model.merge(row) { act(.chat(.activity(other))) }
+        else { publish() }
     }
 
     func publish() {
@@ -326,8 +326,9 @@ private final class ChatWalk {
                 let word = "word\(i) "
                 r.text += word
                 mac[id]![n - 1] = r
-                model.apply(StreamDelta(messageID: r.id, threadID: id, cursor: r.cursor, text: word))
-                publish()
+                let delta = StreamDelta(messageID: r.id, threadID: id, cursor: r.cursor, text: word)
+                if let other = model.apply(delta) { act(.chat(.activity(other))) }
+                else { publish() }
                 compareOpen("delta")
                 if random.coin() { select(random.coin() ? target : other) }
                 advance(random.delay(500))

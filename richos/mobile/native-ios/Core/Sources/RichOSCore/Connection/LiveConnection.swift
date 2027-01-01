@@ -387,8 +387,11 @@ public actor LiveConnection {
                 await sink(.macAttachmentLimits(capabilities.contains("attachments") ? hello.attachmentLimits : nil))
             }
         }
-        try model.apply(event)
-        await publish()
+        if let other = try model.apply(event) {
+            await sink(.chat(.activity(other)))
+        } else {
+            await publish()
+        }
     }
 
     /// Sends the store what changed: finished rows as messages, and the one reply being written.

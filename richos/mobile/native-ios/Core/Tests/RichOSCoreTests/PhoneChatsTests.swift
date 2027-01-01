@@ -840,3 +840,63 @@ extension PhoneChatsTests {
         #expect(!store.state.needsRecent)
     }
 }
+
+extension PhoneChatsTests {
+    @Test func liveWordsAndRowsForAnotherChatInvalidateOnlyItsPage() async throws {
+        let id = "thr_catalog"
+        let s = try cached()
+        for (event, data) in [
+            ("message", #"{"thread_id":"thr_catalog","id":"m","cursor":33,"role":"rich","text":"Finished","complete":true}"#),
+            ("delta", #"{"thread_id":"thr_catalog","message_id":"m","cursor":33,"text":"Writing"}"#)
+        ] {
+            let frame = "event: \(event)\ndata: \(data)\n\n"
+            let stop = "event: hello\ndata: {\"protocol_version\":2,\"messages\":[]}\n\n"
+            let stream = ScriptedStream([.init(response: HTTPResponse(status: 200), chunks: [Data((frame + stop).utf8)])])
+            let api = APIClient(origin: "https://mac.example", deviceID: "device", challenge: "c",
+                                signer: SoftwareSigner(key: Corpus.testKey), transport: ScriptedMac([]))
+            let seen = Collected()
+            let connection = LiveConnection(api: api, stream: stream, threadID: s.mac?.threadID,
+                                            sink: { await seen.add($0) })
+            await connection.start()
+            await connection.finished()
+            var after = s
+            var reads = [Effect]()
+            for action in await seen.actions {
+                let step = Reducer.reduce(after, action)
+                after = step.state
+                reads += step.effects.filter { if case .loadRecent = $0 { return true }; return false }
+            }
+            #expect(reads == [.loadRecent(id)])
+            #expect(after.needsRecent)
+            #expect(after.messages == s.messages && after.reply == s.reply)
+        }
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func aCardArrivingDuringAReadKeepsThatChatDueAtTheSameTimestamp() throws {
+        let id = "thr_catalog"
+        var now = ContinuousClock.now
+        var pages = RecentPages()
+        var s = try cached()
+        func activity() {
+            s = Reducer.reduce(s, .chat(.activity(id))).state
+            pages.request(id, in: s, at: now)
+        }
+        activity()
+        let read = try #require(pages.next)
+        now = read.deadline
+        let started = pages.begin(read, in: s)
+        #expect(started)
+        let last = s.book?.entry(id)?.last_at
+        let reply = Action.chat(.recent(page(id, through: 8)))
+        // A new picture can arrive after the Mac assembled the text page.
+        activity()
+        for action in pages.receive([reply], for: read, lastAt: last, in: s, at: now) {
+            s = Reducer.reduce(s, action).state
+        }
+        let next = try #require(pages.next)
+        let restarted = pages.begin(next, in: s)
+        #expect(restarted)
+    }
+}

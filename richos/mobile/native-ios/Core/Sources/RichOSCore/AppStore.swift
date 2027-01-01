@@ -776,6 +776,11 @@ struct RecentPages {
         let id = read.id
         guard state.linkOpen, state.book?.entry(id)?.last_at == lastAt,
               state.book?.loaded.contains(id) == false else { return [] }
+        // A picture or question can arrive during the read without moving
+        // last_at. Keep the finished rows, then honor the newer activity.
+        if pending[id] != nil, case .chat(.recent) = actions.first {
+            return actions + [.chat(.activity(id))]
+        }
         guard case .chat(.retryRecent(let delay)) = actions.first else { return actions }
         if !read.retry, pending[id] == nil {
             let wait: Duration = read.working ? .seconds(60) : .milliseconds(delay)
