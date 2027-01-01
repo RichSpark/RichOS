@@ -394,25 +394,30 @@ public actor LiveConnection {
     /// Sends the store what changed: finished rows as messages, and the one reply being written.
     private func publish() async {
         let selected = threadID
-        func emit(_ action: Action) async {
+        for action in Self.updates(model, told: &told) {
             if scoped, let selected { await sink(.inThread(selected, action)) }
             else { await sink(action) }
         }
+    }
+
+    static func updates(_ model: ThreadModel, told: inout [String: StreamRow]) -> [Action] {
+        var actions: [Action] = []
         var arrived: [Message] = []
         for row in model.view where told[row.id] != row {
             let before = told[row.id]
             told[row.id] = row
             if row.complete {
                 if row.role == "rich", before != nil, before?.complete == false {
-                    await emit(.replyFinished(row.message))
+                    actions.append(.replyFinished(row.message))
                 } else {
                     arrived.append(row.message)
                 }
             } else if row.role == "rich" {
-                await emit(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))
+                actions.append(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))
             }
         }
-        if !arrived.isEmpty { await emit(.messagesArrived(arrived)) }
+        if !arrived.isEmpty { actions.append(.messagesArrived(arrived)) }
+        return actions
     }
 
     /// The stream went quiet for longer than `silenceLimitMs`: lost, like a dropped socket.
