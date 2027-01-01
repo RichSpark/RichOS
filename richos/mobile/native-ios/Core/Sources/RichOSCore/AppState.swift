@@ -468,6 +468,9 @@ public struct Message: Codable, Equatable, Identifiable, Sendable {
     /// The Mac's history position; the conversation is ordered by it. `nil` for the phone's own
     /// bubbles until the Mac's row replaces them.
     public var cursor: Int?
+    /// True for a history position, false for a live event ID. Older saves have neither mark.
+    var isPage: Bool?
+    var pageCursor: Int? { isPage == true ? cursor : nil }
     /// Rows already visible when Send was pressed cannot acknowledge this new message by text.
     /// Optional for sessions written by older versions.
     public var echoAfterCursor: Int?

@@ -183,7 +183,7 @@ public actor LiveConnection {
     }
 
     /// The oldest cursor held, for `before=` when older history is asked for.
-    public func oldestCursor() -> Int? { model.view.first?.cursor }
+    public func oldestCursor() -> Int? { model.firstPageCursor }
 
     /// An older page fetched elsewhere joins the model, so later frames and pages line up with it.
     public func prepend(_ rows: [StreamRow], more: Bool) {
@@ -209,6 +209,7 @@ public actor LiveConnection {
             var path = "/api/events"
             var query: [String] = []
             if let threadID { query.append(Delivery.eventsThread(threadID)) }
+            query.append("hello_limit=100")
             if wantsRecent { query.append("recent=20") }
             if let since { query.append("since=\(since)") }
             if !query.isEmpty { path += "?" + query.joined(separator: "&") }
@@ -386,6 +387,13 @@ public actor LiveConnection {
                 await sink(.macAudioCapability(capabilities.contains("audio")))
                 await sink(.macAttachmentLimits(capabilities.contains("attachments") ? hello.attachmentLimits : nil))
             }
+            if let more = hello.more, let threadID, hello.threadID == threadID,
+               let rows = hello.messages, rows.allSatisfy({ $0.threadID == nil || $0.threadID == threadID }) {
+                model.apply(hello: hello)
+                told = model.rows
+                await sink(.chat(.openPage(RecentChat(thread_id: threadID, messages: rows, more: more))))
+                return
+            }
         }
         if let other = try model.apply(event) {
             await sink(.chat(.activity(other)))
@@ -410,10 +418,12 @@ public actor LiveConnection {
             let before = told[row.id]
             told[row.id] = row
             if row.complete {
+                var message = row.message
+                if model.limited { message.isPage = false }
                 if row.role == "rich", before != nil, before?.complete == false {
-                    actions.append(.replyFinished(row.message))
+                    actions.append(.replyFinished(message))
                 } else {
-                    arrived.append(row.message)
+                    arrived.append(message)
                 }
             } else if row.role == "rich" {
                 actions.append(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))

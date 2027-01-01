@@ -393,7 +393,13 @@ public enum ConversationReducer {
     /// Focuses the notified reply once it is loaded; otherwise asks for the next older page, while the
     /// last step made progress and the beginning has not been reached (`web/lib/notification-target.js`).
     static func seekNotified(_ s: inout AppState, _ effects: inout [Effect], progressed: Bool) {
-        guard let reference = s.notifiedReply else { return }
+        guard let reference = s.notifiedReply else {
+            if progressed, !s.following, let anchor = s.readingAnchor, s.pairing == .paired,
+               !s.messages.contains(where: { $0.lineID == anchor.messageID }) {
+                reduce(&s, .loadOlder, &effects)
+            }
+            return
+        }
         if let found = s.messages.last(where: { notificationReference($0.id) == reference }) {
             s.notifiedReply = nil
             s.focusedMessageID = found.id
@@ -459,6 +465,10 @@ public enum ConversationReducer {
                     }
                     if let files = s.messages[i].attachments { message.attachments = files }
                 }
+                if message.isPage == false, let position = s.messages[i].pageCursor {
+                    message.cursor = position
+                    message.isPage = true
+                }
                 s.messages[i] = message
             } else {
                 s.messages.append(message)
@@ -481,6 +491,11 @@ public enum ConversationReducer {
     /// when the next frame arrives.
     static func ordered(_ messages: [Message]) -> [Message] {
         messages.enumerated().sorted { a, b in
+            // Live IDs count across chats. Only compare them with other live IDs.
+            if a.element.cursor != nil, b.element.cursor != nil,
+               (a.element.isPage == false) != (b.element.isPage == false) {
+                return b.element.isPage == false
+            }
             switch (a.element.cursor, b.element.cursor) {
             case let (x?, y?) where x != y: return x < y
             case (_?, nil): return true

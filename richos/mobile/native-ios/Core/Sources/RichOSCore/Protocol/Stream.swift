@@ -143,6 +143,14 @@ public struct StreamRow: Codable, Equatable, Sendable {
     }
 }
 
+extension StreamRow {
+    var pageMessage: Message {
+        var row = message
+        row.isPage = true
+        return row
+    }
+}
+
 public struct StreamDelta: Codable, Equatable, Sendable {
     public var messageID: String
     public var threadID: String?
@@ -157,6 +165,7 @@ public struct StreamHello: Decodable, Equatable, Sendable {
     public var apiBase: String?
     public var threadID: String?
     public var latestCursor: Int?
+    public var more: Bool?
     public var capabilities: [String]?
     public var protocolVersion: Int?
     public var build: String?
@@ -167,7 +176,7 @@ public struct StreamHello: Decodable, Equatable, Sendable {
     public var job: MacJob?
     public var attachmentLimits: AttachmentLimits?
     enum CodingKeys: String, CodingKey {
-        case companies, chats, threads, job, challenge, capabilities, build, messages, attachmentLimits = "attachment_limits"
+        case more, companies, chats, threads, job, challenge, capabilities, build, messages, attachmentLimits = "attachment_limits"
         case apiBase = "api_base", threadID = "thread_id", latestCursor = "latest_cursor", protocolVersion = "protocol_version"
     }
 }
@@ -180,6 +189,8 @@ public struct ThreadModel: Equatable, Sendable {
     public var selectedThread: String?
     public private(set) var rows: [String: StreamRow] = [:]
     public private(set) var reachedBeginning = false
+    public private(set) var firstPageCursor: Int?
+    private(set) var limited = false
 
     public init(selectedThread: String?) { self.selectedThread = selectedThread }
 
@@ -214,12 +225,25 @@ public struct ThreadModel: Equatable, Sendable {
     }
 
     public mutating func apply(hello: StreamHello) {
-        for row in hello.messages ?? [] { merge(row) }
+        guard belongs(hello.threadID) else { return }
+        limited = hello.more != nil
+        if let more = hello.more {
+            rows.removeAll(keepingCapacity: true)
+            firstPageCursor = nil
+            reachedBeginning = !more
+        }
+        for row in hello.messages ?? [] where belongs(row.threadID) {
+            merge(row)
+            firstPageCursor = min(firstPageCursor ?? row.cursor, row.cursor)
+        }
     }
 
     /// An older page (`before=`); `more: false` marks the beginning of the conversation.
     public mutating func prependOlder(_ page: [StreamRow], more: Bool) {
-        for row in page { merge(row) }
+        for row in page where belongs(row.threadID) {
+            merge(row)
+            firstPageCursor = min(firstPageCursor ?? row.cursor, row.cursor)
+        }
         if !more { reachedBeginning = true }
     }
 

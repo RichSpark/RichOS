@@ -6,6 +6,7 @@ public enum ChatAction: Codable, Equatable, Sendable {
     case changes(ChatFrame)
     case activity(String)
     case recent(RecentChat)
+    case openPage(RecentChat)
     case retryRecent(afterMs: Int64)
     case list
     case filter(String?)
@@ -19,6 +20,29 @@ public enum ChatAction: Codable, Equatable, Sendable {
     case okay(id: String, answer: String, length: Int?, unit: String?, client: String, at: Int64)
     case receipt(client: String, result: JobReceipt, at: Int64)
     case preview(id: String, thread: String, data: Data)
+}
+
+extension ChatWindow {
+    /// Keep local sends and matching bubbles for reconciliation. A reader's older
+    /// rows must meet this page at the same message and position. This also proves
+    /// the positions in saves from versions without page marks.
+    mutating func prepareForPage(_ page: [Message], more: Bool) {
+        var keep = Set(page.map(\.id))
+        beginning = !more
+        if more, !following, let first = page.first, let cursor = first.pageCursor,
+           let overlap = messages.firstIndex(where: { $0.id == first.id }), overlap > 0,
+           messages[overlap].cursor == cursor, messages[overlap].isPage != false,
+           cursor > overlap, messages.prefix(overlap).enumerated().allSatisfy({ index, row in
+               row.isPage != false && row.cursor == cursor - overlap + index && !keep.contains(row.id)
+           }) {
+            for index in 0..<overlap {
+                messages[index].isPage = true
+                keep.insert(messages[index].id)
+            }
+            beginning = cursor - overlap == 1
+        }
+        messages.removeAll { $0.cursor != nil && !keep.contains($0.id) }
+    }
 }
 
 extension ConversationReducer {
@@ -47,6 +71,24 @@ extension ConversationReducer {
             guard id != s.mac?.threadID, s.book?.canCreate == true, s.book?.entry(id) != nil else { return }
             s.book?.loaded.remove(id)
             if s.book?.newest.contains(id) == true { refreshPages(s, [id], &effects) }
+        case .openPage(let page):
+            let id = page.thread_id
+            guard s.mac?.threadID == id else { return }
+            let rows = page.messages.filter(\.complete).map(\.pageMessage)
+            if let reply = page.messages.last(where: { !$0.complete && $0.role == "rich" }) {
+                s.reply = reply.text.isEmpty ? .thinking : .streaming(text: reply.text)
+            } else {
+                s.reply = nil
+            }
+            if s.chatID == id {
+                var window = s.window
+                window.prepareForPage(rows, more: page.more)
+                s.window = window
+                reduce(&s, .messagesArrived(rows), &effects)
+            } else {
+                s.book?.windows[id, default: ChatWindow()].prepareForPage(rows, more: page.more)
+                mergeHeld(&s, rows, in: id)
+            }
         case .recent(let recent):
             let id = recent.thread_id
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
@@ -54,7 +96,7 @@ extension ConversationReducer {
             // A team job can stay working long after Rich's last message. Only
             // the rows tell us which words can be saved, including after a partial row.
             let complete = recent.messages.allSatisfy(\.complete)
-            let rows = recent.messages.suffix(30).filter(\.complete).map(\.message)
+            let rows = recent.messages.suffix(30).filter(\.complete).map(\.pageMessage)
             if !complete {
                 s.book?.loaded.remove(id)
                 if s.book?.entry(id)?.state == "working", s.book?.newest.contains(id) == true {
@@ -62,20 +104,14 @@ extension ConversationReducer {
                 }
                 if rows.isEmpty { return }
             }
-            // A reader's older rows can stay only if the two pages meet. Otherwise
-            // paging must start at the new page's first row, never across an unseen gap.
-            let ids = Set(rows.map(\.id))
-            let overlaps = s.book?.windows[id]?.messages.contains { ids.contains($0.id) } == true
-            mergeHeld(&s, rows, in: id)
-            if var window = s.book?.windows[id] {
-                if window.following || !overlaps {
-                    window.messages.removeAll { $0.cursor != nil && !ids.contains($0.id) }
-                    window.anchor = nil
-                    window.following = true
-                }
-                window.beginning = !recent.more
-                s.book?.windows[id] = window
+            var window = s.book?.windows[id] ?? ChatWindow()
+            window.prepareForPage(rows, more: recent.more)
+            if let anchor = window.anchor, !window.messages.contains(where: { $0.lineID == anchor.messageID }) {
+                window.anchor = nil
+                window.following = true
             }
+            s.book?.windows[id] = window
+            mergeHeld(&s, rows, in: id)
             if complete { s.book?.loaded.insert(id) }
             s.book?.trim()
         case .list:
