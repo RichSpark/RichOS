@@ -188,7 +188,7 @@ struct Backend {
     lease: Mutex<Option<Box<dyn Cognition>>>,
     inner: Mutex<Inner>,
     wake: Condvar,
-    /// Inbox rows held by the launch rule or an unavailable owner, by their end. Revisit
+    /// Inbox rows held by the launch rule, worker admission or an unavailable owner, by their end. Revisit
     /// them even after later input has moved the live session's scan past them. Its own
     /// lock, never taken while waiting on [`Self::inner`].
     held_inputs: Mutex<std::collections::BTreeSet<u64>>,
@@ -1262,6 +1262,17 @@ impl WorkHost {
     fn next_for_stu(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding, mut after: u64,
         released: &mut Vec<u64>, given: &std::collections::HashSet<u64>) -> Result<Option<(crate::session_tools::Message, u64)>, String> {
         let scope = self.message_scope(binding);
+        // A cut worker waits for worker admission, even while Stu can take
+        // later corrections. Keep its row in the inbox like other held input.
+        let waits = |message: &crate::session_tools::Message, through| {
+            if Self::worker_continuation(message)
+                && self.quota.lock().unwrap().as_ref().is_some_and(|q| !q.view().admission.allows_work())
+            {
+                backend.held_inputs.lock().unwrap().insert(through);
+                return true;
+            }
+            self.held_for_screen(backend, binding, message, through)
+        };
         let mut deferred = None;
         let mut check_saved = |through| {
             let message = crate::session_tools::saved_input(&scope, binding.work_role(), through)?;
@@ -1303,7 +1314,7 @@ impl WorkHost {
                 rows.remove(&through);
             }
             backend.held_inputs.lock().unwrap().remove(&through);
-            if !inactive && !self.held_for_screen(backend, binding, &message, through) {
+            if !inactive && !waits(&message, through) {
                 return Ok(Some((message, through)));
             }
         }
@@ -1319,7 +1330,7 @@ impl WorkHost {
                 continue;
             }
             backend.held_inputs.lock().unwrap().remove(&through);
-            if !inactive && !self.held_for_screen(backend, binding, &message, through) {
+            if !inactive && !waits(&message, through) {
                 return Ok(Some((message, through)));
             }
         }
@@ -1327,7 +1338,7 @@ impl WorkHost {
             let through = released[index];
             let Some((message, inactive)) = check_saved(through)? else { continue };
             released.remove(index);
-            if !inactive && !self.held_for_screen(backend, binding, &message, through) {
+            if !inactive && !waits(&message, through) {
                 return Ok(Some((message, through)));
             }
         }
@@ -1351,7 +1362,7 @@ impl WorkHost {
                 after = through;
                 continue;
             }
-            if !self.held_for_screen(backend, binding, &message, through) {
+            if !waits(&message, through) {
                 released.retain(|offset| *offset != through);
                 return Ok(Some((message, through)));
             }
@@ -5240,12 +5251,28 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn api_credits_balance_worker_receipt() {
+        worker_balance_receipt(false);
+        worker_balance_receipt(true);
+    }
+
+    #[cfg(unix)]
+    fn worker_balance_receipt(near_line: bool) {
         let h = harness(0);
         let quota = Arc::new(crate::quota::Service::open(&h.root.join("quota")).unwrap());
         let route = crate::quota::credits::fixture(&quota, "1");
-        quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
+        let reading = |used| {
+            let now = crate::util::now_millis();
+            (vec![crate::quota::Window { id: "five_hour".into(), label: "5h".into(),
+                used_percent: used, resets_at: Some(now + 3_600_000), duration_ms: 18_000_000 }], now)
+        };
+        if near_line {
+            quota.before_turn("1", Some(reading(94.)));
+        } else {
+            quota.limit_reached("1", Some(crate::util::now_millis() + 3_600_000));
+        }
         let stu = stu_with_a_usage_limit(h, quota, 0);
         stu.send("Start the draft", 1);
+        assert_eq!(stu.deliveries("Start the draft"), [route.as_str()]);
         let backend = stu.host.backend(stu.h.binding.thread_id()).unwrap();
         let session = backend.inner.lock().unwrap().lease_session.clone().unwrap();
         stu.host.note_automatic_turn(&backend, &session, true);
@@ -5258,9 +5285,20 @@ pub(crate) mod tests {
         }
         assert!(backend.inner.lock().unwrap().worker_limit_notices.contains("call"), "worker refusal lost");
         stu.host.note_automatic_turn(&backend, &session, false);
-        assert!(!stu.host.wait_for_completed(2, std::time::Duration::from_millis(300)));
-        stu.quota.accounts.reset_used("1").unwrap();
-        assert!(stu.host.wait_for_completed(2, std::time::Duration::from_secs(10)));
+        if near_line {
+            assert!(!stu.quota.view().admission.allows_work());
+            // A later correction still goes to Stu while only the worker waits.
+            stu.send("Keep the title", 2);
+            until("waiting for the correction", || !stu.deliveries("Keep the title").is_empty());
+            assert!(stu.deliveries("worker-id").is_empty(), "sent restart while workers paused");
+            assert_eq!(stu.deliveries("Keep the title"), ["1"]);
+            stu.quota.before_turn("1", Some(reading(5.)));
+            stu.host.wake_messages(&stu.h.binding);
+        } else {
+            assert!(!stu.host.wait_for_completed(2, std::time::Duration::from_millis(300)));
+            stu.quota.accounts.reset_used("1").unwrap();
+        }
+        until("waiting for the worker restart", || !stu.deliveries("worker-id").is_empty());
         assert_eq!(stu.deliveries("worker-id"), ["1"]);
         stu.end();
     }
