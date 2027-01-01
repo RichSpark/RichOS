@@ -31,11 +31,15 @@ extension ChatWindow {
         beginning = !more
         if more, !following, let first = page.first, let cursor = first.pageCursor,
            let overlap = messages.firstIndex(where: { $0.id == first.id }), overlap > 0,
-           messages[overlap].cursor == cursor, messages[overlap].isPage != false,
-           cursor > overlap, messages.prefix(overlap).enumerated().allSatisfy({ index, row in
-               row.isPage != false && row.cursor == cursor - overlap + index && !keep.contains(row.id)
+           cursor > overlap, messages[...overlap].enumerated().allSatisfy({ index, row in
+               if index < overlap && keep.contains(row.id) { return false }
+               // A live ID is never a position. The live span must fit exactly
+               // between a known page start and this shared row on the new page.
+               if row.isPage == false { return messages[0].pageCursor == cursor - overlap }
+               return row.cursor == cursor - overlap + index
            }) {
             for index in 0..<overlap {
+                messages[index].cursor = cursor - overlap + index
                 messages[index].isPage = true
                 keep.insert(messages[index].id)
             }

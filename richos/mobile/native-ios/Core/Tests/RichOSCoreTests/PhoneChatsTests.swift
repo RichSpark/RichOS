@@ -1195,3 +1195,35 @@ extension PhoneChatsTests {
         #expect(s.outbox.first?.lastReason == reason)
     }
 }
+
+extension PhoneChatsTests {
+    @Test func refreshOverLiveRowsKeepsTheReader() throws {
+        for count in [40, 10] {
+            var s = try paired()
+            s = Reducer.reduce(s, .chat(.openPage(historyPage(1...100)))).state
+            let live = historyPage(101...(100 + count)).messages.map {
+                var m = $0.message
+                m.cursor = 5000 + $0.cursor
+                m.isPage = false
+                return m
+            }
+            s = Reducer.reduce(s, .messagesArrived(live)).state
+            let place = ReadingAnchor(messageID: "m35", offset: 4)
+            s = Reducer.reduce(s, .rememberReading(place)).state
+            s = Reducer.reduce(s, .chat(.open("thr_catalog"))).state
+            let end = 102 + count
+            let refresh = Action.chat(.recent(historyPage((end - 29)...end)))
+            if count == 40 {
+                var missing = s
+                missing.book?.windows["thr_lease"]?.messages.removeAll { $0.id == "m103" }
+                let page = Reducer.reduce(missing, refresh).state.book?.windows["thr_lease"]
+                #expect(page?.messages.first?.pageCursor == 113 && page?.beginning == false)
+            }
+            s = Reducer.reduce(s, refresh).state
+            let held = try #require(s.book?.windows["thr_lease"])
+            #expect(held.anchor == place && !held.following && held.beginning)
+            #expect(held.messages.compactMap(\.pageCursor) == Array(1...end))
+            #expect(held.messages.map(\.id) == historyPage(1...end).messages.map(\.id))
+        }
+    }
+}
