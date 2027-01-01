@@ -73,15 +73,12 @@ val AppState.missingHistory get() = chats.enabled && !chats.list && currentChat?
 internal fun List<ConversationThread>.recentChats() = filter { !it.local && !it.archived && it.laterUntil == null }
     .sortedByDescending { it.lastAt }.take(20)
 
-internal fun Session.dueChats(): Set<String> {
-    if (!online || !paired || !chats.enabled) return emptySet()
-    val open = selectedThreadId?.takeUnless { chats.list || it.startsWith(LOCAL) }
-    val recent = if ("chats" in capabilities) threads.recentChats() else emptyList()
-    return (setOfNotNull(open) + recent.map { it.id }) - chats.loaded
+// Only the stream supplies the open chat. Other chats get a page after the turn.
+internal fun Session.finishedPages(): Set<String> {
+    if (!online || !paired || "chats" !in capabilities) return emptySet()
+    return threads.recentChats().filter { it.id != selectedThreadId && it.state != "working" }
+        .map { it.id }.toSet() - chats.loaded
 }
-
-// A live opening or a delta invalidates a page without requesting it.
-internal fun Session.finishedPages() = threads.filter { it.state != "working" }.map { it.id }.intersect(dueChats())
 
 internal fun Session.due(id: String) = if (id !in chats.loaded) this else copy(chats = chats.copy(loaded = chats.loaded - id))
 
@@ -89,14 +86,14 @@ internal fun Session.anchor(id: String) = if (id == selectedThreadId) readingAnc
 
 internal fun Session.needsEarlierPage(id: String): Boolean {
     val target = anchor(id)?.messageId ?: return false
-    return olderAvailable[id] == true && cache[id].orEmpty().none { it.id == target }
+    return olderAvailable[id] == true && cache[id].orEmpty().none { it.id == target || target.startsWith(it.id + "#") }
 }
 
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
     // Finished cards can follow text that is still arriving.
     val complete = rows.all { it.complete }
-    if (!hello && !complete) return due(id)
+    if (!hello && (!complete || threads.any { it.id == id && it.state == "working" })) return due(id)
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
     val held = cache[id].orEmpty()
@@ -121,9 +118,11 @@ internal fun Session.openThread(id: String?): Session {
     val held = Draft(draft, pendingAttachments, readingAnchor)
     var drafts = chats.drafts
     if (old != null) drafts = if (held == Draft()) drafts - old else drafts + (old to held)
-    val leaving = if (old != null && cache[old].orEmpty().any { !it.complete }) due(old) else this
+    val leaving = if (old != null && (cache[old].orEmpty().any { !it.complete } ||
+        threads.any { it.id == old && it.state == "working" })) due(old) else this
     val entering = drafts[id] ?: Draft()
     return copy(
+        streamCursor = if ("chats" in capabilities) null else streamCursor,
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
         chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id),
     )
@@ -156,6 +155,7 @@ internal fun Session.created(local: String, id: String, at: String): Session {
     val draft = chats.drafts[local]
     return copy(
         selectedThreadId = if (selectedThreadId == local) id else selectedThreadId,
+        streamCursor = if (selectedThreadId == local) null else streamCursor,
         keptRecordings = keptRecordings.map { if (it.threadId == local) it.copy(threadId = id) else it },
         activeRecording = activeRecording?.let { if (it.threadId == local) it.copy(threadId = id) else it },
         threads = rows, chats = chats.copy(

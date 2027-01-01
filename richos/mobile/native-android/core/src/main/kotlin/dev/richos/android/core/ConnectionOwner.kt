@@ -153,7 +153,9 @@ class ConnectionOwner(
                 core.dispatch(Action.Health(phoneOnline = true))
                 if (identity != null) coroutineScope {
                     launch { core.refreshChats(onStorageFailure) }
-                    connect(deliveryScope)
+                    // Switching chats cancels and joins only the stream. A send already
+                    // accepted for delivery belongs to the application, not this socket.
+                    core.states.map { it.streamChat }.distinctUntilChanged().collectLatest { connect(deliveryScope, it) }
                 }
             }
             } catch (failure: IOException) {
@@ -163,8 +165,10 @@ class ConnectionOwner(
         }
     }
 
+    private val AppState.streamChat get() = selectedThreadId?.takeIf { "chats" in capabilities && !it.startsWith(LOCAL) }
+
     /** Connects and reconnects while the app is on screen; stopped when it leaves. */
-    private suspend fun connect(deliveryScope: CoroutineScope) {
+    private suspend fun connect(deliveryScope: CoroutineScope, thread: String?) {
         // A wake that arrived while nothing listened (the network changed in the background) is
         // spent: this is already the immediate attempt.
         wakeups.tryReceive()
@@ -198,7 +202,7 @@ class ConnectionOwner(
                     Signing.derToRaw(api.sign(apiBase, Signing.signingString(challenge, "GET", path, null).toByteArray(Charsets.UTF_8)))
                 }.getOrNull()
                 if (raw != null) {
-                    core.dispatch(Action.Link(LinkStatus.OPENING))
+                    if (!core.state.online) core.dispatch(Action.Link(LinkStatus.OPENING))
                     val target = Signing.withAuthQuery(path, Signing.authorization(deviceId, challenge, raw))
                     try {
                         // The stream runs as its own job, so the owner can cut it alone ([cut]):
@@ -208,7 +212,7 @@ class ConnectionOwner(
                                 stream.open(
                                     HttpRequest("GET", apiBase + target, mapOf("Accept" to "text/event-stream"), null),
                                     onOpen = { answered ->
-                                        requireCurrentPairing(apiBase, deviceId)
+                                        requireCurrentStream(apiBase, deviceId, thread)
                                         status = answered
                                         if (answered == 200) {
                                             opened = true
@@ -229,7 +233,7 @@ class ConnectionOwner(
                                     },
                                     onBytes = {
                                         chunks.incrementAndGet()
-                                        requireCurrentPairing(apiBase, deviceId)
+                                        requireCurrentStream(apiBase, deviceId, thread)
                                         core.receive(it)
                                         if (core.state.connection.reason == ConnectionReason.INCOMPATIBLE) throw IOException("incompatible protocol")
                                     },
@@ -329,9 +333,10 @@ class ConnectionOwner(
         }
     }
 
-    private suspend fun requireCurrentPairing(origin: String, device: String) {
+    private suspend fun requireCurrentStream(origin: String, device: String, thread: String?) {
         currentCoroutineContext().ensureActive()
         val state = core.state
+        if (state.streamChat != thread) throw CancellationException("chat changed")
         if (!state.paired || state.pairing.apiBase != origin || state.pairing.deviceId != device) {
             throw CancellationException("pairing changed")
         }
@@ -426,7 +431,8 @@ class ConnectionOwner(
                 "recent=20".takeIf { needRecent })
             val base = "/api/events" + if (query.isEmpty()) "" else "?" + query.joinToString("&")
             val frame = state.streamCursor ?: 0L
-            if (resnapshot || frame <= 0) return base
+            // The Mac sends recent only after hello, never on a resumed tail.
+            if (resnapshot || needRecent || frame <= 0) return base
             return base + (if ('?' in base) "&" else "?") + "since=${frame - 1}"
         }
     }

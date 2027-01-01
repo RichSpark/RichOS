@@ -17,11 +17,14 @@ class ChatRefreshTest {
     private val gets = mutableListOf<String>()
     private var failOnce = false
     private var failed: String? = null
+    private var legacyPages = false
+    private var requestMs = 100L
     private var openingMs = 0L
     private var saved = Session()
     private val live = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
-    private fun json(rows: List<Row>) = Json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Row.serializer()), rows)
+    private fun json(rows: List<Row>) = Json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Row.serializer()),
+        if (!legacyPages) rows else rows.map { it.copy(complete = true, state = "complete") })
     private fun list() = buildJsonArray { for ((id, rows) in mac) add(buildJsonObject {
         val text = rows.last { it.kind == "text" }
         put("id", id); put("title", id); put("company_id", "north"); put("last_at", text.createdAt); put("last_words", text.text)
@@ -43,7 +46,7 @@ class ChatRefreshTest {
                 throw java.io.IOException("dropped read")
             }
             val older = mac.getValue(t).filter { it.cursor < before }; val page = older.takeLast(50)
-            delay(100)
+            delay(requestMs)
             return HttpResponse(200, mapOf("x-richos-challenge" to "c"), buildJsonObject { put("messages", json(page)); put("more", older.size > page.size) }.toString().toByteArray())
         }
     }
@@ -99,7 +102,7 @@ class ChatRefreshTest {
         owner.foregrounded(); advanceTimeBy(700); runCurrent()
         core.dispatch(Action.SelectThread(b))        // 0.7 s after the app came up
         advanceTimeBy(60_000); runCurrent()
-        assertEquals(listOf(b), gets)
+        assertTrue(gets.isEmpty())
         assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), core.words())
     }
 
@@ -160,6 +163,53 @@ class ChatRefreshTest {
         assertTrue(core.state.messages.any { it.id == "$a-30" })
     }
 
+    @Test fun switchingWhileConnectingLeavesOnlyTheLastChat() = runTest {
+        val (core, _) = paired()
+        openingMs = 1500
+        val before = core.words()
+        mac[b] = mac.getValue(b) + row(b, 4, "Working").copy(complete = false)
+        core.dispatch(Action.SelectThread(b))
+        assertEquals(listOf("m1", "m2", "m3"), core.words())
+        advanceTimeBy(700)
+        core.dispatch(Action.SelectThread(a))
+        assertEquals(before, core.words())
+        advanceTimeBy(700)
+        core.dispatch(Action.SelectThread(b))
+        advanceTimeBy(1600)
+        assertEquals("Working", core.words().last())
+        assertTrue(gets.isEmpty())
+    }
+
+    @Test fun theSecondPhotoBelongsToItsOriginalRow() = runTest {
+        mac[a] = (1..3000).map { row(a, it) }
+        val (core, owner) = paired()
+        core.dispatch(Action.RememberReading(ReadingAnchor("$a-2990#1", 0)))
+        owner.backgrounded(); advanceTimeBy(1000)
+        mac[a] = mac.getValue(a) + row(a, 3001)
+        owner.foregrounded(); advanceTimeBy(120_000)
+        assertTrue(gets.isEmpty())
+        assertTrue(core.state.messages.any { it.id == "$a-2990" })
+    }
+
+    @Test fun olderPagesReachTheReadingPlaceDuringADeltaStream() = runTest {
+        mac[a] = (1..40).map { row(a, it) }
+        val (core, owner) = paired()
+        core.dispatch(Action.RememberReading(ReadingAnchor("$a-20", 0)))
+        owner.backgrounded(); advanceTimeBy(1000)
+        val partial = row(a, 201, "").copy(complete = false, state = "streaming")
+        mac[a] = (1..200).map { row(a, it) } + partial
+        owner.foregrounded(); advanceTimeBy(50)
+        repeat(300) {
+            live.send(ev("delta", 901, buildJsonObject {
+                put("message_id", partial.id); put("thread_id", a); put("cursor", 901); put("text", "w$it ")
+            }))
+            advanceTimeBy(100)
+        }
+        assertEquals(listOf(a, a), gets)
+        assertTrue(core.state.messages.any { it.id == "$a-20" })
+        assertTrue(core.words().last().endsWith("w299 "))
+    }
+
     private fun card(id: String, n: Int, kind: Int): Row {
         val item = row(id, n)
         if (kind == 2) {
@@ -212,7 +262,12 @@ class ChatRefreshTest {
         val anchor = ReadingAnchor("$target-2", random.nextInt(40))
         saved = base
         var phone = core()
-        var pages: Job? = null
+        legacyPages = seed % 2 == 0
+        requestMs = listOf(100L, 200L, 300L)[seed % 3]
+        val cadence = if (seed % 4 < 2) 100L else 250L
+        var service: Job? = null
+        var deliver: (suspend (ByteArray) -> Unit)? = null
+        var connected: String? = null
         val budget = mutableMapOf<String, Int>()
         fun allowRead(id: String) { budget[id] = budget.getOrDefault(id, 0) + 1 }
         var hub = 900
@@ -220,36 +275,60 @@ class ChatRefreshTest {
             if (phone.state.selectedThreadId == id) return
             allowRead(id)
             phone.dispatch(Action.SelectThread(id))
+            runCurrent()
         }
         suspend fun close() {
-            pages?.cancelAndJoin()
+            service?.cancelAndJoin()
             phone.backgrounded()
             phone = core()
         }
+        fun checkOpen() {
+            val id = connected ?: return
+            assertEquals(id, phone.state.selectedThreadId, "seed=$seed")
+            assertEquals(mac.getValue(id).map { it.id to it.text }, phone.state.messages.map { it.id to it.text }, "seed=$seed chat=$id")
+        }
         suspend fun emit(name: String, data: JsonElement) {
-            phone.receive(ev(name, hub, data).toByteArray())
+            deliver?.invoke(ev(name, hub, data).toByteArray())
+            checkOpen()
         }
         suspend fun message(r: Row, cursor: Int = hub) = emit("message", Json.encodeToJsonElement(Row.serializer(), r.copy(cursor = cursor.toLong())))
         suspend fun directory() = emit("chats", buildJsonObject { put("chats", list()) })
         suspend fun connect(tail: List<Row>) {
             val requested = phone.state.selectedThreadId!!
-            val path = ConnectionOwner.eventsPath(phone.state)
-            pages = launch { phone.refreshChats() }
+            val replay = random.nextBoolean()
+            val stream = EventStream { request, onOpen, onBytes ->
+                val path = request.url.substringBefore("&auth=")
+                val id = path.substringAfter("thread_id=").substringBefore('&')
+                delay(1500)
+                assertNull(deliver)
+                onOpen(200)
+                deliver = onBytes
+                try {
+                    if ("since=" in path && replay) {
+                        for (row in tail) { hub++; message(row) }
+                        directory()
+                    } else {
+                        onBytes(hello(id).toByteArray())
+                        if ("recent=20" in path) for ((t, rows) in mac) if (t != id) {
+                            onBytes(("event: recent\ndata: " + buildJsonObject {
+                                put("thread_id", t); put("messages", json(rows)); put("more", false)
+                            } + "\n\n").toByteArray())
+                        }
+                    }
+                    connected = id
+                    checkOpen()
+                    awaitCancellation()
+                } finally {
+                    connected = null
+                    deliver = null
+                }
+            }
+            val owner = ConnectionOwner(phone, MacApi(http, keys), stream)
+            service = launch { owner.run() }
             advanceTimeBy(700)
             if (random.nextBoolean()) select(if (requested == target) other else target)
-            advanceTimeBy(800)
-            phone.openedWithoutDraining()
-            if ("since=" !in path || random.nextBoolean()) {
-                phone.receive(hello(requested).toByteArray())
-                if ("recent=20" in path) for ((id, rows) in mac) if (id != requested) {
-                    phone.receive(("event: recent\ndata: " + buildJsonObject {
-                        put("thread_id", id); put("messages", json(rows)); put("more", false)
-                    } + "\n\n").toByteArray())
-                }
-            } else {
-                for (r in tail) { hub++; message(r) }
-                directory()
-            }
+            advanceTimeBy(1501)
+            assertNotNull(connected)
         }
         select(target)
         phone.dispatch(Action.Compose("draft $seed"))
@@ -270,7 +349,6 @@ class ChatRefreshTest {
                 hub++
                 mac[id] = mac.getValue(id) + earlier
                 message(earlier)
-                allowRead(id)
             }
             val held = mac.getValue(id)
             val n = held.size + 1
@@ -287,15 +365,19 @@ class ChatRefreshTest {
                 message(item)
             }
             var text = ""
-            repeat(random.nextInt(1, 5)) { i ->
+            repeat(random.nextInt(2, 9)) { i ->
                 val word = "word$i "
                 text += word
                 mac[id] = held + start.copy(text = text) + cards
                 emit("delta", buildJsonObject {
                     put("message_id", start.id); put("thread_id", id); put("cursor", textCursor); put("text", word)
                 })
-                if (random.nextBoolean()) select(if (random.nextBoolean()) target else other)
-                advanceTimeBy(random.nextLong(500))
+                if (random.nextInt(4) == 0) {
+                    select(if (random.nextBoolean()) target else other)
+                    if (random.nextBoolean()) advanceTimeBy(1501)
+                }
+                advanceTimeBy(cadence)
+                checkOpen()
             }
             val reply = row(id, n, text)
             val reconnect = random.nextInt(5)
@@ -314,7 +396,8 @@ class ChatRefreshTest {
             allowRead(id)
         }
         advanceTimeBy(30_000); runCurrent()
-        pages!!.cancelAndJoin()
+        checkOpen()
+        service!!.cancelAndJoin()
         assertTrue(saved.online)
         for ((id, rows) in mac) {
             val actual = saved.cache.getValue(id)

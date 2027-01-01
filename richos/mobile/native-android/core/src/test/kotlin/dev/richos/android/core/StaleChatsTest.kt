@@ -113,16 +113,17 @@ class StaleChatsTest {
             advanceUntilIdle()
             core.dispatch(Action.Network(false))
         }
-        val opened = core.dispatch(Action.SelectThread(chat))
-        if (route == Route.DROPPED) assertEquals(0, dev.export().mac.eventReads)
-        if (route == Route.AWAY) assertEquals("m3", opened.messages.last().text)
-        if (route == Route.DROPPED) assertTrue(opened.missingHistory)
+        // This table tests the closed chat cache. The open chat gets its own
+        // hello from ConnectionOwner (see ChatRefreshTest).
+        if (route == Route.AWAY) assertEquals("m3", dev.export().session.cache.getValue(chat).last().text)
         if (route == Route.DROPPED) {
+            assertEquals(0, dev.export().mac.eventReads)
             advanceTimeBy(500)
-            assertTrue(core.state.missingHistory)
+            assertTrue(dev.export().session.cache[chat].isNullOrEmpty())
             dev.execute(DevRequest.SetTransport(TransportMode.ACCEPT))
         }
         advanceUntilIdle()
+        core.dispatch(Action.SelectThread(chat))
         task.cancel()
         val first = maxOf(1, last - if (route == Route.BUSY) 29 else 49)
         assertEquals((first..last).map { "m$it" }, core.state.messages.map { it.text })
