@@ -109,6 +109,9 @@ struct Inner {
     /// kept apart because [`Inner::assignment_turn`] names a new input as soon as it is given,
     /// while it may still wait behind that turn. `None` while the host cannot tell.
     automatic_owner: Option<AssignmentTurn>,
+    /// The ids of each notification that turn handles, one entry per notification. A Stop needs
+    /// every one of them matched to a job before it may end the turn.
+    automatic_tasks: Vec<Vec<String>>,
     /// Handoffs given live and not ended, by inbox offset: the id each was sent under and its
     /// job. One still queued can be taken back ([`WorkHost::withdraw_handoff`]).
     live_handoffs: std::collections::HashMap<u64, (String, String)>,
@@ -179,6 +182,12 @@ struct Inner {
     cut_sequence: u64,
 }
 impl Inner {
+    fn end_automatic_turn(&mut self) {
+        self.automatic_turn = false;
+        self.automatic_owner = None;
+        self.automatic_tasks.clear();
+    }
+
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
         self.assignment_turn.iter().chain(self.live_assignment_inputs.values())
             .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).cloned().collect()
@@ -392,8 +401,7 @@ impl WorkHost {
             let mut inner = backend.inner.lock().unwrap();
             inner.lease_session = None;
             inner.peer_stopper = None;
-            inner.automatic_turn = false;
-            inner.automatic_owner = None;
+            inner.end_automatic_turn();
             drop(inner);
             drop(guard.take());
             self.note_back_end(binding, None);
@@ -1123,7 +1131,7 @@ impl WorkHost {
             // (`session_in_use`): the recovery may move him at once.
             {
                 let mut inner = backend.inner.lock().unwrap();
-                if inner.lease_session.as_deref() == Some(session) { inner.automatic_turn = false; inner.automatic_owner = None; }
+                if inner.lease_session.as_deref() == Some(session) { inner.end_automatic_turn(); }
             }
             match self.recover_automatic_turn(backend, binding, session, result) {
                 Ok(()) => return,
@@ -1962,8 +1970,7 @@ impl WorkHost {
                     let owner = inner.automatic_owner.clone().filter(|_| inner.automatic_turn);
                     self.set_assignment_turn(binding, &mut inner, owner);
                 } else {
-                    inner.automatic_turn=false;
-                    inner.automatic_owner=None;
+                    inner.end_automatic_turn();
                 }
                 // The turn ran to a result, so this session has the input whatever that result
                 // was: it is not given to it again in this process ([`Inner::delivered`]).
@@ -2227,8 +2234,7 @@ impl WorkHost {
         let closing = {
             let mut inner = backend.inner.lock().unwrap();
             if !inner.closing {
-                inner.automatic_turn = false;
-                inner.automatic_owner = None;
+                inner.end_automatic_turn();
                 inner.live_handoffs.clear();
                 inner.lease_session = Some(opened.session_id().to_string());
                 inner.peer_stopper=opened.cancel_handle().map(|handle|(opened.session_id().to_string(),handle));
@@ -2276,8 +2282,7 @@ impl WorkHost {
         let mut inner = backend.inner.lock().unwrap();
         if inner.lease_session.as_deref() != Some(session) { return; }
         let began = running && !inner.automatic_turn;
-        inner.automatic_turn = running;
-        if !running { inner.automatic_owner = None; }
+        if running { inner.automatic_turn = true; } else { inner.end_automatic_turn(); }
         if !running {
             inner.move_check = Some(true);
             backend.wake.notify_all();
@@ -2299,6 +2304,7 @@ impl WorkHost {
             started_at: crate::util::now_millis(),
             cause: Cause::WorkerResult(Vec::new()),
         };
+        if inner.automatic_tasks.len() < 256 { inner.automatic_tasks.push(tasks.clone()); }
         if let Cause::WorkerResult(ids) = &mut inner.automatic_owner.get_or_insert_with(fresh).cause {
             for id in &tasks {
                 if ids.len() < 256 && !ids.contains(id) { ids.push(id.clone()); }
@@ -3072,11 +3078,9 @@ impl WorkHost {
     fn interrupt_turn_of(&self, entity: &str, thread: &str, id: &str) {
         let Some(backend) = self.backend(thread) else { return };
         self.withdraw_handoff(&backend, id);
-        let (turns, stopper, own_turn) = {
+        let (session, turns, stopper, own_turn, tasks) = {
             let inner = backend.inner.lock().unwrap();
             let Some((session, handle)) = inner.peer_stopper.clone() else { return };
-            // What a turn the host cannot name works on is not known to be this job alone.
-            if inner.automatic_turn && inner.automatic_owner.is_none() { return; }
             let mut turns: Vec<_> = inner.live_assignment_inputs.values().cloned().collect();
             // The input given as a turn counts once it runs, not while it waits behind another.
             if handle.prompt_running() {
@@ -3086,10 +3090,16 @@ impl WorkHost {
             }
             turns.extend(inner.automatic_owner.clone().filter(|_| inner.automatic_turn));
             turns.retain(|turn| turn.session == session);
-            (turns, handle, inner.automatic_turn)
+            (session, turns, handle, inner.automatic_turn, inner.automatic_tasks.clone())
         };
         let Ok(rows) = assignment::read_all(&self.state, entity, thread) else { return };
         let receipts = self.receipts.lock().unwrap().launches(&self.state, entity, thread).ok();
+        // What a turn Claude Code started itself works on is known only when every notification
+        // it handles belongs to a teammate on record. One the host cannot match (a command that
+        // ended, say) may be another job's.
+        let matched = |ids: &Vec<String>| receipts.as_ref().is_some_and(|all| all.by_obligation.values()
+            .any(|launches| ids.iter().any(|id| launches.tasks.contains(&(session.clone(), id.clone())))));
+        if own_turn && (tasks.is_empty() || !tasks.iter().all(matched)) { return; }
         let worked_on = |row: &Assignment| {
             let launches = receipts.as_ref().and_then(|all| all.by_obligation.get(&row.obligation_id));
             turns.iter().any(|turn| assignment_activity::serves(turn, row, launches))
@@ -8062,6 +8072,39 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&h.root).unwrap();
     }
 
+    /// **A turn the host cannot name is never interrupted.** It handles a command that ended,
+    /// which no record gives to a job, and the stopped job's handoff was taken into it.
+    #[test]
+    fn stop_leaves_an_automatic_turn_whose_task_matches_no_job() {
+        for known in [false, true] {
+            let h = harness(0);
+            let (job, _) = screen_job(&h, "guide", "Write the care guide", false);
+            let (stu, host) = stu_writing(&h);
+            stu_helper_receipt(&h, &job);
+            let sink = stu.sink.lock().unwrap().clone().unwrap();
+            let task = if known { "toolu_helper" } else { "toolu_command" };
+            sink(vec![serde_json::json!({"type":"system","subtype":"task_notification","tool_use_id":task,"task_id":"bcommand","status":"completed"}),
+                serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"It has ended."}]}})]);
+            host.stop_assignment("depot", "thread-one", &job.id).unwrap();
+            assert_eq!(stu.interrupts.load(Ordering::SeqCst), usize::from(known), "the task is on record: {known}");
+            stu.end("end_turn");
+            host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+        }
+    }
+
+    /// A teammate of `job`, on Stu's session, whose call is `toolu_helper`.
+    fn stu_helper_receipt(h: &Harness, job: &Assignment) {
+        helper_receipt(h, "ended");
+        let file = std::fs::read_dir(h.state.join("work-receipts")).unwrap().flatten()
+            .map(|folder| folder.path().join("helper.json")).find(|file| file.exists()).unwrap();
+        let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        row["binding"]["session_id"] = "stu-writing".into();
+        row["request"]["obligation_id"] = job.obligation_id.clone().into();
+        row["tool_use_id"] = "toolu_helper".into();
+        std::fs::write(&file, row.to_string()).unwrap();
+    }
+
     /// **A stopped job that still waits behind another one never starts, and the running one is
     /// not touched**: behind the other job's ordinary turn, and behind a turn Claude Code started
     /// itself for that job's worker result.
@@ -8080,15 +8123,7 @@ pub(crate) mod tests {
         let (running, scope) = screen_job(&h, "guide", "Write the care guide", false);
         let (stu, host) = stu_writing(&h);
         if own_turn {
-            helper_receipt(&h, "ended");
-            let receipt = h.state.join("work-receipts");
-            let file = std::fs::read_dir(&receipt).unwrap().flatten().flat_map(|folder| std::fs::read_dir(folder.path()).unwrap().flatten())
-                .map(|entry| entry.path()).find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
-            let mut row: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            row["binding"]["session_id"] = "stu-writing".into();
-            row["request"]["obligation_id"] = running.obligation_id.clone().into();
-            row["tool_use_id"] = "toolu_helper".into();
-            std::fs::write(&file, row.to_string()).unwrap();
+            stu_helper_receipt(&h, &running);
             stu.end("end_turn");
             assert!(host.wait_for_completed(1, std::time::Duration::from_secs(30)));
             stu.own_turn.store(true, Ordering::SeqCst);
