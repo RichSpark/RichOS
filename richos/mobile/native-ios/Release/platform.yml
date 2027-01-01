@@ -122,6 +122,7 @@ targets:
       # The screens stream's design system (palette, type, motion, mark), shared rather than
       # copied so the sheet cannot drift from the app. Self-contained: SwiftUI and RichOSCore only.
       - path: ../App/Design
+      - path: ../App/Features/Conversation/PulseSchedule.swift
     dependencies:
       - package: RichOSCore
         product: RichOSCore
@@ -149,6 +150,7 @@ targets:
       - path: ../ShareExtension/Sources
       - path: ../App/Platform
       - path: ../App/Design
+      - path: ../App/Features/Conversation/PulseSchedule.swift
     dependencies:
       - target: RichOSNative
       - package: RichOSCore

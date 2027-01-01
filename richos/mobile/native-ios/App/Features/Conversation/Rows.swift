@@ -52,7 +52,7 @@ enum TranscriptItem: Equatable, Identifiable, Sendable {
     }
 }
 
-enum DayLabel {
+extension DayLabel {
     static func text(for date: Date, calendar: Calendar, now: Date) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return "Today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
@@ -60,14 +60,6 @@ enum DayLabel {
         let style = Date.FormatStyle(date: .complete, time: .omitted, locale: Locale(identifier: "en_US"),
                                      calendar: calendar, timeZone: calendar.timeZone)
         return date.formatted(style.weekday(.wide).month(.wide).day())
-    }
-
-    /// "8:02 AM", in the phone's time zone and American English (ceo-decisions §13).
-    static func time(_ ms: Int64, calendar: Calendar) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(identifier: "en_US"),
-                                     calendar: calendar, timeZone: calendar.timeZone)
-        return date.formatted(style)
     }
 
     /// "0:08" — a voice message's length.
