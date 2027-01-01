@@ -97,6 +97,23 @@ internal fun Session.needsEarlierPage(id: String): Boolean {
     return olderAvailable[id] == true && cache[id].orEmpty().none(place::onRow)
 }
 
+// Only a page proves where older rows start. A live row's cursor counts across chats.
+internal fun Session.historyCursor(id: String): Long? {
+    val first = cache[id]?.firstOrNull() ?: return null
+    return first.cursor.takeIf { "chats" !in capabilities || (pagedRows[id] ?: 0) > 0 }
+}
+
+/** A trim can remove part or all of the paged prefix, on disk or when leaving a chat. */
+fun Session.retainedPageRows(id: String, retained: Int): Int {
+    val dropped = cache[id].orEmpty().size - retained
+    return ((pagedRows[id] ?: 0) - dropped).coerceAtLeast(0)
+}
+
+internal fun Session.withPage(id: String, rows: List<Row>, more: Boolean, paged: Int) = copy(
+    cache = cache + (id to rows), olderAvailable = olderAvailable + (id to more),
+    pagedRows = pagedRows + (id to paged),
+)
+
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
     // A team job can keep a chat working long after the words are finished.
@@ -109,10 +126,12 @@ internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boo
     }
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
-    val overlap = if (more && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val overlap = if (more && historyCursor(id) != null && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
     val window = if (overlap > 0) held.take(overlap) + page else page
     val earlier = if (overlap > 0) (held.first().cursor > 1) else more
-    return copy(cache = cache + (id to window), olderAvailable = olderAvailable + (id to earlier),
+    // If live rows lie between two pages, their hub IDs are still not history positions.
+    val prefix = pagedRows[id] ?: 0
+    return withPage(id, window, earlier, if (overlap > prefix) prefix else window.size).copy(
         chats = chats.copy(loaded = if (complete) chats.loaded + id else chats.loaded - id))
 }
 
@@ -136,6 +155,7 @@ internal fun Session.openThread(id: String?): Session {
     val trim = old != null && readingAnchor == null && rows.size > Session.CACHE_ROWS
     return copy(
         cache = if (trim) cache + (old to rows.takeLast(Session.CACHE_ROWS)) else cache,
+        pagedRows = if (trim) pagedRows + (old to retainedPageRows(old, Session.CACHE_ROWS)) else pagedRows,
         olderAvailable = if (trim) olderAvailable + (old to true) else olderAvailable,
         streamCursor = if ("chats" in capabilities) null else streamCursor,
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
@@ -161,7 +181,7 @@ internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session
         threads = entries.sortedWith(order),
         chats = base.chats.copy(enabled = true, list = removed || chats.list, companies = change.companies ?: chats.companies,
             loaded = loaded, drafts = base.chats.drafts - gone),
-        cache = cache - gone, olderAvailable = olderAvailable - gone,
+        cache = cache - gone, olderAvailable = olderAvailable - gone, pagedRows = pagedRows - gone,
         sent = sent.filterNot { it.threadId in gone }, echoes = echoes.filterNot { it.threadId in gone },
     )
 }

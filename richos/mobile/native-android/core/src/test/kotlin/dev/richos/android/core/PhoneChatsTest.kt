@@ -17,6 +17,26 @@ class PhoneChatsTest {
     private suspend fun RichCore.frame(name: String, body: JsonElement) =
         dispatch(Action.Receive("event: $name\ndata: $body\n\n"))
 
+    @Test fun pagedHelloMatchesTheSignedStreamAndKeepsTheLiveRow() = runTest {
+        val page = vectors.getValue("hello_limit").jsonObject
+        val dev = DevRuntime.create()
+        dev.execute(DevRequest.Fixture("offline"))
+        val core = dev.core
+        core.frame("hello", hello)
+        val state = core.dispatch(Action.SelectThread("thr_catalog"))
+        val loaded = state.copy(chats = state.chats.copy(loaded = state.threads.map { it.id }.toSet()))
+        assertEquals(page.getValue("request").jsonObject.getValue("target").jsonPrimitive.content,
+            ConnectionOwner.eventsPath(loaded.copy(streamCursor = null)))
+        assertEquals(page.getValue("resume").jsonObject.getValue("target").jsonPrimitive.content,
+            ConnectionOwner.eventsPath(loaded.copy(streamCursor = 413)))
+        val frame = page.getValue("frame").jsonObject
+        core.frame(frame.getValue("event").jsonPrimitive.content, frame.getValue("data"))
+        assertEquals((2901L..3000L).toList(), core.state.messages.map { it.cursor })
+        assertTrue(core.state.olderAvailable)
+        assertFalse(core.state.messages.last().complete)
+        assertFalse("thr_catalog" in core.state.chats.loaded)
+    }
+
     @Test fun listAndRecentComeFromTheMacAndSurviveRestart() = runTest {
         val dev = DevRuntime.create()
         dev.execute(DevRequest.Fixture("offline"))

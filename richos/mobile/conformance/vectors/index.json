@@ -76,7 +76,7 @@
     },
     {
       "file": "chats-and-jobs.json",
-      "cases": 76,
+      "cases": 77,
       "expectations": "Mac-defined: declared in the generator, proven by verifier/ against the Mac code"
     }
   ]
