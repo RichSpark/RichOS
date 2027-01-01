@@ -806,3 +806,16 @@ extension PhoneChatsTests {
         #expect(s.messages.map(\.text) == ["m1", "m2", "m3", "m4", "m5"])
     }
 }
+
+extension PhoneChatsTests {
+    @Test func aResumedStreamRecoversADuePageWithoutAnotherDirectoryChange() throws {
+        let s = try cached()
+        let changed = Reducer.reduce(s, .chat(.changes(try changed(s, minute: 42))))
+        let lost = Reducer.reduce(changed.state, .connectionLost(at: 2))
+        let resumed = Reducer.reduce(lost.state, .connected(at: 3))
+        #expect(resumed.effects.contains(.loadRecent("thr_catalog")))
+        #expect(!resumed.effects.contains(.loadRecent("thr_lease")))
+        let current = Reducer.reduce(s, .connected(at: 3))
+        #expect(!current.effects.contains(.loadRecent("thr_catalog")))
+    }
+}
