@@ -65,6 +65,20 @@ class LocalSessionStoreTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun trimmingThePageOutOfALiveChatRequiresAHelloOnRestart() = runBlocking {
+        val dir = dir()
+        try {
+            val page = Row("r1", "t", 1, "rich", text = "First")
+            val live = (2..111).map { Row("r$it", "t", 5000L + it, "rich", text = "message $it") }
+            val state = Session(selectedThreadId = "t", capabilities = listOf("chats"), streamCursor = 5111,
+                cache = mapOf("t" to listOf(page) + live))
+            LocalSessionStore(dir).write(state)
+            val restored = LocalSessionStore(dir).read()
+            assertEquals(live.takeLast(100), restored.cache["t"])
+            assertNull(restored.streamCursor)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun largeHistoryIsBoundedAndTypingOnlyWritesSmallUserWork() = runBlocking {
         val dir = dir()
         try {

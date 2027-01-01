@@ -537,7 +537,9 @@ class RichCore private constructor(
                     macThreadId = named ?: s.pairing.macThreadId),
             )
             val listed = if (modern) next.updateChats(ChatChanges(h.companies, h.chats), replace = true) else next
-            val snapshot = if (thread == null) listed else listed.page(thread, rows, (rows.firstOrNull()?.cursor ?: 1L) > 1L, hello = true)
+            // Older Macs ignore hello_limit and send the entire conversation.
+            val more = h.more ?: ((rows.firstOrNull()?.cursor ?: 1L) > 1L)
+            val snapshot = if (thread == null) listed else listed.page(thread, rows, more, hello = true)
             pendingPages?.value = snapshot.duePages()
             snapshot.withJob(h.job.takeIf { "jobs" in h.capabilities })
         } ?: s
@@ -579,8 +581,10 @@ class RichCore private constructor(
             val merged = if (held.any { it.id == row.id }) held.map {
                 if (it.id == row.id) row.copy(cursor = it.cursor) else it
             } else held.filterNot { it in retired } + row
-            val keep = if (row.threadId == s.selectedThreadId && s.readingAnchor != null) merged.size else held.size
-            val rows = merged.takeLast(maxOf(Session.CACHE_ROWS, keep))
+            // Keep the first page cursor while this chat is open. A live row's
+            // hub cursor cannot tell us where to start loading older messages.
+            val open = row.threadId == s.selectedThreadId && ("chats" in s.capabilities || s.readingAnchor != null)
+            val rows = if (open) merged else merged.takeLast(maxOf(Session.CACHE_ROWS, held.size))
             val completed = row.complete && held.any { it.id == row.id && !it.complete } && rows.all { it.complete }
             s.copy(cache = s.cache + (row.threadId to rows),
                 chats = if (completed) s.chats.copy(loaded = s.chats.loaded + row.threadId) else s.chats)
@@ -602,10 +606,12 @@ class RichCore private constructor(
         else -> s
     }
 
-    // Live arrivals can evict the beginning without another hello. Derive that boundary from
-    // the retained cursors too, including caches written by builds that kept a stale false flag.
-    private fun hasOlder(thread: String?): Boolean = thread != null &&
-        (session.olderAvailable[thread] == true || (session.cache[thread]?.minOfOrNull { it.cursor } ?: 1L) > 1L)
+    private fun hasOlder(thread: String?): Boolean {
+        if (thread == null) return false
+        if ("chats" in session.capabilities) return session.olderAvailable[thread] == true
+        // Older connections can evict the beginning without another hello.
+        return session.olderAvailable[thread] == true || (session.cache[thread]?.firstOrNull()?.cursor ?: 1L) > 1L
+    }
 
     // --- sending (queue.js rules, via [Outbox]) --------------------------------------------------
 
@@ -944,7 +950,7 @@ class RichCore private constructor(
                 queue.value -= refresh
                 if (!newest && !session.needsEarlierPage(refresh)) return@withLock null
             }
-            val oldest = if (newest) Long.MAX_VALUE else thread?.let { session.cache[it] }?.minOfOrNull { it.cursor }
+            val oldest = if (newest) Long.MAX_VALUE else thread?.let { session.cache[it] }?.firstOrNull()?.cursor
             if (!visible || !session.online || thread == null || oldest == null || (!newest && !hasOlder(thread)) || !session.paired ||
                 p.apiBase == null || p.deviceId == null || p.challenge == null
             ) {

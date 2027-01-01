@@ -121,6 +121,7 @@ data class Hello(
     val challenge: String? = null,
     @SerialName("thread_id") val threadId: String? = null,
     @SerialName("latest_cursor") val latestCursor: Long = 0,
+    val more: Boolean? = null,
     val threads: List<dev.richos.android.core.ConversationThread> = emptyList(),
     val capabilities: List<String> = emptyList(),
     val build: String? = null,

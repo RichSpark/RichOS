@@ -132,7 +132,11 @@ internal fun Session.openThread(id: String?): Session {
     if (old != null) drafts = if (held == Draft()) drafts - old else drafts + (old to held)
     val leaving = if (old != null && cache[old].orEmpty().any { !it.complete }) due(old) else this
     val entering = drafts[id] ?: Draft()
+    val rows = cache[old].orEmpty()
+    val trim = old != null && readingAnchor == null && rows.size > Session.CACHE_ROWS
     return copy(
+        cache = if (trim) cache + (old to rows.takeLast(Session.CACHE_ROWS)) else cache,
+        olderAvailable = if (trim) olderAvailable + (old to true) else olderAvailable,
         streamCursor = if ("chats" in capabilities) null else streamCursor,
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
         chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id,

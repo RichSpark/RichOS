@@ -242,7 +242,8 @@ fun ShareSheetView(
     var tab by remember { mutableStateOf<String?>(null) }
     val choices = app?.takeIf { "chats" in it.capabilities }?.chats?.companies.orEmpty()
     val available = app?.shareChats.orEmpty()
-    val hasChats = available.isNotEmpty()
+    // Picking the same unassigned draft cannot choose its company.
+    val hasChats = available.any { !sheet.needsCompany || it.id != sheet.destination?.id }
     val canChange = sheet.stage == ShareStage.COMPOSE && sheet.kind != ShareKind.TOO_LARGE &&
         (choices.size > 1 || hasChats && (sheet.needsCompany || choices.isNotEmpty() || available.size > 1))
     fun back() {

@@ -428,12 +428,12 @@ class ConnectionOwner(
             val needRecent = "chats" in state.capabilities && (state.chats.loaded.isEmpty() ||
                 state.threads.recentChats().any { it.id != thread && it.id !in state.chats.loaded })
             val query = listOfNotNull(thread?.let(::eventThreadQuery),
-                "recent=20".takeIf { needRecent && allowRecent })
-            val base = "/api/events" + if (query.isEmpty()) "" else "?" + query.joinToString("&")
+                "hello_limit=100", "recent=20".takeIf { needRecent && allowRecent })
+            val base = "/api/events?" + query.joinToString("&")
             val frame = state.streamCursor ?: 0L
             // The Mac sends recent only after hello, never on a resumed tail.
             if (resnapshot || needRecent || frame <= 0) return base
-            return base + (if ('?' in base) "&" else "?") + "since=${frame - 1}"
+            return "$base&since=${frame - 1}"
         }
     }
 }
