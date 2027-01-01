@@ -322,6 +322,24 @@ async function main() {
     assertEqual(await again.getAttribute(".nr-row[data-k=brief] .nr-pick", "aria-checked"), "true", "and its check says so");
   });
 
+  await check("a tool that comes while a row is dragged is taken in once the row has landed", async (open) => {
+    const page = await open();
+    await page.evaluate(() => window.RichNavRail.setScribeTools(false)); // its voice tools are still installing
+    await page.waitForSelector("#nr-scribe", { state: "hidden" });
+    await customize(page);
+    await drag(page, "cleaner", "meet");
+    await page.evaluate(() => window.RichNavRail.setScribeTools(true));
+    await flushFrames(page);
+    assertEqual((await bar(page))[2], "cleaner", "the bar still shows where the row is held");
+    await page.mouse.up();
+    await page.waitForSelector(".nr-row[data-k=scribe]");
+    assertEqual(await bar(page), ["home", "chats", "cleaner", "meet", "richdesktop", "richfiles", "glance", "scribe", "brief", "more"], "the drop and the newcomer");
+    await page.click(".nr-row[data-k=meet] .nr-pick");
+    await page.click(".nr-row[data-k=place] .nr-pick");
+    assertEqual(await bar(page), ["home", "chats", "cleaner", "richdesktop", "richfiles", "glance", "scribe", "brief", "place", "more"], "and every check works");
+    assertEqual((await calls(page, "set_sidebar_tools")).length, 3, "the drop and both checks were saved");
+  });
+
   await check("a tool that needs the user shows its dot on the three dots and in their menu while it is under them", async (open) => {
     const page = await open({ preset: { ...ALL, dictationView: { on: true, mic: "allowed", ax: "denied", owner: "self" } } });
     await page.waitForFunction(() => !document.querySelector("#nr-scribe .nr-dot").hidden);

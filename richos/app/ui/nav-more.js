@@ -334,8 +334,8 @@
 
   /// `order` with the tool at place `from` of the list moved to place `to` of it. A tool that is not
   /// in the list stays behind the one it stands behind.
-  function moved(from, to) {
-    const seen = listed(), k = seen[from], next = order.filter((t) => t !== k);
+  function moved(from, to, seen = listed()) {
+    const k = seen[from], next = order.filter((t) => t !== k);
     const beside = seen[to], at = next.indexOf(beside) + (to > from ? 1 : 0);
     next.splice(at, 0, k);
     return next;
@@ -393,8 +393,8 @@
       const at = Math.max(0, Math.min(seen.length - 1, from + Math.round(dy / pitch)));
       if (at === to) return;
       to = at;
-      next = to === from ? order : moved(from, to);
-      const places = listed(next);
+      next = to === from ? order : moved(from, to, seen);
+      const places = next.filter((t) => seen.includes(t));
       seen.forEach((t, i) => { if (i !== from) rows.get(t.k).style.transform = `translateY(${(places.indexOf(t) - i) * pitch}px)`; });
       lay(next);
     };
@@ -406,13 +406,14 @@
         r.style.transition = "none";
         r.style.transform = "";
       }
-      list.append(...listed().map((t) => rows.get(t.k)));
+      list.append(...order.filter((t) => seen.includes(t)).map((t) => rows.get(t.k)));
       void list.offsetWidth;
       for (const r of rows.values()) r.style.transition = "";
       dragged = false;
       endDrag = null;
       say();
       if (to !== from) save();
+      if (late) refresh();
     };
     const drop = () => {
       removeEventListener("pointermove", drag);
@@ -420,6 +421,7 @@
       removeEventListener("pointercancel", drop);
       if (!live) {
         endDrag = null;
+        if (late) setTimeout(refresh); // after the press this was
         return;
       }
       li.classList.add("is-landing");
@@ -445,18 +447,28 @@
   // set to what it already is, and then nothing here is drawn again.
   const here = () => DEFAULT.filter(([k]) => !railBtn(k).hidden).map(([k]) => k).join();
   const needy = () => DEFAULT.filter(([k]) => dotOn(k)).map(([k]) => k).join();
+  /// A tool came or went while a row was held: the bar and the list take it in once the row has landed.
+  let late = false;
+  function refresh() {
+    late = false;
+    if (settle()) save();
+    lay(order, true);
+    if (!menu.hidden) fill();
+    if (card.hidden) return;
+    build();
+    say();
+  }
   let tools = here(), dots = needy();
   new MutationObserver(() => {
     const came = tools !== here();
     if (!came && dots === needy()) return;
     tools = here();
     dots = needy();
-    if (came && settle()) save();
-    lay(order, true);
-    if (!menu.hidden) fill();
-    if (came && !card.hidden && !endDrag) {
-      build();
-      say();
+    if (endDrag) late = true;
+    else if (came) refresh();
+    else {
+      lay(order, true);
+      if (!menu.hidden) fill();
     }
   }).observe(nav, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
 
