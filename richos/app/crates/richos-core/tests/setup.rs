@@ -1257,7 +1257,19 @@ fn an_engine_an_older_build_set_up_is_replaced_by_this_builds_without_the_sheet(
     let old_path = renamed.join("app/skills/audio-transcription/waveform.py");
     assert_eq!(std::fs::read_to_string(&old_path).unwrap(), "the old helper", "a retained session lost its helper");
     assert_eq!(std::fs::read_to_string(renamed.join("app/skills/transcribe-audio/waveform.py")).unwrap(), "the new helper");
-    assert!(swapped.previous_at.is_some());
+    let first = PathBuf::from(swapped.previous_at.unwrap());
+
+    // ---- A SECOND INSTALL IN THE SAME RUN keeps that helper, through one link to the real folder
+    // and never through the copy in between; a link an EARLIER run left (its sessions are over) is
+    // dropped, so links cannot tie the old copies together and keep them all.
+    let long_ago = root.join("renamed.previous.long-ago/app/skills/older-name");
+    write_file(&long_ago.join("tool.py"), "an ended session's helper");
+    std::os::unix::fs::symlink(&long_ago, renamed.join("app/skills/older-name")).unwrap();
+    stage_engine(&FakeFetcher::new(body), &plan, &pin, &renamed).unwrap().swap().unwrap();
+    assert_eq!(std::fs::read_to_string(&old_path).unwrap(), "the old helper", "a retained session lost its helper");
+    assert_eq!(std::fs::read_link(renamed.join("app/skills/audio-transcription")).unwrap(),
+        first.join("app/skills/audio-transcription"), "the link leads through another copy");
+    assert!(std::fs::symlink_metadata(renamed.join("app/skills/older-name")).is_err(), "an ended run's link was carried on");
 
     // ---- A FIRST INSTALL is not an update: nothing was ever set up, so the sheet asks as before.
     let fresh = root.join("fresh");

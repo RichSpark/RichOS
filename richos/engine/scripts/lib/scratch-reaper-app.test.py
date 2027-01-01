@@ -49,6 +49,7 @@ class AppSweep(unittest.TestCase):
             'SCRATCH_SESSION_PROCESS_NAMES="%s"' % self.name,
         ]) + "\n")
         self.children = []
+        self.reaper = REAPER
 
     def tearDown(self):
         for child in self.children:
@@ -104,7 +105,7 @@ class AppSweep(unittest.TestCase):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home),
                "CLAUDE_CONFIG_DIR": str(self.config_dir), "TMPDIR": str(self.tmp),
                "SCRATCH_REAPER_CONFIG": str(self.config), "LANG": "C"}
-        r = subprocess.run(["bash", str(REAPER), "--apply", "--verbose", "--app", str(self.data)],
+        r = subprocess.run(["bash", str(self.reaper), "--apply", "--verbose", "--app", str(self.data)],
                            capture_output=True, text=True, env=env, timeout=120)
         return r.returncode, r.stdout, r.stderr
 
@@ -239,7 +240,7 @@ class AppSweep(unittest.TestCase):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home),
                "CLAUDE_CONFIG_DIR": str(self.config_dir), "TMPDIR": str(self.tmp),
                "SCRATCH_REAPER_CONFIG": str(self.config), "LANG": "C"}
-        r = subprocess.run(["bash", str(REAPER), "--apply", "--verbose", "--app", str(self.data), *extra],
+        r = subprocess.run(["bash", str(self.reaper), "--apply", "--verbose", "--app", str(self.data), *extra],
                            capture_output=True, text=True, env=env, timeout=120)
         return r.returncode, r.stdout, r.stderr
 
@@ -736,6 +737,171 @@ class AppSweep(unittest.TestCase):
             self.assertEqual(plan.get(str(live), ("not planned",))[0], reaper.KEEP,
                              "a live app session's folder was offered: %s" % (plan.get(str(live)),))
         self.assertEqual(plan.get(str(ended), ("not planned",))[0], reaper.DELETE, plan)
+
+    # --- the engines earlier updates replaced (2026-12-31: 47 copies, 21 GB on one Mac) ----------
+    DELIVERED = 1767225600          # the one whole second a release archive gives every file
+
+    def engine(self, name, installed, files=()):
+        """An engine as the app installs it: every delivered file at the archive's one time, and
+        the install record written after them. `files` are {path: text} written later still."""
+        folder = self.home / "Library/Application Support/RichOS" / name
+        for n in range(8):
+            f = folder / "app/skills/planning" / ("part%d.md" % n)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("part %d" % n)
+        (folder / "VERSION").write_text("1.2.0\n")
+        for f in folder.rglob("*"):
+            os.utime(f, (self.DELIVERED, self.DELIVERED))
+        (folder / "INSTALLED-FROM").write_text("engine 1.2.0\n")
+        os.utime(folder / "INSTALLED-FROM", (installed, installed))
+        for rel, text in dict(files).items():
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_text(text)
+        return folder
+
+    def installed(self):
+        """The installed engine, which carries the reaper this sweep runs."""
+        engine = self.engine("engine", time.time())
+        for part in ("scripts", "mega-lander"):
+            shutil.copytree(HERE.parent.parent / part, engine / part, symlinks=True)
+        shutil.copy(HERE.parent.parent / "orchestration.config", engine)
+        self.reaper = engine / "scripts/scratch-reaper.sh"
+        self.data.mkdir(parents=True, exist_ok=True)
+        return engine
+
+    def earlier(self, days, files=()):
+        return self.engine("engine.previous.%s" % uuid.uuid4(), time.time() - days * 86400, files)
+
+    def saved(self):
+        root = self.home / "Library/Application Support/RichOS/Saved from earlier RichOS versions"
+        return {str(f.relative_to(root)).split("/", 1)[1]: f.read_text()
+                for f in root.rglob("*") if f.is_file()} if root.exists() else {}
+
+    def test_old_engines_go_except_the_newest_one_in_use_and_one_linked(self):
+        engine = self.installed()
+        newest = self.earlier(1, {"notes.md": "kept with its engine"})
+        plain, twin = self.earlier(9), self.earlier(9)
+        his = self.earlier(8, {"ceo-wiki/customers.md": "his notes", "VERSION": "1.2.0 edited",
+                               "app/__pycache__/x.cpython-312.pyc": "cache", ".DS_Store": "finder"})
+        same = self.earlier(7, {"CLAUDE.md": "carried into the new engine"})
+        (engine / "CLAUDE.md").write_text("carried into the new engine")
+        busy = self.earlier(6)
+        reader = subprocess.Popen(["/bin/sleep", "600"], cwd=busy)
+        self.children.append(reader)
+        # A link of his that leads through one copy into another, below a linked folder.
+        deep, middle = self.earlier(5), self.earlier(5)
+        (middle / "way").symlink_to(deep / "app")
+        inner = engine / "inner"
+        inner.symlink_to(middle / "way/skills/planning/part1.md")
+        his_link = self.earlier(3)
+        (his_link / "index.md").symlink_to("VERSION")
+        # The app's own links for a retired skill, from copy to copy.
+        far, near = self.earlier(5, {"app/skills/old-name/tool.py": "helper"}), self.earlier(4)
+        (near / "app/skills/old-name").symlink_to(far / "app/skills/old-name")
+        link = engine / "app/skills/old-name"
+        link.symlink_to(near / "app/skills/old-name")
+        unjudged = self.earlier(3)
+        (unjudged / "INSTALLED-FROM").unlink()
+        folder = engine.parent
+        others = [folder / "engine.previous.mine", folder / "engine.RAY-101", folder / "engine.previous"]
+        for other in others:
+            other.mkdir()
+            (other / "f").write_text("not the app's")
+        outside = self.root / "elsewhere"
+        outside.mkdir()
+        (outside / "f").write_text("outside")
+        aside = folder / ("engine.previous.%s" % uuid.uuid4())
+        aside.symlink_to(outside)
+        (plain / "way-out").symlink_to(outside)
+
+        rc, out, err = self.sweep()
+        self.assertEqual(rc, 0, out + err)
+        for gone in (plain, twin, his, same):
+            self.assertFalse(gone.exists(), out)
+            self.assertIn("DELETED %s" % gone, self.log())
+        for kept in (newest, busy, far, near, deep, middle, his_link, unjudged, aside, *others):
+            self.assertTrue(os.path.lexists(kept), out)
+        self.assertEqual((outside / "f").read_text(), "outside")
+        self.assertEqual((link / "tool.py").read_text(), "helper")
+        self.assertEqual(inner.read_text(), "part 1")
+        self.assertEqual(self.saved(), {"ceo-wiki/customers.md": "his notes", "VERSION": "1.2.0 edited"})
+        self.assertEqual([os.readlink(p) for p in folder.glob("Saved*/*/way-out")], [str(outside)])
+
+        # Free: the process has ended and the installed engine links to neither any more.
+        reader.kill()
+        reader.wait()
+        link.unlink()
+        inner.unlink()
+        rc, out, err = self.sweep()
+        self.assertEqual(rc, 0, out + err)
+        for gone in (busy, far, near, deep, middle):
+            self.assertFalse(gone.exists(), out)
+        self.assertTrue(newest.exists(), out)
+        self.assertEqual((newest / "notes.md").read_text(), "kept with its engine")
+        self.assertIn("app/skills/old-name/tool.py", self.saved())
+
+    def test_an_old_engine_whose_files_have_no_delivery_time_stays(self):
+        self.installed()
+        self.earlier(1)
+        copied = self.earlier(5)
+        for n, f in enumerate(p for p in copied.rglob("*") if p.name != "INSTALLED-FROM"):
+            os.utime(f, ns=(1, 1767225600 * 10 ** 9 + n * 1001))
+        rc, out, err = self.sweep()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue((copied / "VERSION").exists(), out)
+        self.assertIn("cannot be told from the user's", out)
+
+    def test_a_copied_file_with_the_delivery_time_and_a_strange_mark_are_the_users(self):
+        # A copy made in the Finder keeps the time of the file it was made from.
+        self.installed()
+        self.earlier(-1)                                # installed after it: the one that stays
+        old = self.earlier(0)
+        # load-bound: puts the copy more than a second after the installation; a slow Mac only adds to it.
+        time.sleep(1.1)
+        shutil.copy2(old / "app/skills/planning/part1.md", old / "app/skills/planning/mine.md")
+        aim = self.root / "aim"
+        aim.write_text("not in the copy")
+        (old / ".richos-removing").symlink_to(aim)
+        odd = old.with_name(old.name + "\n")
+        odd.mkdir()
+        rc, out, err = self.sweep()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(old.exists(), out)
+        self.assertTrue(odd.exists(), out)
+        self.assertEqual(aim.read_text(), "not in the copy")
+        self.assertEqual(self.saved(), {"app/skills/planning/mine.md": "part 1",
+                                        ".richos-removing": "not in the copy"})
+
+    def test_a_removal_that_was_cut_off_is_finished_and_saves_twice_nothing(self):
+        self.installed()
+        self.earlier(1)
+        half = self.earlier(5)
+        for f in ("INSTALLED-FROM", "VERSION"):
+            (half / f).unlink()
+        (half / ".richos-removing").touch()
+        empty = self.earlier(6)
+        shutil.rmtree(empty)
+        empty.mkdir()
+        one, two = (self.earlier(d, {"notes.md": "the same notes"}) for d in (7, 8))
+        rc, out, err = self.sweep()
+        self.assertEqual(rc, 0, out + err)
+        for gone in (half, empty, one, two):
+            self.assertFalse(gone.exists(), out)
+        folder = self.home / "Library/Application Support/RichOS"
+        self.assertEqual(len(list(folder.glob("Saved*/*/notes.md"))), 1)
+
+    def test_a_first_install_a_quit_and_an_absent_engine_touch_nothing(self):
+        engine = self.installed()
+        rc, out, err = self.sweep()                     # a first install: nothing beside it
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual([p.name for p in engine.parent.iterdir()], ["engine"])
+        copies = [self.earlier(1), self.earlier(2)]
+        rc, out, err = self.sweep_with("--app-exiting", str(os.getpid()))
+        self.assertTrue(all(c.exists() for c in copies), "a quit removed an engine:\n" + out)
+        # Between the swap's two renames, and after one that failed: no engine in its place.
+        (engine / "INSTALLED-FROM").unlink()
+        rc, out, err = self.sweep()
+        self.assertTrue(all(c.exists() for c in copies), out)
 
     def test_a_missing_data_folder_refuses_and_deletes_nothing(self):
         _session, scratch = self.hosted()

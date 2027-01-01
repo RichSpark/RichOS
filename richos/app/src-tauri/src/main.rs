@@ -8012,7 +8012,8 @@ fn dictation_feature_thread(state: State<AppState>, create: bool) -> Result<Opti
 /// the skills it ships even where this build names one differently
 /// (`richos_core::skills::earlier_engine_serves`), and voice uses its decoder. The download, the
 /// checks and the swap run with no lock held (`setup_view::stage_pinned_engine`,
-/// `setup_view::swap_in_engine`: two renames; the earlier engine is moved aside, never deleted).
+/// `setup_view::swap_in_engine`: two renames; the earlier engine is moved aside, and the
+/// cleanup started after the swap removes the ones earlier updates left).
 /// After the swap the lease factory's cell names the new engine, so every session that starts
 /// from then on starts in it. Existing sessions retire at a safe idle boundary and resume their
 /// own transcripts on the new engine.
@@ -8042,6 +8043,11 @@ fn update_engine_by_itself(app: AppHandle) {
                     start_app_codex_watch(&engine, &state.data_dir, true, &runtime);
                 }
                 setup_view::tell_the_window_the_engine_changed(&app);
+                // THE OLDER ENGINES GO NOW, on the sweep's own thread: this launch's sweep ran, if
+                // at all, with the engine that was just replaced and before it was moved aside.
+                richos_core::app_cleanup::hook(Arc::clone(&state.engine_dir), state.data_dir.clone())(
+                    richos_core::app_cleanup::Moment::Start,
+                );
                 eprintln!(
                     "[richos] engine update: this build's engine is installed, in {} ms, with no setup sheet",
                     started.elapsed().as_millis()
