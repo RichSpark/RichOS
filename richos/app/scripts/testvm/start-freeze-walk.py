@@ -4,7 +4,7 @@
 Run by run-walk.py, which holds one guest slot for this run only, boots the guest and removes the clone:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      start-freeze-walk.py --out DIR [--starts 40] [--other OLDER_ZIP] [--busy 4]
+      start-freeze-walk.py --out DIR [--starts 40] [--other OLDER_ZIP] [--busy 4] [--stop-decoder 0.5,1.5]
 
 WHY. A start can stand still on the home screen until RichOS is ended by force: the main thread releases the
 opening's AVSampleBufferDisplayLayer and waits for a lock the video decoder never gives back. It is rare,
@@ -20,6 +20,13 @@ Each row also says whether a speech model was downloading while the opening play
 by a signal, RichOS takes the next start for one after a crash and shows no opening. After a frozen start
 one uncounted start comes first for that reason. Of a frozen start the screen, the app's log and a `sample` of it are kept. --busy N keeps N guest processes computing, each ended by its own PID. --models-anew removes the speech
 models before every start, so each one downloads them as the starts of a new user's first minutes do.
+
+THE FREEZE ON DEMAND. --stop-decoder warm-up,0.5,1.5 stops macOS's decoder process (the VTDecoderXPCService that came
+with this start) as soon as it appears, before the window shows, or so many seconds after the film's first
+picture, one of them per start in turn, and ends it after the start has been left. A start whose decoder was not
+stopped is "not forced" and proves nothing. That is a decoder that never answers again. Nightly 194 froze that way in 3 of 3
+starts with the same stack as the freezes nobody forced (2027-01-01). Each row says how the film ended (`end`):
+"normal", or "fallback" when the renderer missed the endpoint; a freeze was seen after each.
 
 <out>/starts.jsonl has one row per start, written before the next start is tried. Exit 0 when every start
 answered (with --models-anew: with the download running), 1 when one froze, 2 when a start proved nothing.
@@ -62,15 +69,60 @@ def download(log):
     return bool(said) and said[-1] != '100'
 
 
-def verdict(faded, answered, proven):
-    return ('answers' if faded else 'not reached') if answered else 'frozen' if proven else 'unproven'
+def ending(log):
+    """How the opening film came to its end, by the app's own lines."""
+    return 'normal' if 'native splash: reached authored endpoint' in log else 'fallback' if 'native splash: renderer missed' in log else None
+
+
+# Waits for the next start's first picture, then stops the decoder processes that came with it; for a
+# delay of "warm-up" it stops the first one that appears. Leftover waits end with the guest.
+STOPPER = r'''logs=" $(ls {payload}/relaunch-*.log 2>/dev/null | tr '\n' ' ')"; old=" $(pgrep -x VTDecoderXPCService | tr '\n' ' ')"
+stop() {
+  for pid in $(pgrep -x VTDecoderXPCService); do
+    case "$old" in *" $pid "*) ;; *) sudo -n kill -STOP $pid && echo $pid && found=yes;; esac
+  done
+}
+while [ "{delay}" = warm-up ]; do stop; [ -z "$found" ] || exit; sleep 0.005; done
+for i in $(seq 3000); do
+  for log in {payload}/relaunch-*.log; do
+    case "$logs" in *" $log "*) continue;; esac
+    grep -q 'native splash: frame zero scheduled' "$log" 2>/dev/null || continue
+    sleep {delay}
+    stop
+    exit
+  done
+  sleep 0.02
+done'''
+STOPPED = '/tmp/start-freeze-stopped'
+
+
+def stop_decoder(vm, payload, delay):
+    script = STOPPER.replace('{payload}', payload).replace('{delay}', str(delay))
+    guest(vm, 'rm -f %s; (nohup bash -c %s >%s 2>/dev/null </dev/null &); sleep 0.5' % (STOPPED, q(script), STOPPED))
+
+
+def end_decoder(vm):
+    guest(vm, 'for pid in $(cat %s 2>/dev/null); do sudo -n kill -9 $pid; done; rm -f %s' % (STOPPED, STOPPED))
+
+
+def finished(log):
+    """Whether the film has left the screen: its fade is over, or the page took over after a film that failed
+    (that cover goes at once, without a fade and so without the fade's line)."""
+    return FADED in log or ending(log) == 'fallback'
+
+
+def verdict(finished, answered, proven, decoders_stopped=None):
+    """DECODERS_STOPPED is None in an ordinary start. A forced start without a stopped decoder forced nothing."""
+    if decoders_stopped == 0:
+        return 'not forced'
+    return ('answers' if finished else 'not reached') if answered else 'frozen' if proven else 'unproven'
 
 
 def summary(rows):
     """Per build: starts, frozen, not reached."""
     out = {}
     for row in rows:
-        s = out.setdefault(row['build'], {'starts': 0, 'downloading': 0, 'frozen': 0, 'unproven': 0, 'not reached': 0})
+        s = out.setdefault(row['build'], {'starts': 0, 'downloading': 0, 'frozen': 0, 'unproven': 0, 'not reached': 0, 'not forced': 0})
         s['starts'] += 1
         s['downloading'] += row['download']
         if row['verdict'] != 'answers':
@@ -106,16 +158,16 @@ def uncounted(vm, app, environment):
     quit_by_menu(vm, started['pid'])
 
 
-def one_start(vm, n, build, app, environment, out, models_anew=False):
+def one_start(vm, n, build, app, environment, out, models_anew=False, delay=None):
     if models_anew:
         home = (environment or {}).get('HOME') or quit_app(vm) + '/home'
         guest(vm, 'rm -rf %s' % q(home + '/.config/richos/models'))
+    if delay is not None:
+        stop_decoder(vm, quit_app(vm), delay)
     started = relaunch(vm, app, environment)
     log = q(started['log'])
-    faded = False
     for _ in range(60):
-        faded = FADED in guest(vm, 'cat %s 2>/dev/null || true' % log)
-        if faded:
+        if FADED in guest(vm, 'cat %s 2>/dev/null || true' % log):
             break
         time.sleep(.5)
     answered, began = False, time.monotonic()
@@ -126,8 +178,11 @@ def one_start(vm, n, build, app, environment, out, models_anew=False):
         there = '/tmp/start-freeze-%d.txt' % pid
         sample = guest(vm, 'rm -f {0}; sample {1} 1 -file {0} >/dev/null 2>&1; cat {0} 2>/dev/null || true'.format(there, pid), 120)
     text = guest(vm, 'cat %s 2>/dev/null || true' % log)
-    row = {'n': n, 'build': build, 'pid': pid, 'verdict': verdict(faded, answered, stuck(sample, pid)), 'download': download(text),
-           'asked_for_s': round(time.monotonic() - began, 1)}
+    stopped = None if delay is None else len(guest(vm, 'cat ' + STOPPED).split())
+    row = {'n': n, 'build': build, 'pid': pid, 'verdict': verdict(finished(text), answered, stuck(sample, pid), stopped), 'download': download(text),
+           'end': ending(text), 'asked_for_s': round(time.monotonic() - began, 1)}
+    if delay is not None:
+        row.update(stopped_at_s=delay, decoders_stopped=stopped, answered=answered)
     (out / (name + '.log')).write_text(text)
     if not answered:
         (out / (name + '.sample.txt')).write_text(sample)
@@ -141,7 +196,7 @@ def one_start(vm, n, build, app, environment, out, models_anew=False):
 
 def leave(vm, app, environment, row):
     """End the start of ROW so that the next one is an ordinary start."""
-    if row['verdict'] in ('answers', 'not reached'):
+    if row.get('answered', row['verdict'] in ('answers', 'not reached')):
         quit_by_menu(vm, row['pid'])
     else:
         uncounted(vm, app, environment)  # relaunch ends the silent one by its PID
@@ -154,6 +209,8 @@ def main():
     p.add_argument('--starts', type=int, default=40, help='starts of each build')
     p.add_argument('--other', type=Path, help='a second build, opened in turn with the one under test')
     p.add_argument('--models-anew', action='store_true', help='the speech models are downloaded again in every start')
+    p.add_argument('--stop-decoder', metavar='S[,S...]', type=lambda v: [x if x == 'warm-up' else float(x) for x in v.split(',')],
+                   help="stop macOS's decoder process S seconds after the film's first picture, or as it appears (warm-up); one S per start in turn")
     p.add_argument('--busy', type=int, default=0, metavar='N', help='N guest processes that only compute')
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -172,9 +229,14 @@ def main():
     try:
         for n in range(1, a.starts + 1):
             for build, app, environment in builds:
-                row = one_start(a.vm, n, build, app, environment, a.out, a.models_anew)
-                rows.append(row)
-                leave(a.vm, app, environment, row)
+                delay = a.stop_decoder[(n - 1) % len(a.stop_decoder)] if a.stop_decoder else None
+                try:
+                    row = one_start(a.vm, n, build, app, environment, a.out, a.models_anew, delay)
+                    rows.append(row)
+                    leave(a.vm, app, environment, row)
+                finally:
+                    if delay is not None:
+                        end_decoder(a.vm)
     finally:
         for pid in busy:
             guest(a.vm, 'kill %d 2>/dev/null || true' % pid)

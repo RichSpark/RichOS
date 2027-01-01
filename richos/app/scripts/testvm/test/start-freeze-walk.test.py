@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -45,6 +46,40 @@ class Verdicts(unittest.TestCase):
                           walk.download('[richos] native splash: reached authored endpoint\n[richos] speech model small.en: downloading 0%'), walk.download('')],
                          [True, True, False, False, False])
 
+    def test_a_row_says_how_the_film_ended(self):
+        self.assertEqual([walk.ending(OPENING % (0, 'reached authored endpoint')), walk.ending(OPENING % (0, 'renderer missed the authored endpoint')), walk.ending('')],
+                         ['normal', 'fallback', None])
+
+    def test_a_film_the_page_took_over_from_has_left_the_screen_too(self):
+        self.assertEqual([walk.finished('[richos] native splash: fade complete'), walk.finished(OPENING % (0, 'renderer missed the authored endpoint')),
+                          walk.finished(OPENING % (0, 'reached authored endpoint'))], [True, True, False])
+
+    def test_a_forced_start_counts_only_with_a_stopped_decoder(self):
+        self.assertEqual([walk.verdict(True, True, False, 0), walk.verdict(True, True, False, 1), walk.verdict(False, False, True, 1)],
+                         ['not forced', 'answers', 'frozen'])
+        self.assertEqual(walk.exit_code(rows('answers', 'not forced')), 2)
+
+    def test_the_decoder_is_ended_also_when_quit_fails(self):
+        ended = []
+        names = {'quit_app': lambda vm: '/p', 'guest': lambda *a, **k: '', 'uncounted': lambda *a: None, 'one_start': lambda *a: rows('answers')[0],
+                 'end_decoder': ended.append, 'leave': None}
+        before = {name: getattr(walk, name) for name in names}
+        def refuses(*_):
+            raise RuntimeError('RichOS still runs')
+        names['leave'] = refuses
+        argv = sys.argv
+        with tempfile.TemporaryDirectory() as out:
+            try:
+                for name, stand_in in names.items():
+                    setattr(walk, name, stand_in)
+                sys.argv = ['walk', 'vm', '--out', out, '--starts', '1', '--stop-decoder', 'warm-up']
+                self.assertRaises(RuntimeError, walk.main)
+            finally:
+                sys.argv = argv
+                for name, real in before.items():
+                    setattr(walk, name, real)
+        self.assertEqual(ended, ['vm'])
+
     def test_one_frozen_start_among_many_fails_the_walk(self):
         self.assertEqual(walk.exit_code(rows('answers', 'unproven', 'frozen', 'answers')), 1)
 
@@ -55,8 +90,8 @@ class Verdicts(unittest.TestCase):
 
     def test_each_build_is_counted_by_itself(self):
         both = rows('answers', 'frozen') + [{'n': 1, 'build': 'other', 'verdict': 'unproven', 'download': False}]
-        self.assertEqual(walk.summary(both), {'tested': {'starts': 2, 'downloading': 2, 'frozen': 1, 'unproven': 0, 'not reached': 0},
-                                              'other': {'starts': 1, 'downloading': 0, 'frozen': 0, 'unproven': 1, 'not reached': 0}})
+        self.assertEqual(walk.summary(both), {'tested': {'starts': 2, 'downloading': 2, 'frozen': 1, 'unproven': 0, 'not reached': 0, 'not forced': 0},
+                                              'other': {'starts': 1, 'downloading': 0, 'frozen': 0, 'unproven': 1, 'not reached': 0, 'not forced': 0}})
 
 
 if __name__ == '__main__':
