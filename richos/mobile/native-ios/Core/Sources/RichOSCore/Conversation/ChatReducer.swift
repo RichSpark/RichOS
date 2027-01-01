@@ -5,6 +5,7 @@ public enum ChatAction: Codable, Equatable, Sendable {
     case legacy([Chat])
     case changes(ChatFrame)
     case recent(RecentChat)
+    case retryRecent(afterMs: Int64)
     case list
     case filter(String?)
     case open(String)

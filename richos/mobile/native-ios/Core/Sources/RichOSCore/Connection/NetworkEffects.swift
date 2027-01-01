@@ -248,10 +248,13 @@ public actor NetworkEffects: EffectHandler {
         case .loadRecent(let id):
             let asked = lifecycle
             let path = "/api/events?thread_id=\(Delivery.formEncode(id))&before=\(Int64.max)&limit=30"
-            guard state.linkOpen, let api = await client(for: state), asked == lifecycle, !Task.isCancelled,
-                  let response = try? await api.signed("GET", path, credential: .query), response.status == 200,
-                  let page = try? CoreJSON.decode(OlderPage.self, from: response.body), !page.messages.isEmpty,
-                  asked == lifecycle, !Task.isCancelled else { return [] }
+            guard state.linkOpen, let api = await client(for: state), asked == lifecycle, !Task.isCancelled else { return [] }
+            let response = try? await api.signed("GET", path, credential: .query)
+            guard asked == lifecycle, !Task.isCancelled else { return [] }
+            let outcome = response.map { ClientAction.classify($0, attempt: 1) } ?? .transportFailed(attempt: 1)
+            if case .retrySameBytes(let delay) = outcome { return [.chat(.retryRecent(afterMs: delay))] }
+            guard let response, response.status == 200,
+                  let page = try? CoreJSON.decode(OlderPage.self, from: response.body), !page.messages.isEmpty else { return [] }
             return [.chat(.recent(RecentChat(thread_id: id, messages: page.messages, more: page.more)))]
         case .loadOlder:
             let asked = lifecycle

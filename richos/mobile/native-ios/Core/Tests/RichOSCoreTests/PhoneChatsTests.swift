@@ -719,3 +719,51 @@ extension PhoneChatsTests {
         #expect(s.book?.loaded.contains(id) == false)
     }
 }
+
+extension PhoneChatsTests {
+    private actor DroppingMac: HTTPTransport {
+        private(set) var reads: [ContinuousClock.Instant] = []
+        let failures: Int
+
+        init(failures: Int) { self.failures = failures }
+
+        func send(_ request: HTTPRequest, origin: String) async throws -> HTTPResponse {
+            let headers = ["X-RichOS-Challenge": "Xqra0YQOgVJ9WLmQy9eYs1LSoxDt1Ggv"]
+            if request.target == "/api/challenge" { return HTTPResponse(status: 200, headers: headers) }
+            reads.append(.now)
+            if reads.count <= failures { throw URLError(.timedOut) }
+            let page = #"{"messages":[{"id":"latest","cursor":17,"role":"rich","text":"Latest","thread_id":"thr_catalog","complete":true}],"more":false}"#
+            return HTTPResponse(status: 200, headers: headers, body: Data(page.utf8))
+        }
+    }
+
+    @Test @MainActor func aDroppedPageGetsOnlyOneDelayedRetryWhileConnected() async throws {
+        let s = try cached()
+        let frame = try changed(s, minute: 39)
+        var stores: [(DroppingMac, AppStore)] = []
+        for failures in [1, 2, 3, 4] {
+            let mac = DroppingMac(failures: failures)
+            let identities = MemoryIdentityStore()
+            _ = await identities.signer(for: try #require(s.mac?.origin))
+            let network = NetworkEffects(transport: mac, stream: ScriptedStream([]), identities: identities)
+            let store = AppStore(state: s, runner: EffectRunner(storage: MemoryStorage(), handler: network))
+            stores.append((mac, store))
+            await store.apply(.chat(.changes(frame))).value
+        }
+        for (mac, _) in stores {
+            for _ in 0..<100 where await mac.reads.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        await stores[2].1.apply(.backgrounded(at: 1)).value
+        await stores[3].1.apply(.connectionLost(at: 1)).value
+        try await Task.sleep(for: .milliseconds(2400))
+        for (index, pair) in stores.enumerated() {
+            let reads = await pair.0.reads
+            #expect(reads.count == (index < 2 ? 2 : 1))
+            if reads.count == 2 {
+                #expect(reads[0].duration(to: reads[1]) >= .milliseconds(ConversationReducer.firstRetryMs))
+            }
+            #expect(pair.1.state.needsRecent == (index != 0))
+        }
+        #expect(stores[0].1.state.book?.windows["thr_catalog"]?.messages.last?.text == "Latest")
+    }
+}

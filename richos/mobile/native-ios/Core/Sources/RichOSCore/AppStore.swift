@@ -57,7 +57,7 @@ public final class AppStore {
     /// The delivery given up because the stream to the Mac was lost (`connectionLost`).
     @ObservationIgnored private var linkLostDelivery: String?
     @ObservationIgnored private var recentTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingPages: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var pendingPages = RecentPages()
     @ObservationIgnored private var historyTask: Task<[Action], Never>?
     @ObservationIgnored private var historyGeneration = 0
     /// Pairing v2's probe for the press on the Mac, while one is in flight. Leaving the screen
@@ -383,32 +383,28 @@ public final class AppStore {
     }
 
     private func cancelPages() {
-        pendingPages.removeAll()
+        pendingPages = RecentPages()
         recentTask?.cancel()
         recentTask = nil
     }
 
-    /// One foreground read at a time. A burst for one chat moves just that chat's deadline.
-    /// On failure the next hello or opening the chat supplies the missing page.
+    /// One foreground read at a time. After one retry, wait for hello or opening the chat.
     private func requestPage(_ id: String) {
         guard foreground, state.linkOpen else { return }
-        pendingPages[id] = .now + .milliseconds(250)
+        pendingPages.request(id, at: .now)
         guard recentTask == nil else { return }
         recentTask = Task { [self] in
             defer { if !Task.isCancelled { recentTask = nil } }
-            while let (thread, deadline) = pendingPages.min(by: { $0.value < $1.value }) {
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            while let read = pendingPages.next {
+                do { try await Task.sleep(until: read.deadline, clock: .continuous) } catch { return }
                 guard foreground, state.linkOpen, !Task.isCancelled else { return }
-                guard pendingPages[thread] == deadline else { continue }
-                pendingPages[thread] = nil
-                guard let book = state.book, book.canCreate, book.newest.contains(thread),
-                      !book.loaded.contains(thread), book.entry(thread)?.state != "working",
-                      thread != state.mac?.threadID else { continue }
-                let actions = try? await runner.run([.loadRecent(thread)], state: state)
+                guard pendingPages.begin(read, in: state) else { continue }
+                let lastAt = state.book?.entry(read.id)?.last_at
+                let actions = try? await runner.run([.loadRecent(read.id)], state: state)
                 guard !Task.isCancelled, foreground, state.linkOpen else { return }
-                guard state.book?.entry(thread)?.last_at == book.entry(thread)?.last_at,
-                      state.book?.loaded.contains(thread) == false else { continue }
-                for action in actions ?? [] { apply(action) }
+                for action in pendingPages.receive(actions ?? [], for: read, lastAt: lastAt, in: state, at: .now) {
+                    apply(action)
+                }
             }
         }
     }
@@ -733,4 +729,42 @@ public final class AppStore {
         if !spent, let token = await reservation?.value { await runner.refundCompletion(token) }
     }
 
+}
+
+/// One pending read per chat. A burst replaces the deadline and a changed
+/// chat supersedes any retry. Both the store and the core walk supply time.
+struct RecentPages {
+    struct Read: Equatable {
+        let id: String
+        let deadline: ContinuousClock.Instant
+        let retry: Bool
+    }
+
+    private var pending: [String: Read] = [:]
+    var next: Read? { pending.values.min { $0.deadline < $1.deadline } }
+
+    mutating func request(_ id: String, at now: ContinuousClock.Instant) {
+        pending[id] = Read(id: id, deadline: now + .milliseconds(250), retry: false)
+    }
+
+    mutating func begin(_ read: Read, in state: AppState) -> Bool {
+        let id = read.id
+        guard pending[id] == read else { return false }
+        pending[id] = nil
+        guard state.linkOpen, let book = state.book, book.canCreate, id != state.mac?.threadID,
+              !book.loaded.contains(id), book.entry(id)?.state != "working" else { return false }
+        return book.newest.contains(id)
+    }
+
+    mutating func receive(_ actions: [Action], for read: Read, lastAt: String?,
+                          in state: AppState, at now: ContinuousClock.Instant) -> [Action] {
+        let id = read.id
+        guard state.linkOpen, state.book?.entry(id)?.last_at == lastAt,
+              state.book?.loaded.contains(id) == false else { return [] }
+        guard case .chat(.retryRecent(let delay)) = actions.first else { return actions }
+        if !read.retry, pending[id] == nil {
+            pending[id] = Read(id: id, deadline: now + .milliseconds(delay), retry: true)
+        }
+        return []
+    }
 }
