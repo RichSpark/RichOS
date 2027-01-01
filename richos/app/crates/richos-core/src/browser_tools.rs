@@ -81,10 +81,10 @@
 //! the tools, through the server on Stu's work lease; the app's hook refuses Stu's own call;
 //! Rich's conversation lease keeps it for a read the user asks Rich for directly (§123). The
 //! LinkedIn reader is unchanged and stays the tool for a LinkedIn profile.
-use crate::linkedin_tools::{self as shared, BrowserApp, BrowserHost, Switch, Tab};
+use crate::linkedin_tools::{self as shared, BrowserApp, BrowserHost, Inbox, Switch, Tab};
 use serde_json::{json, Value};
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 pub const SERVER_NAME: &str = "richos_browser";
@@ -1362,29 +1362,19 @@ pub fn tools() -> Value {
 }
 
 /// Entry point used before the desktop shell initializes. Stdout is exclusively MCP frames.
-/// Stdin is read on its own thread so the server can close an idle page by itself.
+/// Stdin is read on its own thread ([`Inbox`]) so the server can close an idle page by itself.
 pub fn run_stdio(host: &dyn PageHost) -> io::Result<()> {
-    let (send, frames) = mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut reader = stdin.lock();
-        while let Ok(Some(frame)) = shared::read_frame(&mut reader) {
-            if send.send(frame).is_err() {
-                break;
-            }
-        }
-    });
-    serve(host, frames, io::stdout().lock(), IDLE)
+    serve(host, Inbox::read(io::BufReader::new(io::stdin())), io::stdout().lock(), IDLE)
 }
 
 /// JSON-RPC, one frame per line, the LinkedIn reader's framing ([`shared::read_frame`]). The
 /// page the session holds is closed when the frames end (the session is over) and after `idle`
 /// without one, so nothing is left behind in the user's browser.
-pub fn serve(host: &dyn PageHost, frames: Receiver<(Vec<u8>, bool)>, mut writer: impl Write, idle: Duration) -> io::Result<()> {
+pub(crate) fn serve(host: &dyn PageHost, inbox: Inbox, mut writer: impl Write, idle: Duration) -> io::Result<()> {
     let mut initialized = false;
     let mut session = Session::default();
     loop {
-        let (frame, oversized) = match frames.recv_timeout(idle) {
+        let (frame, oversized) = match inbox.next(idle) {
             Ok(frame) => frame,
             Err(RecvTimeoutError::Timeout) => {
                 session.close(host);
@@ -1395,6 +1385,11 @@ pub fn serve(host: &dyn PageHost, frames: Receiver<(Vec<u8>, bool)>, mut writer:
         let reply = match serde_json::from_slice::<Value>(&frame) {
             Ok(r) if !oversized => {
                 let Some(id) = r.get("id") else { continue };
+                inbox.handling(id);
+                // Canceled while it waited behind another call: the browser is left alone.
+                if inbox.canceled() {
+                    continue;
+                }
                 let result = match r["method"].as_str().unwrap_or("") {
                     "initialize" => {
                         initialized = true;
@@ -1431,6 +1426,8 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     const MAIL: &str = "https://mail.example/inbox";
     const NEWS: &str = "https://news.example/";
@@ -1617,6 +1614,7 @@ mod tests {
             self.switches.borrow_mut().push(on);
             Switch::Set { was: Some(false) }
         }
+        fn now(&self) -> Instant { Instant::now() }
         fn sleep(&self, _: Duration) {
             self.slept.set(self.slept.get() + 1);
             if self.user_returns_at == Some(self.slept.get()) {
@@ -2264,12 +2262,12 @@ mod tests {
         assert_ne!(read(two_blanks), read(one_blank));
     }
 
-    fn frames(lines: &[Value]) -> Receiver<(Vec<u8>, bool)> {
+    fn frames(lines: &[Value]) -> Inbox {
         let (send, frames) = mpsc::channel();
         for line in lines {
             send.send((format!("{line}\n").into_bytes(), false)).unwrap();
         }
-        frames
+        Inbox::new(frames)
     }
 
     #[test]
@@ -2298,6 +2296,19 @@ mod tests {
     }
 
     #[test]
+    fn a_call_stopped_while_it_waited_its_turn_leaves_the_browser_alone() {
+        let fake = store(safari());
+        let mut out = Vec::new();
+        serve(&fake, frames(&[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"open_page","arguments":{"url":ADMIN}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}), // dialect-exempt: the protocol's own method name
+        ]), &mut out, IDLE).unwrap();
+        assert!(fake.opened.borrow().is_empty(), "a stopped call opened a page");
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1, "a canceled call was answered");
+    }
+
+    #[test]
     fn a_page_nobody_has_touched_for_the_idle_time_is_closed_by_the_server() {
         let fake = store(safari());
         let (send, frames) = mpsc::channel();
@@ -2312,7 +2323,7 @@ mod tests {
                 drop(send);
             });
             let mut out = Vec::new();
-            serve(&fake, frames, &mut out, Duration::from_millis(50)).unwrap();
+            serve(&fake, Inbox::new(frames), &mut out, Duration::from_millis(50)).unwrap();
         });
         assert_eq!(fake.closed.borrow().as_slice(), &[101]);
         assert_eq!(fake.open_tabs(), vec![1, 2]);

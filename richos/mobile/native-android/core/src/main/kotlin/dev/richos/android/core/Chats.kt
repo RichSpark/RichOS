@@ -25,6 +25,7 @@ data class ConversationThread(
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("later_until") val laterUntil: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("last_words") val lastWords: String? = null,
 ) {
+    internal val activeJob get() = state == "working" || state == "needs_you"
     val canReceiveShare get() = id.isNotBlank() && !id.startsWith("call:") && name.isNotBlank() &&
         (!local || companyId != null)
     val name get() = if (titled) title else "New chat"
@@ -50,8 +51,10 @@ data class Chats(
     // A missing mark means due. Keep the words readable until the whole page arrives.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val loaded: Set<String> = emptySet(),
     val drafts: Map<String, Draft> = emptyMap(),
-    // Only while another message for the provisional chat is still in the outbox.
+    // For queued messages and sheets still addressing a recently accepted draft.
     val destinations: Map<String, String> = emptyMap(),
+    // Back from an empty New chat restores the previous selection, even across a restart.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val beforeNewChat: String? = null,
 )
 
 @Serializable
@@ -84,22 +87,29 @@ internal fun Session.due(id: String) = if (id !in chats.loaded) this else copy(c
 
 internal fun Session.anchor(id: String) = if (id == selectedThreadId) readingAnchor else chats.drafts[id]?.anchor
 
+internal fun ReadingAnchor.onRow(row: Row) = messageId == row.id || messageId.startsWith(row.id + "#")
+
 internal fun Session.needsEarlierPage(id: String): Boolean {
-    val target = anchor(id)?.messageId ?: return false
+    val place = anchor(id)?.takeUnless { it.phoneOnly } ?: return false
+    val target = place.messageId
     // Job cards and their answers are drawn on the phone, never in a Mac page.
     if (target.startsWith("okay:") || target.startsWith("answer:") || target.startsWith("question:")) return false
-    return olderAvailable[id] == true && cache[id].orEmpty().none { it.id == target || target.startsWith(it.id + "#") }
+    return olderAvailable[id] == true && cache[id].orEmpty().none(place::onRow)
 }
 
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
     // A team job can keep a chat working long after the words are finished.
     val complete = rows.all { it.complete }
-    val page = if (hello || complete) rows else rows.filter { it.complete }
+    val held = cache[id].orEmpty()
+    // A closed page cannot finish a growing answer. Keep the words already
+    // seen in the open stream until its next hello, including while offline.
+    val page = if (hello || complete) rows else rows.mapNotNull { row ->
+        if (row.complete) row else held.find { it.id == row.id }?.copy(cursor = row.cursor)
+    }
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
-    val held = cache[id].orEmpty()
-    val overlap = if (more && (anchor(id) != null || page.isEmpty())) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val overlap = if (more && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
     val window = if (overlap > 0) held.take(overlap) + page else page
     val earlier = if (overlap > 0) (held.first().cursor > 1) else more
     return copy(cache = cache + (id to window), olderAvailable = olderAvailable + (id to earlier),
@@ -125,7 +135,8 @@ internal fun Session.openThread(id: String?): Session {
     return copy(
         streamCursor = if ("chats" in capabilities) null else streamCursor,
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
-        chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id),
+        chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id,
+            beforeNewChat = old.takeIf { id?.startsWith(LOCAL) == true }),
     )
 }
 
@@ -136,7 +147,7 @@ internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session
     val loaded = chats.loaded.filterTo(mutableSetOf()) { id ->
         id !in gone && id in cache && (!replace && id == selectedThreadId ||
             incoming[id]?.lastAt.orEmpty() <= previous[id]?.lastAt.orEmpty() &&
-                !(id in incoming && previous[id]?.state == "working" && incoming[id]?.state != "working") &&
+                !(id in incoming && previous[id]?.activeJob == true && incoming[id]?.activeJob != true) &&
                 cache[id].orEmpty().all { it.complete })
     }
     val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values

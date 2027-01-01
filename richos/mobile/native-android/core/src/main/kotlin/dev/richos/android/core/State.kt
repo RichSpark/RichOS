@@ -289,16 +289,22 @@ data class AppState(
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val fileFetches: Map<String, FileFetch> = emptyMap(),
 ) {
-    val shareChats: List<ConversationThread>
-        get() = threads.filter { it.canReceiveShare && it.visible(System.currentTimeMillis()) &&
-            ("chats" !in capabilities || it.companyId != null) }
+    fun canShareTo(chat: ConversationThread, now: Long) =
+        chat.visible(now) && (chat.canReceiveShare || chat.local && "chats" in capabilities)
 
-    /** Only the sheet falls back to the pairing choice. Leave the open conversation and draft alone. */
+    val shareChats: List<ConversationThread>
+        get() {
+            val now = System.currentTimeMillis()
+            return threads.filter { canShareTo(it, now) }
+        }
+
+    /** Only older Macs need a fallback. A missing chat on a current Mac starts a new one. */
     val shareDestination: ConversationThread?
         get() {
             val chats = shareChats
-            return chats.firstOrNull { it.id == selectedThreadId }
-                ?: chats.firstOrNull { it.id == pairing.macThreadId }
+            val selected = chats.firstOrNull { it.id == selectedThreadId }
+            if ("chats" in capabilities) return selected
+            return selected ?: chats.firstOrNull { it.id == pairing.macThreadId }
                 ?: chats.firstOrNull()
         }
 
@@ -348,4 +354,10 @@ data class SavedHistory(
 )
 
 @Serializable
-data class ReadingAnchor(val messageId: String, val offset: Int = 0)
+data class ReadingAnchor(
+    val messageId: String,
+    val offset: Int = 0,
+    /** A bubble the phone drew before the Mac gave it a row id. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val phoneOnly: Boolean = false,
+)

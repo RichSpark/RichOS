@@ -41,7 +41,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use richos_core::linkedin_tools::{Block, BrowserApp, BrowserHost, Page, Piece, Switch, Tab};
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type AXUIElementRef = *const c_void;
 type CFTypeRef = *const c_void;
@@ -64,6 +64,28 @@ extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFURLCreateWithString(allocator: CFTypeRef, string: CFTypeRef, base: CFURLRef) -> CFURLRef;
+    static kCFRunLoopDefaultMode: CFTypeRef;
+    fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: bool) -> i32;
+}
+
+/// `kCFRunLoopRunHandledSource`.
+const HANDLED_SOURCE: i32 = 4;
+
+/// Take in what macOS has told this process since the last call, without waiting for more.
+///
+/// `AXIsProcessTrusted` keeps its first answer until a notice from macOS is read from the run
+/// loop, and the reader's process (`--linkedin-mcp`, `--browser-mcp`) runs none. Measured in the
+/// test VM on 2027-01-01 (macOS 15.7.7) while RichOS was turned on in System Settings: asked once
+/// a second, it still answered no 42 s after the grant, where a process that had its run loop
+/// turned, one asking from a thread beside a running loop and one newly started each answered
+/// yes within the second. Bounded against a source that is never done.
+fn take_in_notices() {
+    for _ in 0..100 {
+        // SAFETY: a constant CoreFoundation exports; zero seconds, so it returns at once.
+        if unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) } != HANDLED_SOURCE {
+            return;
+        }
+    }
 }
 
 /// `kLSRolesAll`.
@@ -435,6 +457,7 @@ fn describe(url: &CFURL) -> Option<BrowserApp> {
 
 impl BrowserHost for MacBrowser {
     fn trusted(&self) -> bool {
+        take_in_notices();
         // SAFETY: no arguments.
         unsafe { AXIsProcessTrusted() }
     }
@@ -533,6 +556,10 @@ impl BrowserHost for MacBrowser {
     fn sleep(&self, how_long: Duration) {
         std::thread::sleep(how_long);
     }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 #[cfg(test)]
@@ -546,6 +573,29 @@ mod tests {
         let app = MacBrowser::default().default_browser().expect("this Mac names no default browser");
         assert!(app.bundle_id.contains('.'), "{app:?}");
         assert!(!app.name.trim().is_empty(), "{app:?}");
+    }
+
+    /// A permission given while the reader runs is seen only when macOS's notice is taken in
+    /// from the run loop ([`take_in_notices`]). A grant cannot be made in a test, so a timer that
+    /// is due stands for the notice: it runs when, and only when, the question turns the loop.
+    #[test]
+    fn asking_for_the_permission_takes_in_what_macos_has_sent_this_process() {
+        use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, CFRunLoopTimerRef};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        extern "C" fn told(_: CFRunLoopTimerRef, info: *mut c_void) {
+            // SAFETY: `info` is the flag below, alive until the timer is gone.
+            unsafe { &*(info as *const AtomicBool) }.store(true, Ordering::SeqCst);
+        }
+        let flag = AtomicBool::new(false);
+        let mut context = CFRunLoopTimerContext { version: 0, info: &flag as *const _ as *mut c_void,
+            retain: None, release: None, copyDescription: None };
+        let notice = CFRunLoopTimer::new(0.0, 0.0, 0, 0, told, &mut context);
+        // SAFETY: a constant CoreFoundation exports.
+        let mode = unsafe { kCFRunLoopDefaultMode };
+        CFRunLoop::get_current().add_timer(&notice, mode);
+        MacBrowser::default().trusted();
+        CFRunLoop::get_current().remove_timer(&notice, mode);
+        assert!(flag.load(Ordering::SeqCst), "the notice was never taken in, so a grant would stay unseen");
     }
 
     /// A browser that is not running has no page, no tab, nothing to press or close and no
