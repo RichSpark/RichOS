@@ -32,7 +32,7 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawn } = require("child_process");
 const { once } = require("events");
-const { loadPlaywright, createRun, assert, assertEqual, SEED_THEME, UI_DIR } = require("./lib/harness");
+const { loadPlaywright, createRun, assert, assertEqual, pressTool, SEED_THEME, UI_DIR } = require("./lib/harness");
 const png = require("./lib/png");
 
 const APP = "file://" + path.join(UI_DIR, "index.html");
@@ -380,7 +380,7 @@ async function main() {
     await page.click("#set-btn");
     assert((await appears(page, "#set-menu")) && (await shown(page, "#video-anywhere")), "Make a video is not in Settings on another chat");
     await page.keyboard.press("Escape");
-    await page.click("#nr-pass");
+    await pressTool(page, "pass");
     await page.click("#set-btn");
     assert((await appears(page, "#set-menu")) && (await shown(page, "#video-anywhere")), "Make a video is not in Settings on the RichPass page");
     await page.keyboard.press("Escape");
@@ -564,7 +564,7 @@ async function main() {
     assertEqual([(await st(page)).state, await shown(page, "#set-menu")], ["rec", false], "Escape did not close Settings alone");
     await page.keyboard.press("Escape");
     assertEqual((await st(page)).state, "rec", "Escape stopped a recording");
-    await page.click("#nr-pass");
+    await pressTool(page, "pass");
     await page.mouse.move(820, 380, { steps: 12 });
     await painted(page, 12);
     assertEqual([(await st(page)).state, await shown(page, "#video-anywhere-stop")], ["rec", true], "the RichPass page ended the recording or has no Stop");

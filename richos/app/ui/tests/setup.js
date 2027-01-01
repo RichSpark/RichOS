@@ -2126,7 +2126,10 @@ async function main() {
     // Pointing at a tile shows where it lives: its rail item lights and is named.
     await page.hover('.suite-tile[data-tool="finder"]');
     assertEqual((await page.textContent(".suite-where")).trim(), "RichFinder lives here · ⌘K", "RichFinder's label");
-    assert(await page.evaluate(() => document.getElementById("nr-finder").classList.contains("suite-here")), "RichFinder's rail item is not lit");
+    assert(await page.evaluate(() => document.getElementById("nr-more").classList.contains("suite-here")), "the three dots, which hold RichFinder, are not lit");
+    await page.hover('.suite-tile[data-tool="cleaner"]');
+    assertEqual((await page.textContent(".suite-where")).trim(), "RichCleaner lives here", "RichCleaner's label");
+    assert(await page.evaluate(() => document.getElementById("nr-cleaner").classList.contains("suite-here")), "RichCleaner's rail item is not lit");
     // RichBrief has no rail item: its prompt instead.
     await page.hover('.suite-tile[data-tool="brief"]');
     assertEqual(await page.locator(".suite-where").count(), 0, "a rail label for RichBrief");

@@ -5087,6 +5087,8 @@ fn main() {
             chat_cache_host::set_keep_chat_alive,
             get_resources_view,
             set_resources_view,
+            get_sidebar_tools,
+            set_sidebar_tools,
             // --- My RichOS, under My Mac (CEO 2026-11-26, round 109) — appended ---
             my_richos_host::get_richos_monitor,
             my_richos_host::set_richos_monitor,
@@ -11718,6 +11720,19 @@ fn get_resources_view(state: State<AppState>) -> String {
 #[richos_command::command]
 fn set_resources_view(state: State<AppState>, view: String) -> Result<(), String> {
     state.config.lock().unwrap().set_resources_view(&view).map_err(|e| e.to_string())
+}
+
+/// The tools on the navigation rail and under its three dots, in the user's order (rounds 177 to
+/// 177.2). Empty while he never changed them.
+#[richos_command::command]
+fn get_sidebar_tools(state: State<AppState>) -> Vec<richos_core::config::SidebarTool> {
+    state.config.lock().unwrap().sidebar_tools()
+}
+
+/// Save what he chose in "Customize sidebar".
+#[richos_command::command]
+fn set_sidebar_tools(state: State<AppState>, tools: Vec<richos_core::config::SidebarTool>) -> Result<(), String> {
+    state.config.lock().unwrap().set_sidebar_tools(&tools).map_err(|e| format!("This order could not be saved: {e}."))
 }
 
 /// Persist the CEO's lighting. An unparseable string is REFUSED rather than coerced to the

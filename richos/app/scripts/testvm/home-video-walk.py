@@ -113,7 +113,11 @@ def read_back(file, out, tag):
     audio = next((s for s in probe['streams'] if s['codec_type'] == 'audio'), None)
     if not video and not audio:
         raise StepFailed(file.name + ' has neither a picture nor sound in it')
-    seconds = float(probe['format']['duration'])
+    if 'duration' in probe['format']:
+        seconds = float(probe['format']['duration'])
+    else:  # a WebM the webview recorded does not say how long it is: where its last packet stands
+        code, text, err = host(['ffprobe', '-v', 'error', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', file])
+        seconds = max(float(t) for t in re.findall(r'^[\d.]+', text, re.M))
     code, text, err = host(['ffmpeg', '-v', 'error', '-i', file, '-f', 'null', '-'])
     if code or err.strip():
         raise StepFailed(file.name + ' does not decode cleanly: ' + err[-300:])
@@ -256,8 +260,9 @@ class Walk(stages.Walk):
         time.sleep(2.5)  # the sheet has faded in and the video is playing
         return bool(self.button('Save video'))
 
-    def save(self, tag, typed=None):
-        """Save video, the Mac's own save window, Save. `typed` replaces the suggested name's stem."""
+    def save(self, tag, typed=None, keep=False):
+        """Save video, the Mac's own save window, Save. `typed` replaces the suggested name's stem;
+        `keep` leaves the video itself in `out`."""
         self.press('--title', 'Save video', '--role', 'AXButton')
         self.until(lambda: self.button('Save'), 20, "the Mac's save window did not open")
         time.sleep(1.5)
@@ -287,7 +292,10 @@ class Walk(stages.Walk):
         if code or not local.exists():
             raise StepFailed('could not pull ' + found + ': ' + text[-300:])
         result['read_back'] = read_back(local, self.out, tag)
-        local.unlink()  # the frames and the facts are the evidence; the video is made again by a run
+        if keep:
+            result['video'] = local.name
+        else:
+            local.unlink()  # the frames and the facts are the evidence; the video is made again by a run
         return result
 
     def voice(self):

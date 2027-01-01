@@ -422,7 +422,7 @@
   }
 
   // ---- where a tool lives ------------------------------------------------------------------
-  /// Its item in the navigation rail lights and is named; RichBrief, which has no item, shows the
+  /// Its item in the navigation rail lights and is named, or the three dots that hold it; RichBrief, which has no item, shows the
   /// prompt it brings when a call starts (meeting-panel.js draws the real one).
   function whereOff() {
     document.querySelectorAll(".suite-where, .suite-brief").forEach((n) => n.remove());
@@ -445,11 +445,14 @@
       document.body.appendChild(p);
       return;
     }
-    const item = document.getElementById(t.rail);
-    if (!item || item.hidden || !item.getClientRects().length) return;
+    const tool = document.getElementById(t.rail);
+    if (!tool || tool.hidden) return;
+    const seat = window.RichNavMore ? window.RichNavMore.seat(tool.dataset.item) : tool.dataset.item;
+    const item = document.getElementById("nr-" + seat);
+    if (!item || !item.getClientRects().length) return;
     item.classList.add("suite-here");
     const r = item.getBoundingClientRect();
-    const key = t.rail === "nr-finder" ? item.dataset.kbd : t.railKey;
+    const key = t.rail === "nr-finder" ? tool.dataset.kbd : t.railKey;
     const w = el("div", "suite-where", key ? t.where + " · " + key : t.where);
     w.setAttribute("aria-hidden", "true");
     w.style.top = r.top + r.height / 2 + "px";

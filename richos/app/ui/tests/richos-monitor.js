@@ -12,7 +12,7 @@
 // on asks once a second, the rail, the card, the details, light and dark contrast.
 "use strict";
 const path = require("path");
-const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, bootSettled, flushFrames } = require("./lib/harness");
+const { loadPlaywright, createRun, assert, assertEqual, UI_DIR, leaveHome, pressTool, bootSettled, flushFrames } = require("./lib/harness");
 const contrast = require("./lib/contrast");
 const APP = "file://" + path.join(UI_DIR, "index.html");
 
@@ -367,7 +367,7 @@ async function main() {
     // a press on a rail item goes where it goes: the details step aside for RichFinder
     await page.evaluate(() => window.RichosMonitor.openSheet("tokens"));
     await page.waitForFunction(() => window.RichosMonitor.state().sheet === "tokens");
-    await page.click("#nr-finder");
+    await pressTool(page, "finder");
     await page.waitForFunction(() => window.RichosMonitor.state().sheet === null);
     await page.keyboard.press("Escape");
     // ... for My Mac, and for Command-K

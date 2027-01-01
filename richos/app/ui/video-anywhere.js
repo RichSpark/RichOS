@@ -133,7 +133,58 @@ window.RichVideoAnywhere = (function () {
     } else return null;
     return p;
   }
-  function paintSvg(cx, e, alpha) {
+  // A LAYER of the size of one small piece, for what has to be cut out before it is drawn. Answers its
+  // context, with (0, 0) at the piece's own corner, in the window's measure.
+  var layers = {};
+  function layer(R, name, w, h) {
+    var c = layers[name] || (layers[name] = document.createElement("canvas"));
+    var k = R.cv.width / R.W;
+    c.width = Math.max(1, Math.ceil(w * k)); // a new width empties it
+    c.height = Math.max(1, Math.ceil(h * k));
+    var lc = c.getContext("2d");
+    lc.setTransform(k, 0, 0, k, 0, 0);
+    return lc;
+  }
+  function drawLayer(cx, R, lc, x, y) {
+    var k = R.cv.width / R.W;
+    cx.drawImage(lc.canvas, x, y, lc.canvas.width / k, lc.canvas.height / k);
+  }
+  function paintShape(cx, n, p2, ps) {
+    // `currentColor` is the shape's own ink, not the canvas's
+    var ink = function (v) {
+      return /^currentcolor$/i.test(v) ? ps.color : v;
+    };
+    if (ps.fill && ps.fill !== "none" && n.tagName.toLowerCase() !== "line") {
+      cx.fillStyle = ink(ps.fill);
+      cx.fill(p2, ps.fillRule === "evenodd" ? "evenodd" : "nonzero");
+    }
+    if (ps.stroke && ps.stroke !== "none") {
+      cx.strokeStyle = ink(ps.stroke);
+      cx.lineWidth = parseFloat(ps.strokeWidth) || 1;
+      cx.lineCap = ps.strokeLinecap || "butt";
+      cx.lineJoin = ps.strokeLinejoin || "miter";
+      cx.stroke(p2);
+    }
+  }
+  /// What a drawing's `mask` cuts out of a shape: the mask's black pieces (the gap between the two
+  /// speech bubbles of Chats, the line down the bug's back).
+  var BLACK = /^(#000(000)?|black|rgb\(0, 0, 0\))$/i;
+  function cutMask(lc, id) {
+    var mask = document.getElementById(id);
+    lc.globalCompositeOperation = "destination-out";
+    for (var c = mask && mask.firstElementChild; c; c = c.nextElementSibling) {
+      var cs = getComputedStyle(c);
+      var p = shapePath(c);
+      if (!p) continue;
+      if (BLACK.test(cs.fill)) lc.fill(p);
+      if (BLACK.test(cs.stroke)) {
+        lc.lineWidth = parseFloat(cs.strokeWidth) || 1;
+        lc.lineJoin = cs.strokeLinejoin || "miter";
+        lc.stroke(p);
+      }
+    }
+  }
+  function paintSvg(cx, e, alpha, R) {
     var r = e.getBoundingClientRect();
     if (!r.width || !r.height) return;
     cx.save();
@@ -154,26 +205,50 @@ window.RichVideoAnywhere = (function () {
       if (!p2 || !m) continue;
       var op = parseFloat(ps.opacity);
       cx.save();
-      cx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
       cx.globalAlpha = alpha * (isNaN(op) ? 1 : op);
-      // `currentColor` is the shape's own ink, not the canvas's
-      var ink = function (v) {
-        return /^currentcolor$/i.test(v) ? ps.color : v;
-      };
-      if (ps.fill && ps.fill !== "none" && n.tagName.toLowerCase() !== "line") {
-        cx.fillStyle = ink(ps.fill);
-        cx.fill(p2);
-      }
-      if (ps.stroke && ps.stroke !== "none") {
-        cx.strokeStyle = ink(ps.stroke);
-        cx.lineWidth = parseFloat(ps.strokeWidth) || 1;
-        cx.lineCap = ps.strokeLinecap || "butt";
-        cx.lineJoin = ps.strokeLinejoin || "miter";
-        cx.stroke(p2);
+      var held = n.closest("[mask]");
+      var cut = held && e.contains(held) ? /url\(["']?#([^"')]+)/.exec(held.getAttribute("mask")) : null;
+      if (cut) {
+        var lc = layer(R, "mask", r.width, r.height);
+        lc.translate(-r.left, -r.top);
+        lc.save();
+        lc.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+        paintShape(lc, n, p2, ps);
+        lc.restore();
+        var g = held.getScreenCTM();
+        lc.transform(g.a, g.b, g.c, g.d, g.e, g.f);
+        cutMask(lc, cut[1]);
+        drawLayer(cx, R, lc, r.left, r.top);
+      } else {
+        cx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+        paintShape(cx, n, p2, ps);
       }
       cx.restore();
     }
     cx.restore();
+  }
+  // AN ICON DRAWN AS A MASK (RichScribe's, `richscribe-glyph.css`): the element's own color, showing
+  // only where the drawing it carries is. Answers false for an element that is not one.
+  var drawings = new Map();
+  function paintMasked(cx, s, r, alpha, R) {
+    var m = /^url\("(data:image\/svg.*)"\)$/s.exec(s.maskImage || s.webkitMaskImage || "");
+    if (!m) return false;
+    var img = drawings.get(m[1]);
+    if (!img) {
+      img = new Image();
+      img.src = m[1].replace(/\\(.)/g, "$1");
+      drawings.set(m[1], img);
+    }
+    if (!img.complete || !img.naturalWidth) return true;
+    var lc = layer(R, "icon", r.width, r.height);
+    var side = Math.min(r.width, r.height); // every such icon is square: `center / contain`
+    lc.drawImage(img, (r.width - side) / 2, (r.height - side) / 2, side, side);
+    lc.globalCompositeOperation = "source-in";
+    lc.fillStyle = s.backgroundColor;
+    lc.fillRect(0, 0, r.width, r.height);
+    cx.globalAlpha = alpha;
+    drawLayer(cx, R, lc, r.left, r.top);
+    return true;
   }
   function setFont(cx, s) {
     cx.font = s.fontStyle + " " + s.fontWeight + " " + s.fontSize + " " + s.fontFamily;
@@ -283,6 +358,18 @@ window.RichVideoAnywhere = (function () {
       }
     }
     if (native) cx.letterSpacing = "0px";
+    // THE LINE UNDER A LINK, on each line of it that shows
+    if (/underline/.test(s.textDecorationLine)) {
+      range.selectNodeContents(node);
+      var fm = cx.measureText("x");
+      var thick = parseFloat(s.textDecorationThickness) || Math.max(1, parseFloat(s.fontSize) / 16);
+      var gap = parseFloat(s.textUnderlineOffset) || thick;
+      cx.fillStyle = CLEAR.test(s.textDecorationColor) ? cx.fillStyle : s.textDecorationColor;
+      for (var ul of boxes(range)) {
+        var fh = fm.fontBoundingBoxAscent + fm.fontBoundingBoxDescent;
+        cx.fillRect(ul.left, Math.round(ul.top + (ul.height - fh) / 2 + fm.fontBoundingBoxAscent + gap), ul.width, thick);
+      }
+    }
   }
   // THE COLOR OF A PLACEHOLDER, read off its field (`--placeholder-ink`, `style.css`), where the app
   // says it for every placeholder it colors. It cannot be asked of the placeholder itself: the
@@ -505,7 +592,40 @@ window.RichVideoAnywhere = (function () {
     }
   }
   var RING = /^(rgba?\([^)]+\)) 0px 0px 0px (\d+(?:\.\d+)?)px inset$/;
-  var SHADOW = /^(rgba?\([^)]+\)) (-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px (-?[\d.]+)px/;
+  var SHADOW = /^(\w+\([^)]+\)) (-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px (-?[\d.]+)px$/;
+  /// A plate's shadows, last first, as the page lays them: each the plate's own shape, grown or pulled
+  /// in by its spread, moved and blurred. One that is not blurred is a ring round the plate.
+  function paintShadows(cx, s, r, rad, R) {
+    if (!s.boxShadow || s.boxShadow === "none") return;
+    var all = s.boxShadow.split(/, (?![^(]*\))/);
+    var k = R.cv.width / R.W;
+    for (var i = all.length - 1; i >= 0; i--) {
+      var sh = SHADOW.exec(all[i]); // one inside the plate (`inset`) is not one of these
+      if (!sh || CLEAR.test(sh[1])) continue;
+      var dx = parseFloat(sh[2]), dy = parseFloat(sh[3]), blur = parseFloat(sh[4]), grow = parseFloat(sh[5]);
+      if (!blur && !dx && !dy) {
+        if (!(grow > 0)) continue;
+        plate(cx, r.left - grow / 2, r.top - grow / 2, r.width + grow, r.height + grow, rad ? rad + grow / 2 : 0);
+        cx.strokeStyle = sh[1];
+        cx.lineWidth = grow;
+        cx.stroke();
+      } else if (r.width > 30 && r.width + 2 * grow > 0 && r.height + 2 * grow > 0) {
+        // the shape itself stands outside the picture, so only its shadow is drawn
+        var away = 2 * R.W;
+        cx.shadowColor = sh[1];
+        cx.shadowOffsetX = (dx + away) * k;
+        cx.shadowOffsetY = dy * k;
+        cx.shadowBlur = blur * k;
+        plate(cx, r.left - grow - away, r.top - grow, r.width + 2 * grow, r.height + 2 * grow, Math.max(0, rad + grow));
+        cx.fillStyle = "#000";
+        cx.fill();
+        cx.shadowBlur = 0;
+        cx.shadowOffsetX = 0;
+        cx.shadowOffsetY = 0;
+        cx.shadowColor = "transparent";
+      }
+    }
+  }
   var SIDES = ["Top", "Right", "Bottom", "Left"];
   // A tooltip can paint over later DOM siblings or escape the app's clipping box.
   // Queue it in its enclosing paint layer, using the computed CSS z-index.
@@ -535,6 +655,11 @@ window.RichVideoAnywhere = (function () {
     return { byOwner: byOwner, lifted: lifted };
   }
 
+  /// How high the page lifts an element over its neighbors: 0 when it does not.
+  function stacked(e) {
+    var s = getComputedStyle(e);
+    return s.position === "static" ? 0 : Number(s.zIndex) || 0; // "auto" is no number
+  }
   function paintOrder(p, q) {
     if (p.z !== q.z) return p.z - q.z;
     if (p.e === q.e) return 0;
@@ -578,7 +703,7 @@ window.RichVideoAnywhere = (function () {
     // a whole piece that is off the window (a scrolled-away message, a panel pushed aside)
     if (r.width > 0 && r.height > 0 && (r.bottom <= 0 || r.top >= H || r.right <= 0 || r.left >= W)) return;
     if (e.namespaceURI === NS) {
-      if (seen && e.tagName.toLowerCase() === "svg") paintSvg(cx, e, a);
+      if (seen && e.tagName.toLowerCase() === "svg") paintSvg(cx, e, a, R);
       return;
     }
     R.nodes++;
@@ -601,24 +726,11 @@ window.RichVideoAnywhere = (function () {
     if (seen && r.width > 0 && r.height > 0) {
       var bg = s.backgroundColor;
       cx.globalAlpha = a;
-      if (!CLEAR.test(bg)) {
-        // a plate's own shadow: its first one, as the page gives it (a pulled-in shadow is drawn softer)
-        var sh = r.width > 30 ? SHADOW.exec(s.boxShadow || "") : null;
-        if (sh && parseFloat(sh[4]) > 0 && !/inset/.test(s.boxShadow.split(/,(?![^(]*\))/)[0])) {
-          var k = R.cv.width / R.W;
-          var pull = parseFloat(sh[5]) < 0 ? 0.55 : 1;
-          cx.shadowColor = sh[1];
-          cx.shadowOffsetX = parseFloat(sh[2]) * k;
-          cx.shadowOffsetY = parseFloat(sh[3]) * k * pull;
-          cx.shadowBlur = parseFloat(sh[4]) * k * pull;
-        }
+      paintShadows(cx, s, r, rad, R);
+      if (!CLEAR.test(bg) && !paintMasked(cx, s, r, a, R)) {
         plate(cx, r.left, r.top, r.width, r.height, rad);
         cx.fillStyle = bg;
         cx.fill();
-        cx.shadowBlur = 0;
-        cx.shadowOffsetX = 0;
-        cx.shadowOffsetY = 0;
-        cx.shadowColor = "transparent";
       }
       if (tag === "IMG") {
         if (readable(e)) {
@@ -698,12 +810,21 @@ window.RichVideoAnywhere = (function () {
     // 2026-11-17, Settings' "By month": "a transparent overlay appears with the text that's
     // normally hidden").
     var shut = tag === "DETAILS" && !e.open;
+    // WHAT THE PAGE RAISES OVER ITS NEIGHBORS (a `z-index`) is painted after them: the navigation bar
+    // over the shade of Customize sidebar, the row he drags over the other rows.
+    var raised = [];
     if (tag !== "TEXTAREA" && tag !== "SELECT") {
       for (var c = e.firstChild; c; c = c.nextSibling) {
         if (c.nodeType === 3) {
           if (seen && !shut) paintText(cx, c, s, a, R);
-        } else if (c.nodeType === 1 && (!shut || c.tagName === "SUMMARY")) paintDom(cx, c, a, R);
+        } else if (c.nodeType === 1 && (!shut || c.tagName === "SUMMARY")) {
+          var z = c.namespaceURI === NS || R.tips.lifted.has(c) ? 0 : stacked(c);
+          if (z > 0) raised.push({ e: c, z: z });
+          else paintDom(cx, c, a, R);
+        }
       }
+      raised.sort(paintOrder);
+      for (var up of raised) paintDom(cx, up.e, a, R);
     }
     if (seen && kinds.indexOf("::after") >= 0 && !clip) paintPseudo(cx, e, s, r, a, "::after", R);
     var tips = R.tips.byOwner.get(e);
@@ -714,6 +835,16 @@ window.RichVideoAnywhere = (function () {
     if (clip) {
       cx.restore();
       if (seen && kinds.indexOf("::after") >= 0) paintPseudo(cx, e, s, r, a, "::after", R);
+    }
+    // the ring round the control the keyboard is on
+    var ow = s.outlineStyle === "solid" ? parseFloat(s.outlineWidth) || 0 : 0;
+    if (seen && ow > 0 && r.width > 0 && !CLEAR.test(s.outlineColor)) {
+      var out = (parseFloat(s.outlineOffset) || 0) + ow / 2;
+      plate(cx, r.left - out, r.top - out, r.width + 2 * out, r.height + 2 * out, Math.max(0, rad && rad + out));
+      cx.globalAlpha = a;
+      cx.strokeStyle = s.outlineColor;
+      cx.lineWidth = ow;
+      cx.stroke();
     }
     R.inHome = wasHome;
   }
@@ -849,6 +980,7 @@ window.RichVideoAnywhere = (function () {
     var k = R.cv.width / R.W;
     cx.setTransform(1, 0, 0, 1, 0, 0);
     cx.globalAlpha = 1;
+    cx.imageSmoothingQuality = "high"; // an app icon made smaller keeps its smooth edge
     var ground = getComputedStyle(document.documentElement).getPropertyValue("--ground").trim() || "#0c1322";
     cx.fillStyle = ground;
     cx.fillRect(0, 0, R.cv.width, R.cv.height);

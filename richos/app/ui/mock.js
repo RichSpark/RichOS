@@ -230,7 +230,7 @@
     // `oxford_comma` stands in for config.rs's Oxford comma setting: absent reads as off (CEO, 2026-10-19).
     // `resources_view` stands in for config.rs's resources square view: absent reads as Ink (round 47).
     // `show_context_meter` stands in for config.rs's context meter switch: absent reads as off (CEO, 2026-11-16).
-    const fresh = { theme: "system", font_scale: 100, user_name: null, rich_model: "fable", stu_model: "fable", oxford_comma: false, show_swearmeter: false, show_context_meter: false, show_richos_monitor: false, resources_view: "ink", lease_effort: null }; // `show_richos_monitor`: config.rs's My RichOS switch, absent reads as off (round 109) // ROUND 86: lease_effort, each row's effort per model (absent reads as the defaults)
+    const fresh = { theme: "system", font_scale: 100, user_name: null, rich_model: "fable", stu_model: "fable", oxford_comma: false, show_swearmeter: false, show_context_meter: false, show_richos_monitor: false, resources_view: "ink", sidebar_tools: [], lease_effort: null }; // `show_richos_monitor`: config.rs's My RichOS switch, absent reads as off (round 109) // ROUND 86: lease_effort, each row's effort per model (absent reads as the defaults)
     try {
       const raw = window.localStorage.getItem(MOCK_CONFIG_KEY);
       if (!raw) return fresh;
@@ -247,6 +247,7 @@
         show_context_meter: parsed.show_context_meter === true,
         show_richos_monitor: parsed.show_richos_monitor === true,
         resources_view: parsed.resources_view === "readout" ? "readout" : "ink",
+        sidebar_tools: Array.isArray(parsed.sidebar_tools) ? parsed.sidebar_tools : [],
         lease_effort: parsed.lease_effort && typeof parsed.lease_effort === "object" ? parsed.lease_effort : null,
         lease_chosen: Array.isArray(parsed.lease_chosen) ? parsed.lease_chosen : [],
       };
@@ -3837,6 +3838,14 @@
         // figures are `window.__RICHOS_MOCK_MONITOR__` (an answer, or a function of the request)
         // when a suite gives one; otherwise nothing has been used and memory is being measured.
         // `window.__richosMonitorReads` counts the reads, so "off runs nothing" can be measured.
+        // The tools on the navigation rail (`config.rs`, rounds 177 to 177.2): none saved reads as
+        // never changed.
+        case "get_sidebar_tools":
+          return structuredClone(mockConfig.sidebar_tools);
+        case "set_sidebar_tools":
+          mockConfig.sidebar_tools = structuredClone(args.tools);
+          persistMockConfig();
+          return null;
         case "get_richos_monitor":
           return mockConfig.show_richos_monitor;
         case "set_richos_monitor":

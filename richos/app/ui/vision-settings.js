@@ -33,8 +33,14 @@
     now = state;
     clearTimeout(runsOut);
     if (now.seconds > 0) runsOut = setTimeout(read, now.seconds * 1000 + 500);
-    if (!registered) { registered = true; settings.registerVision({ open, paint, onOpen: read }); }
+    if (!registered) {
+      registered = true;
+      settings.registerVision({ open, paint, onOpen: read });
+      document.getElementById("nr-vision").hidden = false;
+    }
     paint();
+    // RichVision's own page shows the same (`tool-pages.js`).
+    window.dispatchEvent(new CustomEvent("richos:vision-allowed", { detail: now }));
   }
 
   function build() {
@@ -107,6 +113,7 @@
     $("set-btn")?.focus();
   }
 
+  window.RichVisionSettings = { FORMS, read };
   bridge.listen?.("rich://vision-allowed", read);
   read();
 })();

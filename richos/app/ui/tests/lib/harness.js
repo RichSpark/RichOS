@@ -1508,6 +1508,14 @@ async function leaveSplash(page) {
   return outcome;
 }
 
+/// Opens a tool as a person does: by its item on the navigation rail or, when the three dots hold
+/// it, by its line in their menu (rounds 177 to 177.2).
+async function pressTool(page, k) {
+  if (await page.locator("#nr-" + k).isVisible()) return page.click("#nr-" + k);
+  await page.click("#nr-more");
+  await page.click('.nr-menu-item[data-k="' + k + '"]');
+}
+
 async function leaveHome(page) {
   // The curtain first: it is ABOVE the home screen, and `RichHome.hide()` deliberately keeps
   // §15's always-dark clamp raised while it is still up (`home.js`'s `splashStillUp`). Clearing
@@ -1882,6 +1890,7 @@ module.exports = {
   openFixture,
   paintedGround,
   leaveHome,
+  pressTool,
   leaveSplash,
   awaitSettled,
   parkPointer,

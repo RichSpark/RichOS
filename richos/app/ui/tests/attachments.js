@@ -20,7 +20,7 @@ const fs = require("fs");
 const path = require("path");
 const {
   loadPlaywright,
-  leaveHome,
+  leaveHome, pressTool,
   bootSettled,
   openThread,
   createRun,
@@ -632,7 +632,7 @@ async function main() {
     for (const place of ["richfiles", "pass", "home"]) {
       // A fresh page for each drag: a notice from the last drop must not count.
       const page = await openApp(browser, { preset: { richFiles: true } });
-      await page.click("#nr-" + place);
+      await pressTool(page, place);
       await page.evaluate(() => window.__RICHOS_MOCK__.dragOver(true));
       const notice = page.locator("#bug-toast");
       if (place === "richfiles" || place === "home") {
