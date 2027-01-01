@@ -122,13 +122,17 @@ fi
 WORK="$(mktemp -d "$CACHE/run.XXXXXX")"
 CREATED=()
 udid=""
-# However the run ends: every simulator this run leased is shut down, and the work
-# directory removed. Inline, as in native-ios-app.test.sh, so no trap-only function trips SC2329.
+# Always release leases. An interruption between devices can enter EXIT with rc=0.
+# Only a verified suite retires its last-work pointer and lets us discard its bundles.
 trap 'rc=$?; for udid in "${CREATED[@]:-}"; do
   [ -n "$udid" ] || continue
   python3 "$ROOT/richos/engine/scripts/lib/testdevices.py" release-ios --id "$udid" --owner-pid $$ --if-ours >/dev/null || rc=1
 done
-if [ "$rc" -eq 0 ]; then rm -rf "$WORK"; else echo "native-ios-ui: failure evidence retained at $WORK"; fi' EXIT
+if [ "$rc" -eq 0 ] && ! grep -Fxq "$WORK" "$CACHE/last-work.txt" 2>/dev/null; then
+  rm -rf "$WORK"
+else
+  echo "native-ios-ui: retry evidence retained at $WORK"
+fi' EXIT
 
 # ------------------------------------------------------------------------------------------------
 # 1. Headless. The core, its fixtures and the app's Foundation-only screen sources compile into one
