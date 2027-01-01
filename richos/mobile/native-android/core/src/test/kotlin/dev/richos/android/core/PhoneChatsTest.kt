@@ -236,6 +236,47 @@ class PhoneChatsTest {
         assertEquals("thr_catalog", core.state.selectedThreadId)
     }
 
+    @Test fun leavingAnEmptyNewChatKeepsTheLastChatForSharing() = runTest {
+        val dev = DevRuntime.create()
+        val core = dev.core
+        core.openLease()
+        core.dispatch(Action.SelectThread("thr_catalog"))
+        assertEquals("thr_catalog", core.dispatch(Action.ShowChats).shareDestination?.id)
+        core.dispatch(Action.NewChat(null))
+        dev.execute(DevRequest.Restart)
+        assertEquals("thr_catalog", dev.core.dispatch(Action.ShowChats).shareDestination?.id)
+    }
+
+    @Test fun leavingJustSpacesDoesNotKeepADiscardedChatDraft() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        val local = core.dispatch(Action.NewChat(null)).selectedThreadId
+        core.dispatch(Action.Compose("  "))
+        val list = core.dispatch(Action.ShowChats)
+        assertEquals("thr_lease", list.shareDestination?.id)
+        assertFalse(local in list.chats.drafts)
+    }
+
+    @Test fun anEmptyNewChatCannotRestoreAChatTheMacRemoved() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        core.dispatch(Action.NewChat("den"))
+        core.event("chats", """{"gone":["thr_lease"]}""")
+        assertNull(core.dispatch(Action.ShowChats).shareDestination)
+        assertTrue(core.state.shareChats.any { it.id == "thr_catalog" })
+    }
+
+    @Test fun aDraftOrWaitingFirstMessageRemainsTheDestinationFromTheList() = runTest {
+        val core = DevRuntime.create().core
+        core.openLease()
+        val local = core.dispatch(Action.NewChat("den")).selectedThreadId
+        core.dispatch(Action.Compose("First"))
+        assertEquals(local, core.dispatch(Action.ShowChats).shareDestination?.id)
+        core.dispatch(Action.SelectThread(local!!))
+        core.dispatch(Action.Send)
+        assertEquals(local, core.dispatch(Action.ShowChats).shareDestination?.id)
+    }
+
     @Test fun aMissingOrArchivedChatDoesNotChooseAnotherDestination() = runTest {
         val core = DevRuntime.create().core
         core.openLease()

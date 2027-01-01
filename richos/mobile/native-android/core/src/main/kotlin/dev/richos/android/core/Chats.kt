@@ -53,6 +53,8 @@ data class Chats(
     val drafts: Map<String, Draft> = emptyMap(),
     // For queued messages and sheets still addressing a recently accepted draft.
     val destinations: Map<String, String> = emptyMap(),
+    // Back from an empty New chat restores the previous selection, even across a restart.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val beforeNewChat: String? = null,
 )
 
 @Serializable
@@ -133,7 +135,8 @@ internal fun Session.openThread(id: String?): Session {
     return copy(
         streamCursor = if ("chats" in capabilities) null else streamCursor,
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
-        chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id),
+        chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id,
+            beforeNewChat = old.takeIf { id?.startsWith(LOCAL) == true }),
     )
 }
 

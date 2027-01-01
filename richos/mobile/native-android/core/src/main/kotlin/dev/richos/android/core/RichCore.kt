@@ -311,9 +311,14 @@ class RichCore private constructor(
         }
         Action.ShowChats -> mutex.withLock {
             leaveChat()
-            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isEmpty() &&
+            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isBlank() &&
                 session.pendingAttachments.isEmpty() && session.keptRecordings.none { it.threadId == session.selectedThreadId } }
-            val next = if (empty == null) session else session.openThread(null).copy(threads = session.threads.filterNot { it.id == empty })
+            val next = if (empty == null) session else {
+                val previous = session.chats.beforeNewChat?.let { session.chats.destinations[it] ?: it }
+                val back = session.threads.find { it.id == previous && !it.archived }
+                session.copy(draft = "", readingAnchor = null).openThread(back?.id)
+                    .copy(threads = session.threads.filterNot { it.id == empty })
+            }
             commit(next.copy(chats = next.chats.copy(list = true)))
         }
         is Action.NewChat -> mutex.withLock {
