@@ -212,8 +212,6 @@ data class AppState(
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val chats: Chats = Chats(),
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val cachedChats: Set<String> = emptySet(),
-    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val previews: Map<String, String> = emptyMap(),
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val pictures: Map<String, String> = emptyMap(),
@@ -318,9 +316,6 @@ data class AppState(
     companion object {
         fun of(session: Session, outbox: List<OutboxItem>, dueInMs: Long?, lastSend: SendReport?, connection: ConnectionState = ConnectionState()) = AppState(
             chats = session.chats,
-            // A snapshot or history page records its older boundary, even when false.
-            // A lone live row is readable but cannot stand for a saved page.
-            cachedChats = if (session.chats.enabled) session.olderAvailable.keys else emptySet(),
             threads = session.threads,
             selectedThreadId = session.selectedThreadId,
             draft = session.draft,

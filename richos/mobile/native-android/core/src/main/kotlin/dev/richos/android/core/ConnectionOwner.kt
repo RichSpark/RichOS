@@ -151,7 +151,10 @@ class ConnectionOwner(
             } else {
                 core.foregrounded()
                 core.dispatch(Action.Health(phoneOnline = true))
-                if (identity != null) connect(deliveryScope)
+                if (identity != null) coroutineScope {
+                    launch { core.refreshChats(onStorageFailure) }
+                    connect(deliveryScope)
+                }
             }
             } catch (failure: IOException) {
                 onStorageFailure(failure)
@@ -417,9 +420,8 @@ class ConnectionOwner(
          */
         fun eventsPath(state: AppState, resnapshot: Boolean = false): String {
             val thread = state.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
-            val needRecent = "chats" in state.capabilities && (state.cachedChats.isEmpty() ||
-                state.threads.filter { !it.local && !it.archived && it.id != thread }.sortedByDescending { it.lastAt }
-                    .take(20).any { it.id !in state.cachedChats })
+            val needRecent = "chats" in state.capabilities && (state.threads.isEmpty() ||
+                state.threads.recentChats().any { it.id != thread && it.id !in state.chats.loaded })
             val query = listOfNotNull(thread?.let { "thread_id=${Signing.encodeURIComponent(it)}" },
                 "recent=20".takeIf { needRecent })
             val base = "/api/events" + if (query.isEmpty()) "" else "?" + query.joinToString("&")

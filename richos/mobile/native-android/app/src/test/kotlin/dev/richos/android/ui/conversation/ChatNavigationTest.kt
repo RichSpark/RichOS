@@ -106,7 +106,7 @@ class ChatNavigationTest {
         val pending = OutboxItem(clientId = "waiting", threadId = "lease", kind = "text", text = "Ready",
             state = OutboxState.WAITING, attempts = 0, queuedAt = "2026-12-29T15:12:00.000Z")
         compose.runOnIdle {
-            screen = screen!!.copy(online = false, cachedChats = emptySet(), lastSend = null,
+            screen = screen!!.copy(online = false, chats = screen!!.chats.copy(loaded = emptySet()), lastSend = null,
                 outbox = listOf(pending, pending.copy(clientId = "other", threadId = "order")))
         }
         compose.onNodeWithText("Try now").assertIsDisplayed()
@@ -119,7 +119,7 @@ class ChatNavigationTest {
     @Test fun uncachedChatExplanationIsCenteredAboveTheComposer() {
         show()
         compose.onNodeWithText("Lease renewal").performClick()
-        compose.runOnIdle { screen = screen!!.copy(online = false, cachedChats = emptySet()) }
+        compose.runOnIdle { screen = screen!!.copy(online = false, chats = screen!!.chats.copy(loaded = emptySet())) }
         val title = compose.onNodeWithText("Not on this phone yet").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val body = compose.onNodeWithText("This chat opens", substring = true).fetchSemanticsNode().boundsInRoot
         val screenHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height

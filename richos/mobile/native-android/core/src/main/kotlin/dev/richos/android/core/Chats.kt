@@ -47,6 +47,8 @@ data class Chats(
     val enabled: Boolean = false,
     val list: Boolean = false,
     val companies: List<Company> = emptyList(),
+    // A missing mark means due. Keep the words readable until the whole page arrives.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val loaded: Set<String> = emptySet(),
     val drafts: Map<String, Draft> = emptyMap(),
     // Only while another message for the provisional chat is still in the outbox.
     val destinations: Map<String, String> = emptyMap(),
@@ -66,22 +68,27 @@ internal data class Recent(@SerialName("thread_id") val thread: String, val mess
 val AppState.currentChat get() = threads.find { it.id == selectedThreadId }
 val AppState.newChat get() = currentChat?.local == true && outbox.none { it.threadId == selectedThreadId }
 val AppState.missingHistory get() = chats.enabled && !chats.list && currentChat?.local == false &&
-    selectedThreadId !in cachedChats && sent.isEmpty()
+    selectedThreadId !in chats.loaded && messages.isEmpty() && sent.isEmpty()
 
-/** Only the open chat asks. Both timestamps come from the Mac in UTC with milliseconds. */
-val AppState.newestPageRequest: Action.RefreshChat?
-    get() {
-        if (!online || chats.list) return null
-        val chat = currentChat?.takeUnless { it.local } ?: return null
-        if (!missingHistory) {
-            if ("chats" !in capabilities) return null
-            val at = chat.lastAt ?: return null
-            val saved = messages.lastOrNull()?.createdAt
-            if (saved == null && chat.lastWords.isNullOrEmpty()) return null
-            if (saved != null && saved >= at) return null
-        }
-        return Action.RefreshChat(chat.id)
-    }
+internal fun List<ConversationThread>.recentChats() = filter { !it.local && !it.archived && it.laterUntil == null }
+    .sortedByDescending { it.lastAt }.take(20)
+
+internal fun Session.dueChats(): Set<String> {
+    if (!online || !paired || !chats.enabled) return emptySet()
+    val open = selectedThreadId?.takeUnless { chats.list || it.startsWith(LOCAL) }
+    val recent = if ("chats" in capabilities) threads.recentChats() else emptyList()
+    return (setOfNotNull(open) + recent.map { it.id }) - chats.loaded
+}
+
+internal fun Session.due(id: String) = if (id !in chats.loaded) this else copy(chats = chats.copy(loaded = chats.loaded - id))
+
+internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
+    if (rows.any { it.threadId != id }) return this
+    val complete = rows.lastOrNull { it.role == "rich" }?.complete != false
+    if (!hello && !complete) return due(id)
+    return copy(cache = cache + (id to rows), olderAvailable = olderAvailable + (id to more),
+        chats = chats.copy(loaded = if (complete) chats.loaded + id else chats.loaded - id))
+}
 
 fun AppState.chatList(company: String?, search: String?, now: Long): List<ConversationThread> {
     val term = search?.trim().orEmpty()
@@ -97,23 +104,29 @@ internal fun Session.openThread(id: String?): Session {
     val held = Draft(draft, pendingAttachments, readingAnchor)
     var drafts = chats.drafts
     if (old != null) drafts = if (held == Draft()) drafts - old else drafts + (old to held)
+    val leaving = if (old != null && cache[old]?.lastOrNull { it.role == "rich" }?.complete == false) due(old) else this
     val entering = drafts[id] ?: Draft()
     return copy(
         selectedThreadId = id, draft = entering.text, pendingAttachments = entering.files, readingAnchor = entering.anchor,
-        chats = chats.copy(list = false, drafts = if (id == null) drafts else drafts - id),
+        chats = leaving.chats.copy(list = false, drafts = if (id == null) drafts else drafts - id),
     )
 }
 
 internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session {
     val incoming = change.chats.associateBy { it.id }
     val gone = if (replace) threads.filter { !it.local && it.id !in incoming }.map { it.id }.toSet() else change.gone.toSet()
+    val previous = threads.associate { it.id to it.lastAt }
+    val loaded = chats.loaded.filterTo(mutableSetOf()) { id ->
+        id !in gone && id in cache && (id == selectedThreadId ||
+            incoming[id]?.lastAt.orEmpty() <= previous[id].orEmpty() && cache[id]?.lastOrNull { it.role == "rich" }?.complete != false)
+    }
     val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values
     val removed = selectedThreadId in gone
     val base = if (removed) openThread(null) else this
     return base.copy(
         threads = entries.sortedWith(order),
         chats = base.chats.copy(enabled = true, list = removed || chats.list, companies = change.companies ?: chats.companies,
-            drafts = base.chats.drafts - gone),
+            loaded = loaded, drafts = base.chats.drafts - gone),
         cache = cache - gone, olderAvailable = olderAvailable - gone,
         sent = sent.filterNot { it.threadId in gone }, echoes = echoes.filterNot { it.threadId in gone },
     )

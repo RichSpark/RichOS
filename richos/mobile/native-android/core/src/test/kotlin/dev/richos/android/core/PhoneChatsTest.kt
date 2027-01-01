@@ -4,7 +4,10 @@ import dev.richos.android.core.dev.DevRequest
 import dev.richos.android.core.dev.DevRuntime
 import dev.richos.android.core.dev.TransportMode
 import java.io.File
-import kotlinx.coroutines.test.runTest
+import dev.richos.android.core.dev.Fixtures
+import dev.richos.android.core.protocol.Row
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -113,8 +116,14 @@ class PhoneChatsTest {
 
     private suspend fun RichCore.event(name: String, json: String) = frame(name, Json.parseToJsonElement(json))
 
+    private suspend fun withReply(thread: String, text: String): RichCore {
+        val doc = Fixtures.fixture("offline")
+        val rows = listOf(Row("reply", thread, 1, "rich", text = text))
+        return DevRuntime.create(doc.copy(mac = doc.mac.copy(history = mapOf(thread to rows)))).core
+    }
+
     @Test fun replyFinishesBehindAnUnsentNewChat() = runTest {
-        val core = DevRuntime.create().core
+        val core = withReply("thr_lease", "Unit 4B")
         core.openLease()
         core.dispatch(Action.Network(true))
         core.event("message", """{"id":"reply","thread_id":"thr_lease","cursor":11,"role":"rich","complete":false}""")
@@ -124,6 +133,9 @@ class PhoneChatsTest {
         core.event("message", """{"id":"reply","thread_id":"thr_lease","cursor":11,"role":"rich","text":"Unit 4B","complete":true}""")
         assertTrue(Transcript.of(core.state).isEmpty())
         assertEquals("draft", core.state.draft)
+        val pages = launch { core.refreshChats() }
+        testScheduler.advanceUntilIdle()
+        pages.cancel()
         val lease = core.dispatch(Action.SelectThread("thr_lease"))
         assertEquals("Unit 4B", Transcript.of(lease).single().text)
         assertTrue(lease.messages.single().complete)
@@ -164,12 +176,15 @@ class PhoneChatsTest {
     }
 
     @Test fun anotherChatsLiveReplyIsThereWhenOpenedOffline() = runTest {
-        val core = DevRuntime.create().core
+        val core = withReply("thr_catalog", "Delivered.")
         core.openLease()
         core.dispatch(Action.Network(true))
         core.frame("recent", vectors.getValue("recent").jsonObject.getValue("frame").jsonObject.getValue("data"))
         core.event("message", """{"id":"reply","thread_id":"thr_catalog","cursor":13,"role":"rich","text":"Delivered."}""")
         core.event("chats", """{"chats":[{"id":"thr_catalog","title":"Spring catalog reorder","company_id":"north","last_at":"2026-12-29T16:00:00Z","last_words":"Delivered.","state":"new"}]}""")
+        val pages = launch { core.refreshChats() }
+        testScheduler.advanceUntilIdle()
+        pages.cancel()
         core.dispatch(Action.Network(false))
         assertTrue(Transcript.of(core.state).isEmpty())
         val catalog = core.dispatch(Action.SelectThread("thr_catalog"))
