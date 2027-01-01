@@ -147,3 +147,93 @@ extension MacJob {
         return Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 }
+
+/// Only the list the sheet can display. No transcript, mutable draft or outbox bodies.
+public struct ShareDirectory: Codable, Equatable, Sendable {
+    public var companies: [Company]
+    public var chats: [Chat]
+    public var local: [Chat]
+    public var lastID: String?
+    public var waiting: Set<String>
+
+    public struct Destination: Equatable, Sendable {
+        public var id: String?
+        public var title: String
+        public var companyID: String?
+        public var companyName: String
+        public var local: Bool
+        public var startsChat: Bool
+        public var canSend: Bool { local ? companyID?.isEmpty == false : id?.isEmpty == false }
+    }
+
+    /// Shares made since the app last wrote the list, oldest first. Only a receipt
+    /// for the last open draft may replace its local ID with a Mac thread.
+    public mutating func includeShare(id: String, company: String?, created: String?, waiting pending: Bool, at: Int64) {
+        let thread = created ?? id
+        if pending { waiting.insert(thread) }
+        guard let company, let name = companies.first(where: { $0.id == company })?.name else { return }
+        var entry = local.first { $0.id == id } ?? Chat(id: id, title: "New chat", titled: false)
+        entry.company_id = company
+        entry.company = name
+        entry.last_at = ConversationReducer.isoMillis(at)
+        local.removeAll { $0.id == id }
+        if let created {
+            if lastID == id { lastID = created }
+            entry.id = created
+            if !chats.contains(where: { $0.id == created }) { chats.append(entry) }
+        } else {
+            local.append(entry)
+        }
+    }
+
+    public var destination: Destination {
+        guard let lastID, let chat = (local + chats).first(where: { $0.id == lastID && $0.visible }) else {
+            return newChat(in: nil)
+        }
+        return address(chat)
+    }
+
+    public func address(_ chat: Chat) -> Destination {
+        let draft = local.contains { $0.id == chat.id }
+        return Destination(id: chat.id, title: chat.name, companyID: chat.company_id,
+                           companyName: draft && chat.company_id == nil ? "Choose a company" : chat.companyName,
+                           local: draft, startsChat: draft && chat.last_at == nil)
+    }
+
+    public func newChat(in id: String?, draft: String? = nil) -> Destination {
+        let company = companies.count == 1 && id == nil ? companies.first : companies.first { $0.id == id }
+        return Destination(id: draft, title: "New chat", companyID: company?.id,
+                           companyName: company?.name ?? "Choose a company", local: true, startsChat: true)
+    }
+
+    /// Check only the address shown on the sheet. An answer in another chat
+    /// while the user writes a caption must not make them share again.
+    public func stillAddresses(_ target: Destination) -> Bool {
+        guard target.canSend else { return false }
+        if !target.local {
+            return chats.contains { $0.id == target.id && $0.company_id == target.companyID }
+        }
+        guard companies.contains(where: { $0.id == target.companyID }) else { return false }
+        guard let id = target.id else { return true }
+        guard let draft = local.first(where: { $0.id == id }) else { return false }
+        return (draft.company_id == nil || draft.company_id == target.companyID)
+            && (draft.last_at == nil) == target.startsChat
+    }
+
+    public func list(company: String?, search: String?) -> [Chat] {
+        var book = ChatBook()
+        book.chats = chats
+        book.local = local
+        book.filter = search == nil ? company : nil
+        let rows = book.list(search: search ?? "")
+        return search == nil ? rows : rows.sorted { ($0.last_at ?? "") > ($1.last_at ?? "") }
+    }
+}
+
+extension AppState {
+    public var shareDirectory: ShareDirectory? {
+        guard let book, book.canCreate else { return nil }
+        return ShareDirectory(companies: book.companies, chats: book.chats, local: book.local,
+                              lastID: chatID, waiting: outbox.isEmpty ? [] : waitingChatIDs)
+    }
+}
