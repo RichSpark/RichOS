@@ -32,8 +32,8 @@ static void stuckEnd(id layer, SEL end) {
     forever();
 }
 
-static void stuckFlush(id renderer, SEL flush, BOOL image, id done) {
-    (void)renderer; (void)flush; (void)image; (void)done;
+static void stuckFlush(id renderer, SEL flush) {
+    (void)renderer; (void)flush;
     atomic_store(&askedToFlush, true);
     forever();
 }
@@ -92,14 +92,38 @@ static void start(const char *way, const char *movie, const char *still) {
     });
 }
 
+// The picture that makes the kept renderer change to a small decoder must be one it can decode.
+static void smallPictureDecodes(void) {
+    CMSampleBufferRef small = copySmallPicture();
+    VTDecompressionSessionRef session = NULL;
+    __block size_t width = 0, height = 0;
+    if (small && VTDecompressionSessionCreate(NULL, CMSampleBufferGetFormatDescription(small), NULL, NULL, NULL,
+                                              &session) == noErr) {
+        VTDecompressionSessionDecodeFrameWithOutputHandler(session, small, 0, NULL,
+            ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime time, CMTime duration) {
+                (void)flags; (void)time; (void)duration;
+                if (status != noErr || !image) return;
+                width = CVPixelBufferGetWidth(image);
+                height = CVPixelBufferGetHeight(image);
+            });
+        VTDecompressionSessionWaitForAsynchronousFrames(session);
+        VTDecompressionSessionInvalidate(session);
+        CFRelease(session);
+    }
+    if (small) CFRelease(small);
+    if (width != 128 || height != 128) {
+        fprintf(stderr, "the small picture does not decode (%zu by %zu)\n", width, height);
+        exit(1);
+    }
+}
+
 int main(int argc, char **argv) {
     const char *way = argv[1];
+    smallPictureDecodes();
     replace(AVSampleBufferDisplayLayer.class, "dealloc", (IMP)stuckEnd);
-    if (@available(macOS 14.0, *)) {
-        replace(AVSampleBufferVideoRenderer.class, "flushWithRemovalOfDisplayedImage:completionHandler:", (IMP)stuckFlush);
-    } else {
-        replace(AVSampleBufferDisplayLayer.class, "flushAndRemoveImage", (IMP)stuckFlush);
-    }
+    Class renderer = AVSampleBufferDisplayLayer.class;
+    if (@available(macOS 14.0, *)) renderer = AVSampleBufferVideoRenderer.class;
+    replace(renderer, "flush", (IMP)stuckFlush);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         fprintf(stderr, "%s: the main thread stands still (the film's layer ended there: %s; removal reported: %s)\n",
                 way, atomic_load(&endedOnMain) ? "yes" : "no", reported ? "yes" : "no");
@@ -113,7 +137,7 @@ int main(int argc, char **argv) {
             _exit(1);
         }
         if (!atomic_load(&askedToFlush)) {
-            fprintf(stderr, "%s: the kept layer was not emptied of its pictures\n", way);
+            fprintf(stderr, "%s: the kept layer was not asked to give back the film's pictures\n", way);
             _exit(1);
         }
         printf("%s: the main thread goes on past a layer that never ends.\n", way);
