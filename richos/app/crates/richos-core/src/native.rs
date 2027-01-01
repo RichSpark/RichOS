@@ -4337,6 +4337,21 @@ impl TurnCancel for NativeCancelHandle {
         self.send_observed_input(id, text, None, completed)
     }
 
+    fn interrupt(&self, own_turn: bool) -> bool {
+        // The lock every input is sent under, so none slips between the look and the request.
+        let _operation = self.operation_cancel.lock().unwrap();
+        if self.reader_closed.load(Ordering::SeqCst) { return false; }
+        if !own_turn && !self.current_prompt.lock().unwrap().iter().any(|pending| !pending.not_yet_ours()) { return false; }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        // Without `spare_background_tasks` Claude Code also ends every teammate running in the
+        // background, another job's included (measured on 2.1.358).
+        NativeClient::write_line(&self.stdin, &json!({
+            "type": "control_request",
+            "request_id": format!("richos_interrupt_{id}"),
+            "request": { "subtype": "interrupt", "spare_background_tasks": true }
+        })).is_ok()
+    }
+
     fn send_observed_input(&self, id: &str, text: &str, started: Option<Box<dyn FnOnce() + Send>>,
         completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>) -> Result<bool, String> {
         let operation = self.operation_cancel.lock().unwrap();
@@ -5732,6 +5747,43 @@ impl Cognition for NativeCognition {
 #[cfg(test)]
 pub(crate) mod native_driver_tests {
     use super::*;
+
+    /// The interrupt of a job's Stop leaves what runs in the background and what is queued, and
+    /// is sent only while a turn runs: an idle session has nothing to end.
+    #[test]
+    fn a_turn_is_interrupted_only_while_it_runs_and_its_background_work_is_spared() {
+        let (client, _) = fixture_client("interrupt-spares", r#"
+exec python3 -u -c '
+import json,sys
+def read():return json.loads(sys.stdin.readline())
+def send(frame):print(json.dumps(frame),flush=True)
+read()
+send({"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}})
+first=read()
+send({"type":"command_lifecycle","command_uuid":first["uuid"],"state":"started"})
+send({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Writing."}}})
+stop=read()
+assert stop["request"]=={"subtype":"interrupt","spare_background_tasks":True},stop
+send({"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":True})
+second=read()
+assert second["type"]=="user",second
+send({"type":"command_lifecycle","command_uuid":second["uuid"],"state":"started"})
+send({"type":"result","stop_reason":"end_turn"})
+sys.stdin.read()
+'
+"#);
+        let handle = client.cancel_handle();
+        assert!(!handle.interrupt(false), "an idle session was interrupted");
+        let mut interrupted = false;
+        let ended = client.prompt("Write the guide", &mut |item| if matches!(item, TurnItem::Text { .. }) && !interrupted {
+            interrupted = handle.interrupt(false);
+        }).unwrap();
+        assert!(interrupted);
+        assert_eq!(ended, STOP_REASON_CANCELLED);
+        assert!(!handle.interrupt(false), "a finished turn was interrupted");
+        assert!(!handle.is_closed(), "the session did not outlive the interrupt");
+        assert_eq!(client.prompt("And the list", &mut |_| {}).unwrap(), "end_turn");
+    }
 
     /// Both ways a message reaches a lease make its commands count (`LiveLeases`).
     #[test]

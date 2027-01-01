@@ -54,6 +54,10 @@ impl InputReceipt {
     }
 }
 
+/// What [`WorkHost::run_assignment_message`] ends with when the user's Stop interrupted its
+/// turn ([`WorkHost::interrupt_turn_of`]): nothing failed, and the run loop goes on at once.
+const INTERRUPTED: &str = "The user stopped the job this turn was working on.";
+
 /// A wait of the workers' overload clock on one Stu session: the retry it is and how long it
 /// is, and the `worker_overload` fact for each worker it will restart.
 struct WorkerWait {
@@ -98,6 +102,9 @@ struct Inner {
     peer_active_through: Option<u64>,
     /// The assignment being worked in the current provider turn.
     assignment_turn: Option<AssignmentTurn>,
+    /// The job named by the message this turn was given, also when that message was given
+    /// before: [`Inner::assignment_turn`] names only a first handoff.
+    turn_job: Option<String>,
     /// A team change continues the same work on a new inbox entry, keyed by its offset.
     reloads: std::collections::HashMap<u64, Vec<AssignmentTurn>>,
     /// Live inputs can finish before the turn that applies their change of team.
@@ -850,6 +857,10 @@ impl WorkHost {
             let (input, session) = delivered;
             if let InputReceipt::Peer(through) = &input {
                 host.finish_reload(&backend, &binding, *through);
+            }
+            if host.interrupted(&backend, session.as_deref().unwrap_or(""), &outcome.result) {
+                host.give_again(&backend, &binding, session.as_deref().unwrap_or(""), &input, &message);
+                return;
             }
             let input_id=input.input_id();
             let scope = host.message_scope(&binding);
@@ -1871,6 +1882,7 @@ impl WorkHost {
                     .cancel
                     .clone()
                     .map(|handle| (lease.session_id().to_string(), handle));
+                inner.turn_job = message.work.as_ref().map(|work| work.assignment_id.clone());
                 if let Some(through)=turn.strip_prefix("peer:").and_then(|n| n.parse::<u64>().ok()) {
                     inner.peer_active_through=Some(inner.peer_active_through.unwrap_or(0).max(through));
                 }
@@ -1926,6 +1938,7 @@ impl WorkHost {
                 let mut inner=backend.inner.lock().unwrap();
                 inner.peer_input=None;
                 inner.cancel=None;
+                inner.turn_job=None;
                 // Input of ours sent during an automatic turn is folded into it, and that turn's
                 // result is then ours: it has ended with this one.
                 inner.automatic_turn=false;
@@ -1947,7 +1960,11 @@ impl WorkHost {
             if match &result { Ok(reason) => Self::reason_ran(reason), Err(error) => !matches!(error, CognitionError::Io(_)) } {
                 *ran.borrow_mut() = Some(session.clone());
             }
-            let reason = result.map_err(|e| e.to_string())?;
+            let reason = result.map_err(|e| e.to_string());
+            if self.interrupted(backend, &session, &reason) {
+                return Err(INTERRUPTED.into());
+            }
+            let reason = reason?;
             if reason != "end_turn" {
                 return Err(format!("Operator input did not complete: {reason}"));
             }
@@ -1976,6 +1993,11 @@ impl WorkHost {
             let Some(hold) = self.usage_limit_hold(backend, binding, error) else { break result };
             if !self.usage_limit_waited(backend, binding, Some(message), &hold) { break result; }
         };
+        if result.as_ref().is_err_and(|error| error == INTERRUPTED) {
+            let session = backend.inner.lock().unwrap().lease_session.clone().unwrap_or_default();
+            if let Some(input) = InputReceipt::of_turn(turn) { self.give_again(backend, binding, &session, &input, message); }
+            return result;
+        }
         if result.is_err() {
             if let (Some(cut), Some(input)) = (ran.borrow_mut().take(), InputReceipt::of_turn(turn)) {
                 self.note_cut(backend, Some(&cut), input);
@@ -2726,6 +2748,7 @@ impl WorkHost {
             inner.move_check.get_or_insert(false);
             backend.wake.notify_all();
             if let Err(error) = result {
+                if error == INTERRUPTED { continue; }
                 eprintln!("[richos] operator input remains saved: {error}");
                 if inner.closing {
                     return;
@@ -3011,8 +3034,65 @@ impl WorkHost {
         crate::session_tools::undelivered_where(scope, "stu", &|through| !held(through)).unwrap_or(true)
     }
 
+    /// **Stu's running turn ends at the Stop of the one job it works on.** A Stop told to him
+    /// only by message reached him after the step he was in, and the file he was writing was
+    /// still saved a minute later. A turn that another open job shares goes on: that job was
+    /// not stopped, and Stu reads the Stop at his next step.
+    fn interrupt_turn_of(&self, entity: &str, thread: &str, id: &str) {
+        let Some(backend) = self.backend(thread) else { return };
+        let (turns, stopper, own_turn) = {
+            let inner = backend.inner.lock().unwrap();
+            let Some((session, handle)) = inner.peer_stopper.clone() else { return };
+            let given = inner.turn_job.clone().map(|job| AssignmentTurn {
+                session: session.clone(), started_at: 0, cause: Cause::Input(job) });
+            let turns: Vec<_> = inner.assignment_turn.iter().chain(inner.live_assignment_inputs.values())
+                .cloned().chain(given).filter(|turn| turn.session == session).collect();
+            (turns, handle, inner.automatic_turn)
+        };
+        let Ok(rows) = assignment::read_all(&self.state, entity, thread) else { return };
+        let receipts = self.receipts.lock().unwrap().launches(&self.state, entity, thread).ok();
+        let worked_on = |row: &Assignment| {
+            let launches = receipts.as_ref().and_then(|all| all.by_obligation.get(&row.obligation_id));
+            turns.iter().any(|turn| assignment_activity::serves(turn, row, launches))
+        };
+        if rows.iter().any(|row| row.id == id && worked_on(row))
+            && !rows.iter().any(|row| row.id != id && row.accepts_input() && worked_on(row)) {
+            stopper.interrupt(own_turn);
+        }
+    }
+
+    /// A turn of `session` ended because a Stop interrupted it, on a lease that lives on. A
+    /// lease being closed reports the same reason, and its input waits for the next one.
+    fn interrupted(&self, backend: &Backend, session: &str, result: &Result<String, String>) -> bool {
+        let inner = backend.inner.lock().unwrap();
+        result.as_deref().is_ok_and(|reason| reason == crate::native::STOP_REASON_CANCELLED)
+            && !inner.closing && inner.lease_session.as_deref() == Some(session)
+            && inner.peer_stopper.as_ref().is_some_and(|(owner, handle)| owner == session && !handle.is_closed())
+    }
+
+    /// Claude Code drops what an interrupted turn had already taken in. A message of the
+    /// stopped job ends with it; every other one goes to Stu again, naming this attempt.
+    fn give_again(&self, backend: &Backend, binding: &ThreadBinding, session: &str, input: &InputReceipt,
+        message: &crate::session_tools::Message) {
+        if !self.handoff_stopped(binding, message).unwrap_or(false) {
+            match input {
+                InputReceipt::Peer(through) => {
+                    if let Some(given) = backend.inner.lock().unwrap().delivered.get_mut(session) { given.remove(through); }
+                    backend.held_inputs.lock().unwrap().insert(*through);
+                }
+                InputReceipt::Answer(_) => {
+                    if let Err(error) = crate::session_tools::complete_attempt(&self.message_scope(binding), binding.work_role(), &input.input_id()) {
+                        eprintln!("[richos] native input receipt remains pending: {error}");
+                    }
+                }
+            }
+        }
+        backend.wake.notify_all();
+    }
+
     /// Stop one user's job. Persist its provenance before waiting for dispatch or provider I/O.
-    /// Stu remains alive to handle its other jobs and his own native background commands.
+    /// Stu remains alive to handle its other jobs and his own native background commands: only
+    /// the turn he spends on this job ends ([`Self::interrupt_turn_of`]).
     pub fn stop_assignment(
         self: &Arc<Self>,
         entity: &str,
@@ -3043,6 +3123,7 @@ impl WorkHost {
         // The native chart job watches this durable Stop. It has no worker or peer inbox.
         if assignment::chart::owns(&stopped) { return Ok(()); }
         self.end_screen_waits(Some(id));
+        self.interrupt_turn_of(entity, thread, id);
         let stopper = self
             .backend(thread)
             .and_then(|b| b.inner.lock().unwrap().peer_stopper.clone());
@@ -7773,6 +7854,133 @@ pub(crate) mod tests {
             h.host.shutdown();
             std::fs::remove_dir_all(h.root).unwrap();
         }
+    }
+
+    type Completed = Box<dyn FnOnce(crate::steering::InputOutcome) + Send>;
+    /// Stu's session at work: the first turn runs until it is interrupted, and input sent
+    /// meanwhile is taken into it. An interrupt ends both as Claude Code 2.1.358 does (measured:
+    /// the message taken in reports `cancelled` and is dropped; the session lives on).
+    #[derive(Default)]
+    struct Writing {
+        prompts: Mutex<Vec<String>>,
+        taken: Mutex<Vec<Completed>>,
+        running: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+        interrupts: AtomicUsize,
+    }
+    impl TurnCancel for Writing {
+        fn cancel(&self) -> bool { false }
+        fn send_input(&self, id: &str, text: &str, completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>) -> Result<bool, String> {
+            self.send_observed_input(id, text, None, completed)
+        }
+        fn send_observed_input(&self, _: &str, text: &str, started: Option<Box<dyn FnOnce() + Send>>,
+            completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>) -> Result<bool, String> {
+            if self.running.lock().unwrap().is_none() { return Ok(false); }
+            self.prompts.lock().unwrap().push(text.into());
+            if let Some(started) = started { started(); }
+            self.taken.lock().unwrap().push(completed);
+            Ok(true)
+        }
+        fn interrupt(&self, _: bool) -> bool {
+            self.interrupts.fetch_add(1, Ordering::SeqCst);
+            self.end("cancelled"); // dialect-exempt: the native stop reason, matched verbatim
+            true
+        }
+    }
+    impl Writing {
+        fn end(&self, reason: &str) {
+            let taken = std::mem::take(&mut *self.taken.lock().unwrap());
+            for completed in taken {
+                completed(crate::steering::InputOutcome { result: Ok(reason.into()), report_failure: true });
+            }
+            if let Some(turn) = self.running.lock().unwrap().take() { turn.send(reason.into()).unwrap(); }
+        }
+        fn given(&self, text: &str) -> Vec<String> {
+            self.prompts.lock().unwrap().iter().filter(|prompt| prompt.contains(text)).cloned().collect()
+        }
+    }
+    struct WritingLease(Arc<Writing>);
+    impl Cognition for WritingLease {
+        fn session_id(&self) -> &str { "stu-writing" }
+        fn refresh_team(&mut self) -> Result<bool, CognitionError> { Ok(true) }
+        fn cancel_handle(&self) -> Option<Arc<dyn TurnCancel>> { Some(self.0.clone()) }
+        fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> { unreachable!() }
+        fn enqueue_prompt(&mut self, text: &str, started: Box<dyn FnOnce() -> Result<(), String> + Send>)
+            -> Result<crate::cognition::PendingReply, CognitionError> {
+            started().map_err(CognitionError::Protocol)?;
+            let first = { let mut prompts = self.0.prompts.lock().unwrap(); prompts.push(text.into()); prompts.len() == 1 };
+            let (ended, turn) = std::sync::mpsc::channel();
+            if first { *self.0.running.lock().unwrap() = Some(ended); } else { ended.send("end_turn".into()).unwrap(); }
+            Ok(crate::cognition::PendingReply::new(move |_| Ok(turn.recv().unwrap())))
+        }
+    }
+    struct WritingFactory(Arc<Writing>);
+    impl LeaseFactory for WritingFactory {
+        fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
+        fn spawn_work(&self, _: &ThreadBinding) -> Result<Box<dyn Cognition>, CognitionError> {
+            Ok(Box::new(WritingLease(self.0.clone())))
+        }
+    }
+    fn stu_writing(h: &Harness) -> (Arc<Writing>, Arc<WorkHost>) {
+        let stu = Arc::new(Writing::default());
+        let host = WorkHost::new(&h.state, Box::new(WritingFactory(stu.clone())), Arc::new(SilentNotifier));
+        host.wake_messages(&h.binding);
+        until("Stu never began to write", || stu.running.lock().unwrap().is_some());
+        (stu, host)
+    }
+
+    /// **Stop ends the turn in which Stu does the stopped job himself.** Told by message alone,
+    /// he read the Stop after his step, and the file he was writing was saved a minute later.
+    /// What else that turn had taken in reaches him again, and Rich hears of no failure. The
+    /// same for a job handed to him before, as after a quit and a reopen.
+    #[test]
+    fn stop_ends_stus_own_turn_on_the_job_and_gives_him_the_rest_again() {
+        for handed_before in [false, true] {
+            let h = harness(0);
+            let (job, scope) = screen_job(&h, "guide", "Write the care guide", false);
+            if handed_before {
+                let through = crate::session_tools::pending(&scope, "stu").unwrap().unwrap().1;
+                crate::session_tools::begin_attempt(&scope, "stu", &format!("peer:{through}"), "prior-session").unwrap();
+            }
+            let (stu, host) = stu_writing(&h);
+            let path = h.root.join("peer-status.json");
+            crate::session_tools::bind(&path, &scope, "front-session", "rich", None).unwrap();
+            crate::session_tools::send(&path, &scope, serde_json::json!({"text":"The lamps are sold abroad too"})).unwrap();
+            host.wake_messages(&h.binding);
+            assert_eq!(stu.given("sold abroad").len(), 1, "the message was not taken into the running turn");
+
+            host.stop_assignment("depot", "thread-one", &job.id).unwrap();
+            assert_eq!(stu.interrupts.load(Ordering::SeqCst), 1, "Stu wrote on after the Stop (handed before: {handed_before})");
+            until("the message taken into the stopped turn was lost", || stu.given("sold abroad").len() == 2);
+            until("Stu was not told of the Stop", || stu.given("user_stop").len() == 1);
+            let again: serde_json::Value = serde_json::from_str(&stu.given("sold abroad")[1]).unwrap();
+            assert_eq!(again["previous_delivery_attempt"]["session_id"], "stu-writing", "{again}");
+            until("Stu's inbox kept something open", || crate::session_tools::pending(&scope, "stu").unwrap().is_none());
+            assert_eq!(stu.given("Handoff: Write the care guide").len(), 1, "the stopped job was handed over again");
+            assert!(crate::session_tools::pending(&scope, "rich").unwrap().is_none(), "Rich was told of a failure");
+            host.shutdown();
+            std::fs::remove_dir_all(&h.root).unwrap();
+        }
+    }
+
+    /// A turn that another open job shares goes on: only the named job was stopped.
+    #[test]
+    fn stop_leaves_a_turn_that_another_job_shares() {
+        let h = harness(0);
+        let (guide, scope) = screen_job(&h, "guide", "Write the care guide", false);
+        let (stu, host) = stu_writing(&h);
+        let (list, _) = screen_job(&h, "list", "Write the supplier list", false);
+        host.wake_messages(&h.binding);
+        assert_eq!(stu.given("supplier list").len(), 1, "the second job was not taken into the running turn");
+        host.stop_assignment("depot", "thread-one", &guide.id).unwrap();
+        assert_eq!(stu.interrupts.load(Ordering::SeqCst), 0, "the other job's turn was cut off");
+        assert!(self::job(&h, &list.id).accepts_input());
+        host.stop_assignment("depot", "thread-one", &list.id).unwrap();
+        assert_eq!(stu.interrupts.load(Ordering::SeqCst), 1, "with both stopped the turn goes on");
+        until("Stu was not told of both Stops", || stu.given("user_stop").len() >= 2);
+        assert_eq!(stu.given("supplier list").len(), 1);
+        drop(scope);
+        host.shutdown();
+        std::fs::remove_dir_all(&h.root).unwrap();
     }
 
     #[test]

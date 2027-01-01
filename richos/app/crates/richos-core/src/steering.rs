@@ -870,6 +870,11 @@ pub trait TurnCancel: Send + Sync {
     /// means the lease had nothing to cancel (no prompt in flight, or the child is gone),
     /// which the caller reports rather than hides.
     fn cancel(&self) -> bool;
+    /// **Interrupt the turn now running and nothing else**, as Esc does in the terminal. The
+    /// session, its grants, its background commands and teammates and every message still
+    /// queued stay. `own_turn` says the provider runs a turn it started itself, which no input
+    /// of ours shows. Returns whether the request was sent.
+    fn interrupt(&self, _own_turn: bool) -> bool { false }
     /// Wire the host's notice for the turn the provider starts when this lead's own background
     /// command ends (`native::CONTINUATION_CHANNEL`), with the notification's summary. A lease
     /// that cannot hold such a turn ignores it.
