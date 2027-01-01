@@ -179,6 +179,8 @@ was one of the running ones.
 
 - `kind` is `first` (the three ways), `app` (another app after "Allow once": Allow once or Cancel) or
   `second` (send, buy, pay, delete for good: Cancel or its one button, which the Mac names).
+- `foot` of a `first` or `app` card ends with "You can stop me from here." where the card on the Mac
+  names the pointer and Esc. The Mac writes both; show it as given.
 - Draw the choices as given. For `time` the person may change `length` and `unit` inside the limits
   given; the phone then writes its own label and "until" from them and always sends the `length` and
   `unit` it showed. The time last chosen, on either side, is the one offered next. When the time is

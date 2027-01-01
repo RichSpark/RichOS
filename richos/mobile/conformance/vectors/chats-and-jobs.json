@@ -1866,7 +1866,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -1931,7 +1931,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -2424,7 +2424,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -2489,7 +2489,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -2634,7 +2634,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -2699,7 +2699,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -2844,7 +2844,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -2909,7 +2909,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -3258,7 +3258,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -3323,7 +3323,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -3440,7 +3440,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -3484,7 +3484,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -3844,7 +3844,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -3909,7 +3909,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -3997,7 +3997,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -4063,7 +4063,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -4155,7 +4155,7 @@
                     "Anthropic · pictures and text from these apps"
                   ]
                 ],
-                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                 "choices": [
                   {
                     "id": "once",
@@ -4220,7 +4220,7 @@
                       "Anthropic · pictures and text from these apps"
                     ]
                   ],
-                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+                  "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
                   "choices": [
                     {
                       "id": "once",
@@ -4536,7 +4536,7 @@
                   "Anthropic · pictures and text from these apps"
                 ]
               ],
-              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
               "choices": [
                 {
                   "id": "once",
@@ -4624,7 +4624,7 @@
                   "Anthropic · pictures and text from these apps"
                 ]
               ],
-              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
               "choices": [
                 {
                   "id": "once",
@@ -4814,7 +4814,7 @@
                   "Anthropic · pictures and text from these apps"
                 ]
               ],
-              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
               "choices": [
                 {
                   "id": "once",
@@ -4892,7 +4892,7 @@
                   "Anthropic · pictures and text from these apps"
                 ]
               ],
-              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
               "choices": [
                 {
                   "id": "once",
@@ -4973,7 +4973,7 @@
                   "Anthropic · pictures and text from these apps"
                 ]
               ],
-              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.",
+              "foot": "I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.",
               "choices": [
                 {
                   "id": "once",

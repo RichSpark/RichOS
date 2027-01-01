@@ -352,14 +352,16 @@ static id destination(id window, CGRect region, NSString *target, CGPoint point,
     BOOL explain=![NSUserDefaults.standardUserDefaults boolForKey:@"RichVisionDisclosureShown"];
     card.rows=@[@[@"Company",card.company],@[@"The job",task],@[extra ? @"Also allow" : @"Apps",[display componentsJoinedByString:@", "]],
         @[@"Goes to",explain ? @"Anthropic · pictures and text from windows, tabs and menus in these apps. The written result stays in chat. Edits may autosave." : @"Anthropic · pictures and text from these apps"]];
-    card.foot=extra ? @"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything." :
-        @"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.";
+    NSString *may=extra ? @"I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. " :
+        @"I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. ";
+    card.foot=[may stringByAppendingString:@"Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything."];
+    panel.sharedFoot=[may stringByAppendingString:@"You can stop me from here."];
     panel.authorizing=extra;
     panel.shared=extra ? @"app" : @"first";
     NSInteger reply=extra ? [panel ask:@"Let Rich use this app too?" text:@"Move the mouse or press Esc to take it back."
         preview:nil buttons:@[@"Allow once",@"Cancel"] while:current] :
         [panel askWays:@"Let Rich use your Mac for this job?" while:current];
-    panel.shared=nil;
+    panel.shared=panel.sharedFoot=nil;
     panel.authorizing=NO;
     if (reply<1 || (extra && reply!=1) || !current() || ![_control beginComputer]) return NO;
     _free=reply>1;
