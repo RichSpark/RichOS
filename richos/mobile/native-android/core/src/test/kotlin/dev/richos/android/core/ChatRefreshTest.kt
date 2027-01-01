@@ -21,6 +21,9 @@ class ChatRefreshTest {
     private var requestMs = 100L
     private var openingMs = 0L
     private var saved = Session()
+    private var deliver: (suspend (ByteArray) -> Unit)? = null
+    private var writing: CompletableDeferred<Unit>? = null
+    private var lastPath = ""
     private val live = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
     private fun json(rows: List<Row>) = Json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Row.serializer()),
@@ -58,11 +61,13 @@ class ChatRefreshTest {
     private val stream = EventStream { request, onOpen, onBytes ->
         val path = request.url.substringAfter(Fixtures.ORIGIN).substringBefore("&auth=")
         val t = Regex("thread_id=([^&]+)").find(path)!!.groupValues[1]
+        lastPath = path
         delay(openingMs)
         onOpen(200)
         onBytes(hello(t).toByteArray())
         if ("recent=20" in path) for ((id, rows) in mac) if (id != t) onBytes(("event: recent\ndata: " + buildJsonObject {
             put("thread_id", id); put("messages", json(rows.takeLast(30))); put("more", rows.size > 30) } + "\n\n").toByteArray())
+        deliver = onBytes
         for (frame in live) onBytes(frame.toByteArray())
     }
     private suspend fun core() = RichCore.open(Ports(
@@ -73,7 +78,7 @@ class ChatRefreshTest {
         },
         session = object : SessionStore {
             override suspend fun read() = saved
-            override suspend fun write(session: Session) { saved = session }
+            override suspend fun write(session: Session) { writing?.await(); saved = session }
         },
         transport = null, clock = Clock { Fixtures.EPOCH }, ids = IdSource { "x" }, http = http, keys = keys))
 
@@ -92,6 +97,24 @@ class ChatRefreshTest {
         return core to owner
     }
     private fun RichCore.words() = state.messages.map { it.text }
+
+    @Test fun oldFrameWaitingForTheSelectionWriteCannotResumeTheNewChat() = runTest {
+        val (core, _) = paired()
+        writing = CompletableDeferred()
+        launch { core.dispatch(Action.SelectThread(b)) }
+        runCurrent()
+        // The network callback can resume as soon as the write unlocks, before
+        // the collector on the other dispatcher has canceled the old socket.
+        launch(UnconfinedTestDispatcher(testScheduler)) {
+            deliver!!(ev("delta", 505, buildJsonObject {
+                put("message_id", "$b-3"); put("thread_id", b); put("text", "live")
+            }).toByteArray())
+        }
+        runCurrent()
+        writing!!.complete(Unit)
+        runCurrent()
+        assertTrue("thread_id=$b" in lastPath && "since=" !in lastPath, lastPath)
+    }
 
     /** Open the app, tap B while the line is still opening. */
     @Test fun tappingAnotherChatBeforeTheHello() = runTest {

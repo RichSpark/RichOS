@@ -343,8 +343,13 @@ class RichCore private constructor(
         private set
 
     /** The live stream's bytes as they arrive, split anywhere (the connection owner's input). */
-    suspend fun receive(bytes: ByteArray): AppState {
-        mutex.withLock { apply(sse.feed(bytes)) }
+    suspend fun receive(bytes: ByteArray, checkStream: suspend () -> Unit = {}): AppState {
+        mutex.withLock {
+            // A selection write can finish while these bytes wait for the lock.
+            // Never let the old socket advance the new chat's cursor.
+            checkStream()
+            apply(sse.feed(bytes))
+        }
         return if (outbox.all().any { it.kind == "question_seen" }) flush() else flow.value
     }
 

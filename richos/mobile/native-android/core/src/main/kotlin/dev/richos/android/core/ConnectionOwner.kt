@@ -233,8 +233,7 @@ class ConnectionOwner(
                                     },
                                     onBytes = {
                                         chunks.incrementAndGet()
-                                        requireCurrentStream(apiBase, deviceId, thread)
-                                        core.receive(it)
+                                        core.receive(it) { requireCurrentStream(apiBase, deviceId, thread) }
                                         if (core.state.connection.reason == ConnectionReason.INCOMPATIBLE) throw IOException("incompatible protocol")
                                     },
                                 )
