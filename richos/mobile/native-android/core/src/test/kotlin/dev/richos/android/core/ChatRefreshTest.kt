@@ -500,7 +500,7 @@ class ChatRefreshTest {
         assertTrue(gets.isEmpty())
     }
 
-    @Test fun scrollBackAfterMoreThanAHundredLiveRows() = runTest {
+    private suspend fun TestScope.hundredLiveRows(): RichCore {
         mac[a] = (1..150).map { row(a, it) }
         val (core, _) = paired()
         for (n in 151..260) {
@@ -508,6 +508,27 @@ class ChatRefreshTest {
             live.send(ev("message", 5000 + n, Json.encodeToJsonElement(Row.serializer(), row(a, n).copy(cursor = 5000L + n))))
         }
         runCurrent()
+        return core
+    }
+
+    @Test fun scrollAtTheLiveEdgeWaitsForTheOpeningPage() = runTest {
+        val core = hundredLiveRows()
+        core.dispatch(Action.SelectThread(b))
+        advanceTimeBy(100)
+        openingMs = 800
+        core.dispatch(Action.SelectThread(a))
+        runCurrent()
+        core.dispatch(Action.RememberReading(ReadingAnchor("$a-165", 0)))
+        core.dispatch(Action.LoadOlder)
+        advanceTimeBy(300)
+        assertTrue(gets.isEmpty())
+        advanceTimeBy(2000)
+        assertEquals(listOf(a), gets)
+        assertEquals((111..260).map { "m$it" }, core.words())
+    }
+
+    @Test fun scrollBackAfterMoreThanAHundredLiveRows() = runTest {
+        val core = hundredLiveRows()
         core.dispatch(Action.LoadOlder)
         assertEquals((1..260).map { "m$it" }, core.words())
         assertFalse(core.state.olderAvailable)

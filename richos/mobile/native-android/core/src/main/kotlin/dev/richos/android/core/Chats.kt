@@ -97,6 +97,17 @@ internal fun Session.needsEarlierPage(id: String): Boolean {
     return olderAvailable[id] == true && cache[id].orEmpty().none(place::onRow)
 }
 
+// Only a page proves where older rows start. A live row's cursor counts across chats.
+internal fun Session.historyCursor(id: String): Long? {
+    val first = cache[id]?.firstOrNull() ?: return null
+    return first.cursor.takeIf { "chats" !in capabilities || pageStarts[id] == first.id }
+}
+
+internal fun Session.withPage(id: String, rows: List<Row>, more: Boolean) = copy(
+    cache = cache + (id to rows), olderAvailable = olderAvailable + (id to more),
+    pageStarts = if (rows.isEmpty()) pageStarts - id else pageStarts + (id to rows.first().id),
+)
+
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
     // A team job can keep a chat working long after the words are finished.
@@ -109,10 +120,10 @@ internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boo
     }
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
-    val overlap = if (more && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val overlap = if (more && historyCursor(id) != null && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
     val window = if (overlap > 0) held.take(overlap) + page else page
     val earlier = if (overlap > 0) (held.first().cursor > 1) else more
-    return copy(cache = cache + (id to window), olderAvailable = olderAvailable + (id to earlier),
+    return withPage(id, window, earlier).copy(
         chats = chats.copy(loaded = if (complete) chats.loaded + id else chats.loaded - id))
 }
 
@@ -161,7 +172,7 @@ internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session
         threads = entries.sortedWith(order),
         chats = base.chats.copy(enabled = true, list = removed || chats.list, companies = change.companies ?: chats.companies,
             loaded = loaded, drafts = base.chats.drafts - gone),
-        cache = cache - gone, olderAvailable = olderAvailable - gone,
+        cache = cache - gone, olderAvailable = olderAvailable - gone, pageStarts = pageStarts - gone,
         sent = sent.filterNot { it.threadId in gone }, echoes = echoes.filterNot { it.threadId in gone },
     )
 }

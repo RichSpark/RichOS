@@ -96,6 +96,9 @@ data class Session(
     val pairing: Pairing = Pairing(),
     /** Newest [CACHE_ROWS] saved rows per chat, plus live rows and history being read while open. */
     val cache: Map<String, List<dev.richos.android.core.protocol.Row>> = emptyMap(),
+    /** First row ID of the last page window. A trimmed cache may start at a live event instead. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pageStarts: Map<String, String> = emptyMap(),
     /** What the Mac said it can do in its last `hello`; replaced, never merged (contract §5.4). */
     val capabilities: List<String> = emptyList(),
     val macBuild: String? = null,
@@ -351,6 +354,7 @@ data class SavedHistory(
     val rows: Map<String, List<dev.richos.android.core.protocol.Row>> = emptyMap(),
     val older: Map<String, Boolean> = emptyMap(),
     val cursor: Long? = null,
+    val pageStarts: Map<String, String> = emptyMap(),
 )
 
 @Serializable

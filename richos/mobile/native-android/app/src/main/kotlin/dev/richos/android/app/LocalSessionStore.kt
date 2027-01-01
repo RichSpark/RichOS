@@ -27,11 +27,11 @@ class LocalSessionStore(dir: File, private val clock: Clock = Clock { System.cur
         lastHistory = cached
         // A legacy session carries its own history and cursor until its first successful new write.
         return if (saved.cache.isNotEmpty() || cached?.identity != identity(saved)) saved.copy(online = false)
-        else saved.copy(cache = cached.rows, olderAvailable = cached.older, streamCursor = cached.cursor, online = false)
+        else saved.copy(cache = cached.rows, olderAvailable = cached.older, pageStarts = cached.pageStarts, streamCursor = cached.cursor, online = false)
     }
 
     override suspend fun write(session: Session) {
-        val metadata = session.copy(cache = emptyMap(), olderAvailable = emptyMap(), streamCursor = null)
+        val metadata = session.copy(cache = emptyMap(), olderAvailable = emptyMap(), pageStarts = emptyMap(), streamCursor = null)
         val userIntentChanged = metadata.pendingEnqueues != lastUser?.pendingEnqueues
         val anchorChanged = metadata.readingAnchor != lastUser?.readingAnchor
         if (metadata != lastUser) {
@@ -48,7 +48,7 @@ class LocalSessionStore(dir: File, private val clock: Clock = Clock { System.cur
         // The disk window might now start at a live hub ID. On restart ask the
         // stream for a page before using its first row for history.
         val resume = session.streamCursor.takeUnless { "chats" in session.capabilities && session.selectedThreadId in trimmed }
-        val cache = SavedHistory(identity(session), rows, session.olderAvailable + trimmed.mapValues { true }, resume)
+        val cache = SavedHistory(identity(session), rows, session.olderAvailable + trimmed.mapValues { true }, resume, session.pageStarts)
         val now = clock.now()
         // Only a reply's words arriving are coalesced. Whatever ends a burst is written at once,
         // because nothing comes back later for a skipped write: this store has no timer, by design
