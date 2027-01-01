@@ -767,3 +767,20 @@ extension PhoneChatsTests {
         #expect(stores[0].1.state.book?.windows["thr_catalog"]?.messages.last?.text == "Latest")
     }
 }
+
+extension PhoneChatsTests {
+    @Test func returningFromALocalDraftShowsTheSameLiveReply() throws {
+        var s = try paired()
+        func act(_ action: Action) { s = Reducer.reduce(s, action).state }
+        act(.chat(.open("thr_lease")))
+        act(.inThread("thr_lease", .replyDelta(text: "The rent")))
+        act(.chat(.new(id: "local", company: nil)))
+        act(.compose(text: "Still writing"))
+        act(.inThread("thr_lease", .replyDelta(text: "The rent is")))
+        #expect(s.reply == nil)
+        act(.chat(.open("thr_lease")))
+        #expect(s.reply == .streaming(text: "The rent is"))
+        act(.chat(.open("thr_catalog")))
+        #expect(s.reply == nil)
+    }
+}

@@ -344,7 +344,10 @@ public enum Reducer {
             if next.book?.localID != nil {
                 switch event {
                 case .messagesArrived(let rows): ConversationReducer.mergeHeld(&next, rows, in: thread)
-                case .replyFinished(let row): ConversationReducer.mergeHeld(&next, [row], in: thread)
+                case .replyStarted, .replyDelta: ConversationReducer.reduce(&next, event, &effects)
+                case .replyFinished(let row):
+                    next.reply = nil
+                    ConversationReducer.mergeHeld(&next, [row], in: thread)
                 default: break
                 }
             } else {

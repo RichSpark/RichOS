@@ -47,8 +47,12 @@ public struct AppState: Codable, Equatable, Sendable {
     /// Your messages the Mac has not accepted yet, in the order you sent them — each with the exact
     /// bytes it will be resent with (contract §5.2, §6.4). Persisted before the bubble shows.
     public var outbox: [OutboxItem] = []
-    /// TRANSIENT. Rich is working on a reply.
-    public var reply: ReplyActivity?
+    /// The stream stays with its Mac chat while an unsent local draft is in front.
+    private var streamReply: ReplyActivity?
+    public var reply: ReplyActivity? {
+        get { book?.localID == nil ? streamReply : nil }
+        set { streamReply = newValue }
+    }
     /// TRANSIENT. Loading older messages, the start of the conversation, cached-only history.
     public var history = History()
     /// TRANSIENT. The conversation follows the newest message unless the person scrolled up.

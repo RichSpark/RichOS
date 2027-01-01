@@ -150,7 +150,6 @@ extension ConversationReducer {
             }
         }
         s.window = s.book?.windows.removeValue(forKey: id) ?? ChatWindow()
-        s.reply = nil
         let local = s.book?.local.contains { $0.id == id } == true
         s.book?.localID = local ? id : nil
         s.book?.visited.removeAll { $0 == id }
@@ -164,6 +163,7 @@ extension ConversationReducer {
     }
 
     static func refreshThread(_ s: inout AppState, _ effects: inout [Effect]) {
+        s.reply = nil
         guard s.connectionNotice != .phoneOffline, s.connectionNotice != .incompatible else { return }
         effects += [.disconnect, .connect]
     }
