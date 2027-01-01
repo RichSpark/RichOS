@@ -228,7 +228,7 @@ class ShareActivity : ComponentActivity() {
         val destination = state.shareDestination
         val choices = state.chats.companies.takeIf { "chats" in state.capabilities }.orEmpty()
         val newCompany = choices.singleOrNull()?.takeIf { destination == null || destination.local && destination.companyId == null }
-        if (destination == null && choices.isEmpty()) {
+        if (destination == null && choices.isEmpty() && state.shareChats.isEmpty()) {
             sheet.value = ShareSheet(ShareKind.PHOTO, ShareStage.NO_CHAT)
             return
         }

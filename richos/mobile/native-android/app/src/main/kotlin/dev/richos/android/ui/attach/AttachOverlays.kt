@@ -244,8 +244,11 @@ fun ShareSheetView(
     val available = app?.shareChats.orEmpty()
     val hasChats = available.isNotEmpty()
     val canChange = sheet.stage == ShareStage.COMPOSE && sheet.kind != ShareKind.TOO_LARGE &&
-        (choices.size > 1 || hasChats && (choices.isNotEmpty() || available.size > 1))
-    fun back() { if (companies) companies = false else chats = false }
+        (choices.size > 1 || hasChats && (sheet.needsCompany || choices.isNotEmpty() || available.size > 1))
+    fun back() {
+        chats = companies && hasChats
+        companies = false
+    }
     fun choose(chat: ConversationThread?, company: Company?) {
         edit(sheet.copy(destination = chat, newCompany = company))
         companies = false
@@ -292,11 +295,14 @@ fun ShareSheetView(
                     ShareCompose(sheet, limitMb, keyboard, onEvent, art, edit, modern = app?.capabilities?.contains("chats") == true,
                         change = if (!canChange) null else ({
                             tab = null
-                            if (hasChats && !sheet.needsCompany) chats = true else companies = true
+                            if (hasChats) chats = true else companies = true
                         }),
                         send = {
-                            if (sheet.needsCompany) companies = true
-                            else onEvent(UiEvent.ShareSend)
+                            when {
+                                !sheet.needsCompany -> onEvent(UiEvent.ShareSend)
+                                choices.isNotEmpty() -> companies = true
+                                else -> chats = true
+                            }
                         })
                 else -> Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                     if (sheet.stage == ShareStage.UNPAIRED || sheet.stage == ShareStage.NO_CHAT) {

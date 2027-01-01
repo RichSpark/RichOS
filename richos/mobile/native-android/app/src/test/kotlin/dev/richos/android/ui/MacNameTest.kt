@@ -150,6 +150,30 @@ class MacNameTest {
         assertEquals(listOf(UiEvent.ShareSend), events)
     }
 
+    @Test fun anArchivedDestinationStillLetsMePickAnExistingChat() {
+        val selected = picker(current = first.copy(archived = true))
+        compose.onNodeWithText("New chat").assertIsDisplayed()
+        compose.onNodeWithText("Choose a company").performClick()
+        compose.onNodeWithText("Choose a chat").assertIsDisplayed()
+        compose.onNodeWithText("Budget").performClick()
+        assertEquals(second, selected.value.destination)
+        compose.onNodeWithText("Notes").assertIsDisplayed()
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun backFromSendWithoutACompanyOffersChatsBeforeReturningToTheDraft() {
+        val draft = ConversationThread("phone:42", "New chat", titled = false)
+        val selected = picker(current = draft)
+        compose.onNodeWithText("Send").performClick()
+        compose.onNodeWithText("New chat in").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Choose a chat").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Notes").assertIsDisplayed()
+        assertEquals(draft, selected.value.destination)
+        assertTrue(events.isEmpty())
+    }
+
     @Test fun choosingACompanyForTheDraftKeepsItsId() {
         val draft = ConversationThread("phone:42", "New chat", titled = false)
         val selected = picker(current = draft)

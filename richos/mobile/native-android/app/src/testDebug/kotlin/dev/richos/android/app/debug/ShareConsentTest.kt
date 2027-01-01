@@ -178,6 +178,20 @@ class ShareConsentTest {
     }
 
     @Test
+    fun `a remaining chat without companies is reachable when the last chat is gone`() {
+        offline()
+        val core = app.store.current!!
+        val hello = """{"capabilities":["chats","text"],"chats":[{"id":"other","title":"Notes"}],"companies":[]}"""
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n")) }
+        turnUntil { app.store.states.value?.shareChats?.singleOrNull()?.id == "other" }
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, hostile()).create().get()
+        turnUntil { activity.shown != null }
+        assertEquals(null, activity.shown!!.destination)
+        assertEquals(ShareStage.COMPOSE, activity.shown!!.stage)
+        assertTrue(core.state.outbox.isEmpty())
+    }
+
+    @Test
     fun `paired phone with no chat offers no send and stages nothing`() {
         offline()
         val core = app.store.current!!
