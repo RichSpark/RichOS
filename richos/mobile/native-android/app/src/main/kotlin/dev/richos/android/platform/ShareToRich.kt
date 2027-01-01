@@ -2,15 +2,19 @@ package dev.richos.android.platform
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager.LayoutParams
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -19,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.richos.android.app.AppPorts
@@ -31,6 +36,7 @@ import dev.richos.android.core.AttachmentLimits
 import dev.richos.android.core.ConnectionReason
 import dev.richos.android.core.CoreError
 import dev.richos.android.core.OutboxState
+import dev.richos.android.core.Theme
 import dev.richos.android.design.RichTheme
 import dev.richos.android.design.phoneTheme
 import dev.richos.android.ui.UiEvent
@@ -172,14 +178,25 @@ class ShareActivity : ComponentActivity() {
     internal val shown: ShareSheet? get() = sheet.value
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // The translucent platform theme otherwise leaves black bars over the caller.
+        window.addFlags(LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        enableEdgeToEdge(
+            // White icons over the dimmed caller, even when it has a white background.
+            statusBarStyle = SystemBarStyle.dark(0x29000000),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         // A-7: a press on this sheet sends words to Rich, so no press is taken through another app's overlay.
         window.decorView.filterTouchesWhenObscured = true
         val app = application as RichApplication
         setContent {
             val state by app.store.states.collectAsStateWithLifecycle()
-            RichTheme(phoneTheme()) {
+            val theme = phoneTheme()
+            LaunchedEffect(theme) {
+                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars =
+                    theme == Theme.LIGHT
+            }
+            RichTheme(theme) {
                 sheet.value?.let { s ->
                     ShareSheetView(
                         s, limitMb, ::onEvent, overApp = true,

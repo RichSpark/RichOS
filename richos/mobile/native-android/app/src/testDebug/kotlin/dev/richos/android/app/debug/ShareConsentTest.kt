@@ -70,6 +70,14 @@ class ShareConsentTest {
     private fun queued() = app.store.current!!.state.outbox.filter { it.text.contains("outside@example.com") }
 
     @Test
+    fun `share window draws the system bars over the caller and the sheet`() {
+        offline()
+        val window = Robolectric.buildActivity(ShareActivity::class.java, hostile()).create().get().window
+        assertTrue(window.attributes.flags and LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS != 0)
+        assertTrue(!window.isNavigationBarContrastEnforced)
+    }
+
+    @Test
     @Suppress("DEPRECATION")
     fun `keyboard resizes the photo share instead of panning Send and the destination offscreen`() {
         val activity = ComponentName(app, ShareActivity::class.java)
