@@ -110,8 +110,11 @@ share = plist(os.path.join(release, "PlugIns", "RichOSShare.appex", "Info.plist"
 service = plist(os.path.join(release, "PlugIns", "RichOSNotificationService.appex", "Info.plist"))
 names_ok = (group == f"group.{bundle}" and share.get("RichOSAppGroup") == group
             and info.get("RichOSKeychainGroup", "").endswith(f"{bundle}.shared")
-            and service.get("RichOSKeychainGroup") == info.get("RichOSKeychainGroup"))
-(ok if names_ok else bad)(f"R4 App Group {group} and the Keychain group reach the app and both extensions",
+            and service.get("RichOSKeychainGroup") == info.get("RichOSKeychainGroup")
+            and info.get("RichOSShareSigningGroup", "").endswith(f"{bundle}.signing")
+            and share.get("RichOSShareSigningGroup") == info.get("RichOSShareSigningGroup")
+            and "RichOSShareSigningGroup" not in service)
+(ok if names_ok else bad)(f"R4 App Group {group} and the Keychain groups reach only their intended extensions",
                           f"app {group}/{info.get('RichOSKeychainGroup')}, share {share.get('RichOSAppGroup')}, service {service.get('RichOSKeychainGroup')}")
 
 # R5

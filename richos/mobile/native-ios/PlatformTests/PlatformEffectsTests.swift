@@ -187,11 +187,9 @@ final class PlatformEffectsTests: XCTestCase {
         return ((found as? [[String: Any]]) ?? []).compactMap { $0[kSecAttrAccessGroup as String] as? String }.sorted()
     }
 
-    /// Security review I-4: the device signing key is kept in the app's own Keychain group, which
-    /// neither extension holds, not in the shared group both do. An earlier build's key is moved there
-    /// and still signs as the same device. The reply-preview key stays in the shared group, where the
-    /// notification extension reads it.
-    func testTheSigningKeyIsKeptWhereOnlyTheAppCanReadIt() async throws {
+    /// The original item stays private. The app verifies a separate copy for Share.
+    /// The notification service keeps access to the preview group alone.
+    func testTheAppKeepsItsOriginalKeyAndSharesOnlyAVerifiedCopy() async throws {
         let shared = try XCTUnwrap(PlatformIdentity.keychainGroup)
         let appOnly = try XCTUnwrap(PlatformIdentity.appOnlyKeychainGroup, "the app knows its own group")
         XCTAssertNotEqual(appOnly, shared)
@@ -213,6 +211,27 @@ final class PlatformEffectsTests: XCTestCase {
         let movedPoint = try await moved.publicPoint()
         XCTAssertEqual(movedPoint, point, "the same device key, so the Mac still knows it")
         XCTAssertEqual(keychainGroups(service: store.service, account: earlier), [appOnly], "moved, not copied")
+
+        let signing = try XCTUnwrap(PlatformIdentity.shareSigningGroup)
+        XCTAssertNotEqual(signing, shared)
+        XCTAssertNotEqual(signing, appOnly)
+        let device = DeviceIdentity(publicPoint: point).deviceID
+        let copy = KeychainIdentityStore(service: store.service, accessGroup: signing)
+        let before = try await copy.existingSigner(for: earlier)
+        XCTAssertNil(before)
+        let wrong = await store.prepareShare(origin: earlier, deviceID: "different")
+        XCTAssertFalse(wrong)
+        let verified = await store.prepareShare(origin: earlier, deviceID: device)
+        XCTAssertTrue(verified)
+        let restored = try await copy.existingSigner(for: earlier)?.publicPoint()
+        XCTAssertEqual(restored, point)
+        XCTAssertEqual(keychainGroups(service: store.service, account: earlier), [appOnly, signing].sorted())
+        let unavailable = KeychainIdentityStore(service: store.service, accessGroup: appOnly,
+                                                shareAccessGroup: "invalid.unentitled")
+        let failed = await unavailable.prepareShare(origin: earlier, deviceID: device)
+        XCTAssertFalse(failed)
+        let retained = try await store.existingSigner(for: earlier)?.publicPoint()
+        XCTAssertEqual(retained, point)
 
         let previews = PreviewKeyStore.shared
         try previews.erase()

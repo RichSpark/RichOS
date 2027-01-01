@@ -5,9 +5,8 @@ import Security
 #endif
 
 /// This phone's signing key for one paired origin (contract §2.2: one key per origin, never
-/// exported). Only the app signs: the Share extension hands its shares to the app, and the
-/// notification service needs only the reply-preview key, so on iPhone the key is kept in the app's
-/// own Keychain group, which neither extension holds (security review I-4).
+/// exported). The app keeps its own item and can verify a copy for Share. The notification
+/// service holds only the preview group (security review I-4).
 public protocol IdentityStore: Sendable {
     /// The key for `origin`, created on first use. Pairing is the only caller that may create one.
     func signer(for origin: String) async throws -> any Signer
@@ -51,10 +50,14 @@ public struct KeychainIdentityStore: IdentityStore {
     /// keeps working. `nil`: nothing to move.
     public let legacyAccessGroup: String?
 
-    public init(service: String = "dev.richos.native.ios.identity", accessGroup: String? = nil, legacyAccessGroup: String? = nil) {
+    /// Separate from both the app's original item and the notification preview group.
+    public let shareAccessGroup: String?
+
+    public init(service: String = "dev.richos.native.ios.identity", accessGroup: String? = nil, legacyAccessGroup: String? = nil, shareAccessGroup: String? = nil) {
         self.service = service
         self.accessGroup = accessGroup
         self.legacyAccessGroup = legacyAccessGroup
+        self.shareAccessGroup = shareAccessGroup
     }
 
     public func signer(for origin: String) async throws -> any Signer {
@@ -69,10 +72,40 @@ public struct KeychainIdentityStore: IdentityStore {
     }
 
     public func forget(origin: String) async throws {
-        for group in groups {
+        for group in groups + (shareAccessGroup.map { [$0] } ?? []) {
             let status = SecItemDelete(base(origin, group: group) as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else { throw CoreError("could not remove the key (\(status))") }
         }
+    }
+
+    /// Only the containing app prepares the copy. Its own key stays authoritative even
+    /// if provisioning, reading the copy or using its Secure Enclave handle fails.
+    public func prepareShare(origin: String, deviceID: String) async -> Bool {
+        guard let group = shareAccessGroup, let primary = accessGroup,
+              group != primary, group != legacyAccessGroup else { return false }
+        return await Self.verifyShareCopy(deviceID: deviceID) {
+            guard let data = try read(origin, group: primary),
+                  DeviceIdentity(publicPoint: try await Self.signer(from: data).publicPoint()).deviceID == deviceID
+            else { return nil }
+            let copy = KeychainIdentityStore(service: service, accessGroup: group)
+            if try copy.read(origin, group: group) != data {
+                try await copy.forget(origin: origin)
+                try copy.write(origin, data)
+            }
+            return try await copy.existingSigner(for: origin)
+        }
+    }
+
+    static func verifyShareCopy(deviceID: String, readBack: () async throws -> (any Signer)?) async -> Bool {
+        do {
+            guard let copy = try await readBack() else { return false }
+            let point = try await copy.publicPoint()
+            guard DeviceIdentity(publicPoint: point).deviceID == deviceID else { return false }
+            let probe = Data("RichConnect Share".utf8)
+            let signature = try await copy.sign(probe)
+            return try P256.Signing.PublicKey(x963Representation: point)
+                .isValidSignature(P256.Signing.ECDSASignature(rawRepresentation: signature), for: probe)
+        } catch { return false }
     }
 
     /// The group the key belongs in, then the one an earlier build may have left it in.

@@ -10,24 +10,29 @@ import RichOSCore
 enum SharePlatform {
     /// What the extension reads, derived from the app's state. Pure, so the headless tests can
     /// check it against fixtures.
-    static func context(for state: AppState, macAcceptsAttachments: Bool, limits: AttachmentLimits? = nil) -> ShareContext {
+    static func context(for state: AppState, macAcceptsAttachments: Bool, limits: AttachmentLimits? = nil,
+                        verified: SharePairing? = nil) -> ShareContext {
         let paired = state.pairing == .paired && state.consentGiven
-        let local = paired && state.book?.showingList == false ? state.book?.localID : nil
+        let pairing = SharePairing(state)
+        let directory = paired ? state.shareDirectory : nil
+        let local = directory?.local.first { $0.id == directory?.lastID }?.id
         return ShareContext(paired: paired,
                             macName: paired ? state.mac?.name : nil,
-                            threadID: paired ? local ?? state.mac?.threadID : nil,
+                            threadID: paired ? directory?.lastID ?? state.mac?.threadID : nil,
                             localChat: local != nil ? true : nil,
                             macAcceptsAttachments: paired && macAcceptsAttachments,
                             appearance: state.appearance.rawValue,
-                            attachmentLimits: paired ? limits : nil)
+                            attachmentLimits: paired ? limits : nil,
+                            pairing: pairing, directory: directory,
+                            canSign: pairing != nil && pairing == verified && macAcceptsAttachments && state.outbox.isEmpty ? true : nil,
+                            online: directory != nil && state.linkOpen ? true : nil)
     }
 
-    /// Writes the context when it changed. Called after every state change; cheap when nothing did.
-    static func mirror(_ state: AppState, macAcceptsAttachments: Bool, limits: AttachmentLimits? = nil,
-                       inbox: ShareInbox? = .shared) {
+    /// Called only when the value mirrored by the app changes.
+    static func mirror(_ context: ShareContext, inbox: ShareInbox? = .shared) {
         guard let inbox else { return }
-        let next = context(for: state, macAcceptsAttachments: macAcceptsAttachments, limits: limits)
-        guard ShareContext.read(container: inbox.container) != next else { return }
+        var next = context
+        next.updatedAt = Date()
         try? next.write(container: inbox.container)
     }
 

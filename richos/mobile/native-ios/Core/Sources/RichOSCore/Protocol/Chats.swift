@@ -22,6 +22,8 @@ public struct Chat: Codable, Equatable, Identifiable, Sendable {
 
     public var name: String { titled == false || title.isEmpty ? "New chat" : title }
     public var companyName: String { company ?? "No company" }
+    // A question takes priority over working in the Mac's single state field.
+    var limitsPageReads: Bool { state == "working" || state == "needs_you" }
     public var needsAttention: Bool { state == "new" || state == "needs_you" }
     public var visible: Bool { archived != true && later_until == nil }
     public static func precedes(_ a: Self, _ b: Self) -> Bool {

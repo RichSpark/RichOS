@@ -59,7 +59,7 @@ extension ConversationReducer {
 
     static func created(_ s: inout AppState, client: String, thread: String, hash: String?, at: Int64, _ effects: inout [Effect]) {
         guard !thread.isEmpty, let first = s.outbox.first(where: { $0.clientID == client }),
-              let id = first.localChat, let company = first.creatingCompany, var entry = s.book?.entry(id),
+              let id = first.localChat, let company = first.creatingCompany, let entry = s.book?.entry(id),
               entry.company_id == company else { return }
         let selected = s.chatID == id
         let messages = selected ? s.messages : s.book?.windows[id]?.messages ?? []
@@ -70,6 +70,13 @@ extension ConversationReducer {
                 address(&s.outbox[i], thread: thread, text: bubble.text, duration: bubble.durationMs)
             }
         }
+        bind(&s, entry: entry, thread: thread, selected: selected, &effects)
+        reduce(&s, .deliveryAccepted(clientID: client, at: at, textSHA256: hash), &effects)
+    }
+
+    private static func bind(_ s: inout AppState, entry: Chat, thread: String, selected: Bool, _ effects: inout [Effect]) {
+        let id = entry.id
+        var entry = entry
         entry.id = thread
         var created = s.book?.createdThreads ?? [:]
         created[id] = thread
@@ -84,7 +91,31 @@ extension ConversationReducer {
         } else if let held = s.book?.windows.removeValue(forKey: id) {
             s.book?.windows[thread] = held
         }
-        reduce(&s, .deliveryAccepted(clientID: client, at: at, textSHA256: hash), &effects)
+    }
+
+    /// The sheet can start a chat without navigating the app. If the first receipt
+    /// already arrived there, resolve the local address before taking any followers.
+    static func prepareShare(_ intake: SharedIntake, in s: inout AppState, _ effects: inout [Effect]) -> Bool {
+        guard let company = intake.newCompanyID else { return true }
+        guard let id = intake.chatID, !company.isEmpty, s.book?.canCreate == true,
+              s.pairing == .paired, s.consentGiven else { return false }
+        if let thread = s.book?.createdThreads?[id] {
+            return intake.createdThreadID == nil || intake.createdThreadID == thread
+        }
+        guard let name = s.book?.companies.first(where: { $0.id == company })?.name else { return false }
+        if let index = s.book?.local.firstIndex(where: { $0.id == id }) {
+            if let previous = s.book?.local[index].company_id, previous != company { return false }
+            s.book?.local[index].company_id = company
+            s.book?.local[index].company = name
+        } else {
+            guard s.book?.entry(id) == nil else { return false }
+            s.book?.local.append(Chat(id: id, title: "New chat", titled: false, company_id: company, company: name))
+        }
+        if let thread = intake.createdThreadID, !thread.isEmpty, var entry = s.book?.entry(id) {
+            entry.last_at = isoMillis(intake.createdAt)
+            bind(&s, entry: entry, thread: thread, selected: s.chatID == id, &effects)
+        }
+        return true
     }
 }
 
