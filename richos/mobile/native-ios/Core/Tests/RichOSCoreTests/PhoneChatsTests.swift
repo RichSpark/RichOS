@@ -475,3 +475,53 @@ extension PhoneChatsTests {
         #expect(older.state.book?.loaded.contains("thr_catalog") == false)
     }
 }
+
+extension PhoneChatsTests {
+    @Test func discardRefusedFirstRestoresCompanyChoiceAndLetsTheNextMessageStart() throws {
+        for queued in [false, true] {
+            var s = try paired()
+            func act(_ action: Action) { s = Reducer.reduce(s, action).state }
+            act(.chat(.new(id: "local", company: "north")))
+            act(.compose(text: "One"))
+            act(.sendDraft(clientID: "first", at: 1))
+            if queued {
+                act(.compose(text: "Two"))
+                act(.sendDraft(clientID: "second", at: 2))
+            }
+            act(.deliveryFailed(clientID: "first", failure: .refused(reason: "Refused"), at: 3))
+            act(.discardMessage(id: "first"))
+            if !queued {
+                #expect(s.creating)
+                let other = try #require(s.book?.companies.first { $0.id != "north" })
+                act(.chat(.choose(other.id)))
+                #expect(s.currentChat?.company_id == other.id)
+                act(.compose(text: "Two"))
+                act(.sendDraft(clientID: "second", at: 4))
+            }
+            let next = try #require(s.outbox.first)
+            #expect(next.clientID == "second" && next.state == .sending)
+            #expect(next.creatingCompany == s.currentChat?.company_id)
+        }
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func removedCompanyLeavesTheFollowingMessageWaitingForAChoice() throws {
+        var s = try paired()
+        func act(_ action: Action) { s = Reducer.reduce(s, action).state }
+        act(.chat(.new(id: "local", company: "north")))
+        for word in ["One", "Two"] {
+            act(.compose(text: word))
+            act(.sendDraft(clientID: word, at: 1))
+        }
+        s.book?.companies.removeAll { $0.id == "north" }
+        act(.deliveryFailed(clientID: "One", failure: .refused(reason: "This company is not on your Mac."), at: 2))
+        act(.discardMessage(id: "One"))
+        #expect(s.needsCompany)
+        #expect(s.outbox.first?.readyForThread == false)
+        let chosen = try #require(s.book?.companies.first)
+        act(.chat(.choose(chosen.id)))
+        #expect(s.outbox.first?.creatingCompany == chosen.id)
+        #expect(s.outbox.first?.state == .sending)
+    }
+}

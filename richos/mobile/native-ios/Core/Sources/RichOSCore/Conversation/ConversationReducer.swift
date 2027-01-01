@@ -139,8 +139,19 @@ public enum ConversationReducer {
             pump(&s, at: at, &effects)
         case .discardMessage(let id):
             guard let i = s.outbox.firstIndex(where: { $0.clientID == id }), s.outbox[i].state != .sending else { return }
-            releaseFiles(of: s.outbox.remove(at: i), &effects)
+            let removed = s.outbox.remove(at: i)
+            releaseFiles(of: removed, &effects)
             s.messages.removeAll { $0.id == id }
+            if let company = removed.creatingCompany, let local = removed.localChat,
+               let index = s.book?.local.firstIndex(where: { $0.id == local }) {
+                s.book?.local[index].last_at = nil
+                s.book?.local[index].last_words = s.messages.last?.text
+                if s.book?.companies.contains(where: { $0.id == company }) != true {
+                    s.book?.local[index].company_id = nil
+                    s.book?.local[index].company = nil
+                }
+                startWaiting(&s, index: index, &effects)
+            }
             if case .blockedByUnsentWork = s.pairingProblem {
                 s.pairingProblem = s.outbox.isEmpty ? nil : .blockedByUnsentWork(count: s.outbox.count)
             }
