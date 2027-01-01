@@ -101,7 +101,12 @@ event: recent
 data: {"thread_id":"thr_catalog","messages":[ …the last 30 rows… ],"more":true}
 ```
 
-Rows have the shape of every message row. `more` says older messages exist; they come from the
+Rows have the shape of every message row. The answer Rich is still writing says `complete:false` and
+`state:"streaming"`, here as in the `hello` and the backfill, with the words so far; a text a tool call
+has closed says `true` and so does every text once the turn has ended, however it ended. A phone never
+keeps such a page as the finished answer: it asks again when the chat's entry changes.
+
+`more` says older messages exist; they come from the
 backfill (`GET /api/events?thread_id=…&before=…&limit=…`), as does a chat that is not on the phone.
 A reconnection answered with its tail sends none of this again. Leave `recent` out when the phone
 already holds them.
