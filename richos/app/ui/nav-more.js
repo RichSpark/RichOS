@@ -39,6 +39,8 @@
   const buttons = new Map(DEFAULT.map(([k]) => [k, document.getElementById("nr-" + k)]));
   const railBtn = (k) => buttons.get(k);
   const offered = (t) => !railBtn(t.k).hidden;
+  /// Its gold dot is on: it needs the user.
+  const dotOn = (k) => !!railBtn(k).querySelector(".nr-dot:not([hidden])");
 
   // ---- the order ---------------------------------------------------------------------------------
   const fresh = () => DEFAULT.map(([k, on]) => ({ k, on }));
@@ -84,7 +86,7 @@
     // Moved only when the order is another one: a button that moves while it is pressed loses the press.
     const now = [...more.parentNode.children].filter((b) => want.includes(b));
     if (want.some((b, i) => b !== now[i])) more.before(...want);
-    const needs = under(o).some((t) => railBtn(t.k).querySelector(".nr-dot:not([hidden])"));
+    const needs = under(o).some((t) => dotOn(t.k));
     more.querySelector(".nr-dot").hidden = !needs;
     more.setAttribute("aria-label", needs ? "More, a tool in here needs you" : "More");
     rail.paint();
@@ -113,7 +115,7 @@
       const b = railBtn(t.k), i = el("button", "nr-menu-item");
       i.dataset.k = t.k;
       i.append(b.querySelector(".nr-glyph").cloneNode(true), el("span", "nr-menu-name", NAME[t.k]));
-      if (b.querySelector(".nr-dot:not([hidden])")) {
+      if (dotOn(t.k)) {
         i.append(el("span", "nr-menu-dot"));
         i.setAttribute("aria-label", b.getAttribute("aria-label"));
       }
@@ -425,14 +427,14 @@
 
   // A tool that comes or goes, and a dot that comes or goes on a tool under the dots. A dot is often
   // set to what it already is, and then nothing here is drawn again.
-  const offers = () => listed().map((t) => t.k).join();
-  const needy = () => under().filter((t) => railBtn(t.k).querySelector(".nr-dot:not([hidden])")).map((t) => t.k).join();
-  let was = "";
+  const here = () => DEFAULT.filter(([k]) => !railBtn(k).hidden).map(([k]) => k).join();
+  const needy = () => DEFAULT.filter(([k]) => dotOn(k)).map(([k]) => k).join();
+  let tools = here(), dots = needy();
   new MutationObserver(() => {
-    const now = offers() + "|" + needy();
-    if (now === was) return;
-    const came = was.split("|")[0] !== offers();
-    was = now;
+    const came = tools !== here();
+    if (!came && dots === needy()) return;
+    tools = here();
+    dots = needy();
     lay(order, true);
     if (!menu.hidden) fill();
     if (came && !card.hidden && !endDrag) {
