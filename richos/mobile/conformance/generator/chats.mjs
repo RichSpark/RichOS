@@ -228,6 +228,27 @@ const FIELD_CASES = [
 
 // ---- the file -----------------------------------------------------------------------------------
 
+// Keep the original page positions. The live stream's IDs are not history cursors.
+function openingPage() {
+	const query = { thread_id: catalog.id, hello_limit: '100' };
+	const latest = 3000;
+	const messages = Array.from({ length: 100 }, (_, i) => {
+		const cursor = latest - 99 + i;
+		const complete = cursor < latest;
+		return { id: `t${cursor}:text:0`, thread_id: catalog.id, cursor, role: 'rich', kind: 'text',
+			text: complete ? `Item ${cursor} checked.` : 'I am checking', created_at: iso(AT - (latest - cursor) * 1000),
+			client_id: null, has_audio: false, from_microphone: false, state: complete ? 'complete' : 'streaming', complete };
+	});
+	return {
+		rule: 'Sign hello_limit=100 on every stream, including reconnects. A replay sends only the tail. A hello carries the newest 100 rows or fewer, with more true only if older rows exist. An older Mac omits more and sends all rows. Without hello_limit the Mac still sends all rows.',
+		request: get('paged hello', '/api/events', query),
+		resume: get('paged reconnect', '/api/events', { ...query, since: '412' }),
+		note: 'As for recent, auth goes last on the wire. The frame shows the chat fields of a hello. Keep the saved words until it arrives. Continue the unfinished row live. Scroll back with before=2901.',
+		frame: { event: 'hello', data: { thread_id: catalog.id, latest_cursor: latest, more: true, messages,
+			capabilities: ['text', 'chats'], companies, chats: [entry(working, messages.at(-1).text), LIST.chats[0], LIST.chats[2]] } }
+	};
+}
+
 export function chatsAndJobs() {
 	const sent = '2026-12-29T15:12:00.000Z';
 	return {
@@ -253,6 +274,7 @@ export function chatsAndJobs() {
 		last_words_cases: LINE_CASES,
 		hello: { rule: 'companies is the whole sidebar in its order, also companies without a chat. chats is every chat. Replace both from each hello, never merge.', companies: LIST.companies, chats: LIST.chats, job: null },
 		chats_frame: { event: 'chats', rule: 'Replace each entry in chats by id, remove every id in gone, replace the companies when the key is there. The frame takes no cursor of its own.', cases: FRAME_CASES },
+		hello_limit: openingPage(),
 		recent: {
 			rule: 'Add recent=<n> (at most 20) to the stream request to get, once behind a hello, the last 30 messages of the n newest chats other than the one the hello carries. A reconnection answered with its tail sends none. Leave it out when the phone already holds them.',
 			request: get('stream with recent', '/api/events', { thread_id: 'thr_lease', recent: '20' }),

@@ -64,7 +64,7 @@ function count(file, body) {
 		case 'attachments.json': return n(body.attachment_id_cases) + n(body.upload_cases) + n(body.limit_sequence) + n(body.commit_cases);
 		case 'push-registration-fcm.json': return n(body.registration_cases) + n(body.requests);
 		case 'chats-and-jobs.json': return n(body.state_cases) + n(body.last_words_cases) + n(body.chats_frame.cases) + n(body.new_chat.requests) + n(body.job.sequences)
-			+ n(body.okay.requests) + n(body.okay.answer_cases) + n(body.okay.field_cases) + n(body.previews.offered_cases) + 4;
+			+ n(body.okay.requests) + n(body.okay.answer_cases) + n(body.okay.field_cases) + n(body.previews.offered_cases) + 5;
 		default: return n(body.cases);
 	}
 }
