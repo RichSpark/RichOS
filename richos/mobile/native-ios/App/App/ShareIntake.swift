@@ -52,7 +52,8 @@ enum ShareIntake {
             return SharedIntake.Item(clientID: message.clientID, commitBody: message.commitBody,
                                      text: body?["text"] as? String, files: files)
         }
-        return SharedIntake(messages: messages, createdAt: envelope.createdAtMs, alreadyAccepted: accepted)
+        return SharedIntake(messages: messages, createdAt: envelope.createdAtMs, alreadyAccepted: accepted,
+                            chatID: envelope.threadID)
     }
 
     /// One pass at a time: launch and becoming active can both ask at once.
@@ -69,11 +70,13 @@ enum ShareIntake {
         taking = true
         defer { taking = false }
         for envelope in SharePlatform.waiting(nowMs: nowMs, inbox: inbox) {
-            let before = Set(store.state.messages.flatMap { [$0.id, $0.clientID].compactMap { $0 } })
+            // Never use a local ID as a Mac address, even if the window changed before intake.
+            if envelope.localChat == true, store.state.shareDestination(envelope.threadID) == nil { continue }
+            let before = store.state.shareIDs(in: envelope.threadID)
             guard let intake = try? intake(for: envelope, inbox: inbox, directory: directory) else { continue }
             store.send(.takeShare(intake, at: nowMs))
             await store.settle()
-            let held = Set(store.state.messages.flatMap { [$0.id, $0.clientID].compactMap { $0 } })
+            let held = store.state.shareIDs(in: envelope.threadID)
             let taken = intake.messages.allSatisfy { held.contains($0.clientID) }
             if taken, store.savesWrites {
                 SharePlatform.taken(envelope, inbox: inbox)

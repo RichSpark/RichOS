@@ -7,7 +7,7 @@ const { readFileSync, rmSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { createScratch } = require('./storage.cjs');
 
-for (const chats of [false, true]) test(`isolated lab (chat seed ${chats}) verifies signed requests and closes its session`, { timeout: 15000 }, async t => {
+for (const chats of [false, true]) test(`isolated lab (chat seed ${chats}) verifies signed requests and closes its session`, { timeout: chats ? 35000 : 15000 }, async t => {
   const dir = createScratch('native-lab');
   const child = spawn(process.execPath, [join(__dirname, '../cli/mobile.mjs'), 'lab', 'serve'], {
     env: { ...process.env, RICHOS_MOBILE_CACHE: dir, RICHOS_LAB_PORT: '0', RICHOS_LAB_CHATS: chats ? '1' : '0', RICHOS_MOBILE_MAC_ORIGIN: 'https://lab.example', TMPDIR: dir + '/' },
@@ -64,7 +64,20 @@ for (const chats of [false, true]) test(`isolated lab (chat seed ${chats}) verif
       assert.deepEqual(live.words, words);
       assert.equal(live.deviceId, paired.device_id);
       assert(live.connectedAt > 0);
+      if (since === 200) {
+        // A quiet paired lab must speak before the phone's 20-second silence limit.
+        const stop = setTimeout(() => reader.cancel(), 19000);
+        try {
+          while (!/: keep-alive \d+\n\n/.test(data)) {
+            const part = await reader.read();
+            assert(!part.done, 'no keep-alive on the idle chat stream');
+            data += part.value;
+          }
+        } finally { clearTimeout(stop); }
+      }
       await reader.cancel();
+      for (let i = 0; i < 50 && status().activeStreams; i++) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(status().activeStreams, 0);
       assert(!data.includes('event: message'));
       const hello = JSON.parse(data.split('\n')[1].slice('data: '.length));
       assert.deepEqual(hello.messages, first.state.messages);

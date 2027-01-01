@@ -68,6 +68,11 @@ actor RoutedMac: HTTPTransport {
         #expect(s.messages.map(\.id) == ["turn_8:user", "turn_8:text:0", "turn_9:user", "turn_9:text:0"], "the stream built the conversation")
         #expect(s.reply == nil && s.screen == .conversation)
 
+        // The paired Mac in this vector predates companies. Pick a listed chat before sending.
+        #expect(s.book?.showingList == true && s.book?.canCreate == false)
+        #expect(s.book?.chats.map(\.id) == ["thr_5c1e", "thr_77aa"])
+        s = try await host.dispatch(.chat(.open("thr_5c1e")))
+        #expect(s.currentChat?.name == "the proposal" && s.book?.showingList == false)
         s = try await host.dispatch(.compose(text: "Thanks"))
         s = try await host.dispatch(.sendDraft(clientID: "c1", at: 200))
         #expect(s.outbox.isEmpty && s.messages.last?.id == "c1" && s.messages.last?.delivery == nil, "delivered through the courier")

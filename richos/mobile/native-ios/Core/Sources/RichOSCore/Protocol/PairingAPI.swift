@@ -80,9 +80,10 @@ public enum PairingWire {
     }
 
     /// The message that commits uploaded files; only ITS 200 means the Mac accepted the message.
-    public static func attachmentCommitBody(clientID: String, threadID: String?, text: String?, files: [(id: String, sha256Hex: String)], sentAtISO: String) -> Data {
+    public static func attachmentCommitBody(clientID: String, threadID: String?, text: String?, files: [(id: String, sha256Hex: String)], sentAtISO: String, companyID: String? = nil) -> Data {
         var fields = ["\"client_id\":\(json(clientID))"]
-        if let threadID { fields.append("\"thread_id\":\(json(threadID))") }
+        if let companyID { fields.append("\"company_id\":\(json(companyID))") }
+        else if let threadID { fields.append("\"thread_id\":\(json(threadID))") }
         fields.append("\"kind\":\"attachments\"")
         if let text, !text.isEmpty { fields.append("\"text\":\(json(text))") }
         fields.append("\"attachments\":[" + files.map { "{\"id\":\(json($0.id)),\"sha256\":\(json($0.sha256Hex))}" }.joined(separator: ",") + "]")
@@ -112,6 +113,7 @@ public struct PairingAnswerWire: Decodable, Equatable, Sendable {
     public var caFingerprint: String
     public var challenge: String?
     public var apiBase: String?
+    public var threads: [Chat]?
     public var threadID: String?
     public var capabilities: [String]?
     public var protocolVersion: Int?
@@ -121,7 +123,7 @@ public struct PairingAnswerWire: Decodable, Equatable, Sendable {
     /// a number is the same as none (the whole window), never a reason to refuse the pairing.
     public var confirmWithinSeconds: Double?
     enum CodingKeys: String, CodingKey {
-        case challenge, capabilities
+        case challenge, capabilities, threads
         case deviceID = "device_id", caFingerprint = "ca_fingerprint_sha256", apiBase = "api_base", threadID = "thread_id"
         case protocolVersion = "protocol_version", attachmentLimits = "attachment_limits"
         case pairingVersion = "pairing_version", confirmWithinSeconds = "confirm_within_seconds"
@@ -131,6 +133,7 @@ public struct PairingAnswerWire: Decodable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         deviceID = try c.decode(String.self, forKey: .deviceID)
         caFingerprint = try c.decode(String.self, forKey: .caFingerprint)
+        threads = try c.decodeIfPresent([Chat].self, forKey: .threads)
         challenge = try c.decodeIfPresent(String.self, forKey: .challenge)
         apiBase = try c.decodeIfPresent(String.self, forKey: .apiBase)
         threadID = try c.decodeIfPresent(String.self, forKey: .threadID)

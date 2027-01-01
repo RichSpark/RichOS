@@ -221,6 +221,17 @@ await checkAsync("D13 an upload 200 alone is never 'accepted'",
 await checkAsync("A1 offline: Saved, with nothing sent", await ShareAttempt.run(two, inbox: inbox, transport: happy, online: false) == .saved(.offline))
 await checkAsync("A2 no signed connection in this build: Saved, never Sent", await ShareAttempt.run(two, inbox: inbox, transport: nil, online: true) == .saved(.cannotSendHere))
 await checkAsync("A3 accepted within the wait: Sent", await ShareAttempt.run(two, inbox: inbox, transport: FakeMac { _, _ in json(200, "{}") }, online: true) == .sent)
+let companies = try JSONDecoder().decode(ChatFrame.self, from: Data(#"{"companies":[{"id":"north","name":"Northwind"},{"id":"other","name":"Other"}],"chats":[]}"#.utf8))
+let chats = Reducer.reduce(state, .chat(.snapshot(["chats"], companies, "thr_5c1e", nil))).state
+let draft = Reducer.reduce(chats, .chat(.new(id: "local", company: "north"))).state
+let destination = SharePlatform.context(for: draft, macAcceptsAttachments: true)
+check("S1 the extension targets the open draft, not the last Mac thread", destination.threadID == "local" && destination.localChat == true)
+let deferred = try inbox.write(caption: "For Northwind", files: [photo1], threadID: destination.threadID!, nowMs: 20, localChat: destination.localChat)
+let otherMac = FakeMac { _, _ in json(200, "{}") }
+await checkAsync("S2 local drafts stay on the phone until app intake", await ShareAttempt.run(deferred, inbox: inbox, transport: otherMac, online: true) == .saved(.cannotSendHere))
+check("S3 no upload and no placeholder on the wire", otherMac.requests.isEmpty && !deferred.messages[0].commitBody.contains("thread_id"))
+let listed = Reducer.reduce(draft, .chat(.list)).state
+check("S4 sharing from the list keeps its former destination", SharePlatform.context(for: listed, macAcceptsAttachments: true).threadID == "thr_5c1e")
 let slow = FakeMac { _, _ in json(200, "{}") }
 slow.delayMs = 5000
 let started = Date()

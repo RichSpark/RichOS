@@ -17,6 +17,10 @@ public struct AppState: Codable, Equatable, Sendable {
     /// the file is left untouched (it may hold unsent work) — the preserved client's rule.
     public static let schemaVersion = 2
 
+    public var book: ChatBook?
+    public var companyRequired = false
+    var requestedPreviews: Set<String> = []
+    public var previews: [String: Data] = [:]
     public var schema: Int = AppState.schemaVersion
 
     // MARK: pairing (round-12 group 1)
@@ -43,8 +47,12 @@ public struct AppState: Codable, Equatable, Sendable {
     /// Your messages the Mac has not accepted yet, in the order you sent them — each with the exact
     /// bytes it will be resent with (contract §5.2, §6.4). Persisted before the bubble shows.
     public var outbox: [OutboxItem] = []
-    /// TRANSIENT. Rich is working on a reply.
-    public var reply: ReplyActivity?
+    /// The stream stays with its Mac chat while an unsent local draft is in front.
+    private var streamReply: ReplyActivity?
+    public var reply: ReplyActivity? {
+        get { book?.localID == nil ? streamReply : nil }
+        set { streamReply = newValue }
+    }
     /// TRANSIENT. Loading older messages, the start of the conversation, cached-only history.
     public var history = History()
     /// TRANSIENT. The conversation follows the newest message unless the person scrolled up.
@@ -153,13 +161,15 @@ extension AppState {
     /// Every field, plus the derived `screen`, so a CLI reader sees the surface directly. Absent
     /// fields decode to a new install's values; `screen` is ignored on the way in.
     private enum CodingKeys: String, CodingKey {
-        case readingAnchor, schema, pairing, mac, fingerprintWords, macWait, consentGiven, scanner, pairingProblem, messages, draft, outbox, reply, history, following, focusedMessageID, notifiedReply, composerFocused, playback, fileFetches, voice, keptRecordings, voiceAvailability, microphone, microphoneCard, camera, connectionNotice, troubleSinceMs, linkOpen, tunnelUp, notifications, sheet, update, textPaused, attachmentLimits, toast, appearance, screen
+        case book, companyRequired, readingAnchor, schema, pairing, mac, fingerprintWords, macWait, consentGiven, scanner, pairingProblem, messages, draft, outbox, reply, history, following, focusedMessageID, notifiedReply, composerFocused, playback, fileFetches, voice, keptRecordings, voiceAvailability, microphone, microphoneCard, camera, connectionNotice, troubleSinceMs, linkOpen, tunnelUp, notifications, sheet, update, textPaused, attachmentLimits, toast, appearance, screen
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppState()
         self.init()
+        book = try c.decodeIfPresent(ChatBook.self, forKey: .book)
+        companyRequired = try c.decodeIfPresent(Bool.self, forKey: .companyRequired) ?? false
         schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? d.schema
         pairing = try c.decodeIfPresent(Pairing.self, forKey: .pairing) ?? d.pairing
         mac = try c.decodeIfPresent(MacLink.self, forKey: .mac)
@@ -211,6 +221,8 @@ extension AppState {
         try c.encode(pairingProblem, forKey: .pairingProblem)
         try c.encode(messages, forKey: .messages)
         try c.encode(draft, forKey: .draft)
+        try c.encodeIfPresent(book, forKey: .book)
+        if companyRequired { try c.encode(true, forKey: .companyRequired) }
         try c.encode(outbox, forKey: .outbox)
         try c.encode(reply, forKey: .reply)
         try c.encode(history, forKey: .history)
@@ -277,6 +289,7 @@ extension AppState {
         /// The Mac offered `pair-wait`, so a relaunch keeps asking it to hold (and keeps 7 s between
         /// asks). Absent means no, as in every state written before it.
         public var macWaitHolds: Bool? = nil
+        public var book: ChatBook? = nil
     }
 
     public var persisted: Persisted {
@@ -292,13 +305,14 @@ extension AppState {
                   },
                   macWaitBoundMs: macWait?.boundMs, macWaitDeadlineMs: macWait?.deadlineMs,
                   macWaitRequests: macWait.flatMap { $0.requests > 0 ? $0.requests : nil },
-                  macWaitHolds: macWait.flatMap { $0.holds ? true : nil })
+                  macWaitHolds: macWait.flatMap { $0.holds ? true : nil }, book: book)
     }
 
     public init(restoring p: Persisted) throws {
         guard p.schema == Self.schemaVersion else { throw StoredSchemaError(found: p.schema) }
         self.init()
         pairing = p.pairing; mac = p.mac; fingerprintWords = p.fingerprintWords; consentGiven = p.consentGiven
+        book = p.book
         messages = p.messages; draft = p.draft; outbox = p.outbox; keptRecordings = p.keptRecordings
         notifications = p.notifications; appearance = p.appearance; notifiedReply = p.notifiedReply
         pendingAttachments = p.pendingAttachments ?? []
@@ -317,7 +331,17 @@ extension AppState {
             outbox[i].state = .waiting
             outbox[i].notBefore = 0
         }
-        for i in messages.indices where messages[i].delivery == .sending { messages[i].delivery = .waiting }
+        func resume(_ rows: inout [Message]) {
+            for i in rows.indices where rows[i].delivery == .sending { rows[i].delivery = .waiting }
+        }
+        resume(&messages)
+        // A press can still be in flight after the person opens another chat.
+        if let windows = book?.windows {
+            for (id, var window) in windows where window.messages.contains(where: { $0.delivery == .sending }) {
+                resume(&window.messages)
+                book?.windows[id] = window
+            }
+        }
         // Saved history is on screen before the Mac has confirmed it (round-12 `launch-cached`);
         // connecting clears this.
         history.cached = !messages.isEmpty
@@ -498,6 +522,10 @@ public struct OutboxItem: Codable, Equatable, Sendable {
     /// Why it is blocked or was last refused, in the Mac's words when it gave any.
     public var lastReason: String?
     /// Photos and files: each is uploaded before `body` (then the commit's exact bytes) is sent.
+    public var localChat: String?
+    public var creatingCompany: String?
+    public var jobID: String?
+    public var okayID: String?
     public var questionID: String?
     public var questionAnswerText: String?
     public var files: [OutboxFile]?

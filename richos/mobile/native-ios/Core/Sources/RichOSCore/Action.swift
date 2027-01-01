@@ -7,6 +7,8 @@ import Foundation
 /// spelling is `{"type": "<kebab-case>", …fields}`, the preserved mobile CLI's action envelope
 /// (`richos/mobile/cli/mobile.mjs`). Cases arrive with the reducer logic that gives them meaning.
 public enum Action: Equatable, Sendable {
+    case chat(ChatAction)
+    indirect case inThread(String, Action)
     // composer
     case compose(text: String)
     case setAppearance(Appearance)
@@ -257,6 +259,9 @@ public struct PairAnswer: Codable, Equatable, Sendable {
 public enum Effect: Equatable, Sendable {
     /// Write `AppState.persisted` to durable storage.
     case persist
+    case loadRecent(String)
+    case seen(String, String)
+    case preview(String, String)
     /// Generate (or reuse) this origin's device key and send `POST /api/pair` with the code.
     case pair(PairLink)
     /// Send the signed six-word answer (contract §2.5). The reducer sends it only for "They do not
@@ -325,6 +330,29 @@ public enum Reducer {
         var next = state
         var effects: [Effect] = []
         switch action {
+        case .chat(let action):
+            ConversationReducer.chat(&next, action, &effects)
+        case .inThread(let thread, let event):
+            guard next.mac?.threadID == thread else { break }
+            // A live reply is not in the saved window. An open question can hide
+            // the working state, so the stream itself also invalidates that page.
+            switch event {
+            case .replyStarted, .replyDelta:
+                if next.book?.loaded.contains(thread) == true { next.book?.loaded.remove(thread) }
+            default: break
+            }
+            if next.book?.localID != nil {
+                switch event {
+                case .messagesArrived(let rows): ConversationReducer.mergeHeld(&next, rows, in: thread)
+                case .replyStarted, .replyDelta: ConversationReducer.reduce(&next, event, &effects)
+                case .replyFinished(let row):
+                    next.reply = nil
+                    ConversationReducer.mergeHeld(&next, [row], in: thread)
+                default: break
+                }
+            } else {
+                ConversationReducer.reduce(&next, event, &effects)
+            }
         case .compose(let text):
             next.draft = text
         case .setAppearance(let appearance):
@@ -366,11 +394,23 @@ public enum Reducer {
         default:
             ConversationReducer.reduce(&next, action, &effects)
         }
+        if state.mac?.origin != next.mac?.origin || next.mac == nil {
+            next.book = nil
+            next.previews = [:]
+        }
+        switch action {
+        case .connected, .chat(.open), .messagesArrived, .inThread(_, .messagesArrived), .olderLoaded, .replyFinished, .inThread(_, .replyFinished):
+            ConversationReducer.requestPreviews(&next, &effects)
+        default: break
+        }
+        if effects.contains(.disconnect) { next.requestedPreviews = [] }
         // Whatever closes the stream (leaving the screen, no network, revocation, forgetting the Mac)
         // closes the link the outbox moves on.
         if effects.contains(.disconnect) { next.linkOpen = false }
         // Persist only when something durable changed: a touch-rate action never writes a file.
-        if next.persisted != state.persisted { effects.insert(.persist, at: 0) }
+        if next.persisted != state.persisted || next.previews != state.previews {
+            effects.insert(.persist, at: 0)
+        }
         return (next, effects)
     }
 }
