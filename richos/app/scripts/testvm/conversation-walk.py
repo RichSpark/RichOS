@@ -693,6 +693,9 @@ class AccessibilityRequests(threading.Thread):
         super().__init__(daemon=True)
         self.walk, self.deny, self.seen, self.done, self.up = walk, deny, [], threading.Event(), set()
         self.allow_after = allow_after
+        # Held during the steps: a message typed meanwhile took the front from System Settings and
+        # the press was refused (walk-direct of 2027-01-01). A person does one thing at a time too.
+        self.hands = threading.Lock()
 
     def run(self):
         while not self.done.wait(3):
@@ -741,7 +744,8 @@ class AccessibilityRequests(threading.Thread):
         if n == 1 and self.allow_after is not None and not self.done.wait(self.allow_after):
             entry['steps'] = []
             try:
-                self.allow_by_hand(entry['steps'])
+                with self.hands:
+                    self.allow_by_hand(entry['steps'])
             except Exception as exc:  # whatever failed, the walk goes on and its record says so
                 entry['allow_failed'] = str(exc)[-400:]
                 print('allow FAILED: %s' % entry['allow_failed'], flush=True)
@@ -903,6 +907,9 @@ def main():
                     step['text'] = step['text'].replace(READER_PLACEHOLDER, base)
         walk.began_ms = walk.clock()  # the actor verdicts cover this conversation from here on
         for n, step in enumerate(walk.steps, 1):
+            if requests:
+                with requests.hands:
+                    pass  # the permission is being given: the next message waits for it
             try:
                 record = walk.run_step(n, step)
             except (StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
