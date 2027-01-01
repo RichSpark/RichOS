@@ -692,7 +692,7 @@ extension PhoneChatsTests {
         func act(_ action: Action) { s = Reducer.reduce(s, action).state }
         act(.chat(.open(id)))
         act(.connected(at: 1))
-        act(.chat(.snapshot(["chats"], frame, id, nil)))
+        act(.chat(.snapshot(["chats"], frame, id, nil, complete: false)))
         #expect(s.book?.loaded.contains(id) == false)
         act(.inThread(id, .replyDelta(text: "The own")))
         act(.backgrounded(at: 2))
@@ -703,7 +703,10 @@ extension PhoneChatsTests {
         let hello = Reducer.reduce(s, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
         #expect(!hello.effects.contains(.loadRecent(id)))
         s = hello.state
-        act(.chat(.recent(page(id, through: 5))))
+        var partial = page(id, through: 6)
+        partial.messages[4].complete = false
+        act(.chat(.recent(partial)))
+        #expect(s.book?.windows[id]?.messages.map(\.text) == ["m1", "m2", "m3", "m4", "m6"])
         #expect(s.book?.loaded.contains(id) == false)
         frame.chats[0].state = "new"
         let finished = Reducer.reduce(s, .chat(.changes(frame)))
@@ -782,5 +785,24 @@ extension PhoneChatsTests {
         #expect(s.reply == .streaming(text: "The rent is"))
         act(.chat(.open("thr_catalog")))
         #expect(s.reply == nil)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func finishedPagesStayAvailableWhileAJobIsRunning() throws {
+        var s = try cached()
+        let id = "thr_catalog"
+        var frame = try changed(s, minute: 40)
+        frame.chats[0].state = "working"
+        frame.chats.append(try #require(s.book?.entry("thr_lease")))
+        s = Reducer.reduce(s, .chat(.changes(frame))).state
+        s = Reducer.reduce(s, .chat(.recent(page(id, through: 5)))).state
+        #expect(!s.needsRecent)
+        let hello = Reducer.reduce(s, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
+        #expect(!hello.state.needsRecent)
+        #expect(!hello.effects.contains(.loadRecent(id)))
+        s = try AppState(restoring: hello.state.persisted)
+        s = Reducer.reduce(s, .chat(.open(id))).state
+        #expect(s.messages.map(\.text) == ["m1", "m2", "m3", "m4", "m5"])
     }
 }

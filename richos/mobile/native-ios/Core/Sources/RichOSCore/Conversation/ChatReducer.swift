@@ -29,7 +29,7 @@ extension ConversationReducer {
             let due = s.book?.apply(frame, replacing: true) ?? []
             if let thread {
                 if s.mac?.threadID == nil { s.mac?.threadID = thread }
-                if complete, s.book?.entry(thread)?.state != "working" {
+                if complete {
                     s.book?.loaded.insert(thread)
                 } else {
                     s.book?.loaded.remove(thread)
@@ -46,11 +46,14 @@ extension ConversationReducer {
             let id = recent.thread_id
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
             guard recent.messages.allSatisfy({ $0.threadID == id }) else { return }
-            guard s.book?.entry(id)?.state != "working", recent.messages.allSatisfy(\.complete) else {
+            // A team job can stay working long after Rich's last message. Only
+            // the rows tell us which words can be saved, including after a partial row.
+            let complete = recent.messages.allSatisfy(\.complete)
+            let rows = recent.messages.suffix(30).filter(\.complete).map(\.message)
+            if !complete {
                 s.book?.loaded.remove(id)
-                return
+                if rows.isEmpty { return }
             }
-            let rows = recent.messages.suffix(30).map(\.message)
             // A reader's older rows can stay only if the two pages meet. Otherwise
             // paging must start at the new page's first row, never across an unseen gap.
             let ids = Set(rows.map(\.id))
@@ -65,7 +68,7 @@ extension ConversationReducer {
                 window.beginning = !recent.more
                 s.book?.windows[id] = window
             }
-            s.book?.loaded.insert(id)
+            if complete { s.book?.loaded.insert(id) }
             s.book?.trim()
         case .list:
             leave(&s, &effects)
