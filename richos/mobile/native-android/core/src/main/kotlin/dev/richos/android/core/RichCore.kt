@@ -506,7 +506,7 @@ class RichCore private constructor(
             )
             val listed = if (modern) next.updateChats(ChatChanges(h.companies, h.chats), replace = true) else next
             val snapshot = if (thread == null) listed else listed.page(thread, rows, (rows.firstOrNull()?.cursor ?: 1L) > 1L, hello = true)
-            pendingPages?.value = snapshot.finishedPages()
+            pendingPages?.value = snapshot.duePages()
             snapshot.withJob(h.job.takeIf { "jobs" in h.capabilities })
         } ?: s
         "job" -> if ("jobs" !in s.capabilities) s else decode(JobFrame.serializer(), frame.data)?.let { s.withJob(it.job) } ?: s
@@ -515,18 +515,21 @@ class RichCore private constructor(
             val next = s.updateChats(change, replace = false)
             pendingPages?.let { pages ->
                 val changed = change.chats.filter { it !in s.threads }.map { it.id }
-                pages.value += changed.intersect(next.finishedPages())
+                pages.value += changed.intersect(next.duePages())
             }
             next
         } ?: s
         "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
             if ("chats" !in s.capabilities || s.threads.none { it.id == recent.thread }) return@let s
+            // A page carried by the stream also counts toward the working chat's minute.
+            if (s.threads.any { it.id == recent.thread && it.state == "working" })
+                workingRead += recent.thread to ports.clock.now()
             s.page(recent.thread, recent.messages, recent.more)
         } ?: s
         "message" -> decode(Row.serializer(), frame.data)?.let { row ->
             if ("chats" in s.capabilities && row.threadId != s.selectedThreadId) {
                 val next = s.due(row.threadId)
-                if (row.complete && row.threadId in next.finishedPages()) pendingPages?.let { it.value += row.threadId }
+                if (row.complete && row.threadId in next.duePages()) pendingPages?.let { it.value += row.threadId }
                 return@let next
             }
             val held = ProvisionalReply.retire(s.cache[row.threadId].orEmpty(), listOf(row))
@@ -833,16 +836,36 @@ class RichCore private constructor(
 
     // Owned by the foreground connection. Remove before reading so even a completion
     // arriving during the GET can invalidate it. A failed read never queues itself.
+    private var workingRead = emptyMap<String, Long>()
     private var pendingPages: MutableStateFlow<Set<String>>? = null
 
-    internal suspend fun refreshChats(onFailure: (java.io.IOException) -> Unit = { throw it }) {
-        val pending = mutex.withLock { MutableStateFlow(session.finishedPages()).also { pendingPages = it } }
+    internal suspend fun refreshChats(onFailure: (java.io.IOException) -> Unit = { throw it }) = coroutineScope {
+        val waiting = mutableSetOf<String>()
+        val pending = mutex.withLock { MutableStateFlow(session.duePages()).also { pendingPages = it } }
         try {
             while (true) {
                 pending.first { it.isNotEmpty() }
                 delay(250) // Coalesce a burst, including recent frames just behind hello.
                 for (id in pending.value) {
                     historyJob?.join()
+                    // Only wait on a changed working chat. Finishing the job
+                    // queues it immediately, even if its minute has not elapsed.
+                    val wait = mutex.withLock {
+                        val last = workingRead[id] ?: return@withLock false
+                        val age = ports.clock.now() - last
+                        if (age !in 0L until 60_000 || id !in session.duePages() ||
+                            session.threads.none { it.id == id && it.state == "working" }) return@withLock false
+                        pending.value -= id
+                        if (waiting.add(id)) launch {
+                            delay(60_000 - age)
+                            mutex.withLock {
+                                waiting.remove(id)
+                                if (id in session.duePages()) pending.value += id
+                            }
+                        }
+                        true
+                    }
+                    if (wait) continue
                     try { loadHistory(id) } catch (failure: java.io.IOException) { onFailure(failure) }
                 }
             }
@@ -854,12 +877,12 @@ class RichCore private constructor(
     private suspend fun loadHistory(refresh: String? = null): AppState = coroutineScope {
         val operation = currentCoroutineContext()[Job]!!
         var mine = 0
-        var lastAt: String? = null
+        var entry: ConversationThread? = null
         val request = mutex.withLock {
             val thread = refresh ?: session.selectedThreadId
             val p = session.pairing
             if (historyJob != null) return@withLock null
-            val newest = refresh != null && refresh in session.finishedPages()
+            val newest = refresh != null && refresh in session.duePages()
             if (refresh != null) {
                 val queue = pendingPages ?: return@withLock null
                 if (refresh !in queue.value) return@withLock null
@@ -872,7 +895,10 @@ class RichCore private constructor(
             ) {
                 return@withLock null
             }
-            if (newest) lastAt = session.threads.find { it.id == thread }?.lastAt
+            if (newest) {
+                entry = session.threads.find { it.id == thread }
+                if (entry?.state == "working") workingRead += thread to ports.clock.now()
+            }
             refreshing = refresh
             historyJob = operation
             mine = generation
@@ -886,9 +912,13 @@ class RichCore private constructor(
                 if (!visible || historyJob !== operation || generation != mine || session.pairing.apiBase != p.apiBase) return@withLock
                 val (answer, challenge) = result
                 if (!session.online) return@withLock
-                if (oldest == Long.MAX_VALUE && (thread !in session.finishedPages() ||
-                    session.threads.find { it.id == thread }?.lastAt != lastAt)) return@withLock
-                val next = if (oldest == Long.MAX_VALUE) session.page(thread, answer.messages, answer.more) else {
+                val next = if (oldest == Long.MAX_VALUE) {
+                    if (thread !in session.duePages()) return@withLock
+                    val page = session.page(thread, answer.messages, answer.more)
+                    val current = session.threads.find { it.id == thread }
+                    if (current?.lastAt != entry?.lastAt || entry?.state == "working" && current?.state != "working")
+                        page.due(thread) else page
+                } else {
                     val held = session.cache[thread].orEmpty()
                     if (held.firstOrNull()?.cursor != oldest || answer.more && answer.messages.none { it.cursor < oldest }) return@withLock
                     val rows = (answer.messages + held).distinctBy { it.id }
@@ -915,7 +945,7 @@ class RichCore private constructor(
             currentCoroutineContext().ensureActive()
             if (!visible || !session.online) return null
             // A retry for a closed chat can outlive the turn or a switch.
-            if (oldest == Long.MAX_VALUE && thread !in session.finishedPages()) return null
+            if (oldest == Long.MAX_VALUE && thread !in session.duePages()) return null
             try { return api.backfill(pairing.apiBase!!, pairing.deviceId!!, pairing.challenge!!, thread, oldest) }
             catch (failure: TransportFailure) {
                 if (!failure.retryable || attempt == 3) return null
@@ -1622,8 +1652,10 @@ class RichCore private constructor(
         // Every challenge the phone holds came from the Mac, which minted it moments before (a
         // response header, a `hello`, a pairing answer): its age is counted from here.
         if (next.pairing.challenge != session.pairing.challenge) challengeLearnedAt = next.pairing.challenge?.let { ports.clock.now() }
+        if (workingRead.isNotEmpty() && next.threads !== session.threads)
+            workingRead = workingRead.filterKeys { id -> next.threads.any { it.id == id && it.state == "working" } }
         pendingPages?.let { pages ->
-            if (session.online != next.online) pages.value = next.finishedPages()
+            if (session.online != next.online) pages.value = next.duePages()
             if (next.online && (!session.online || session.cache !== next.cache)) {
                 for (id in next.cache.keys) {
                     if ((!session.online || session.cache[id]?.firstOrNull()?.id != next.cache[id]?.firstOrNull()?.id) &&

@@ -73,10 +73,10 @@ val AppState.missingHistory get() = chats.enabled && !chats.list && currentChat?
 internal fun List<ConversationThread>.recentChats() = filter { !it.local && !it.archived && it.laterUntil == null }
     .sortedByDescending { it.lastAt }.take(20)
 
-// Only the stream supplies the open chat. Other chats get a page after the turn.
-internal fun Session.finishedPages(): Set<String> {
+// Only the stream supplies the open chat. Only the 20 most recent chats are kept up to date.
+internal fun Session.duePages(): Set<String> {
     if (!online || !paired || "chats" !in capabilities) return emptySet()
-    return threads.recentChats().filter { it.id != selectedThreadId && it.state != "working" }
+    return threads.recentChats().filter { it.id != selectedThreadId }
         .map { it.id }.toSet() - chats.loaded
 }
 
@@ -91,14 +91,14 @@ internal fun Session.needsEarlierPage(id: String): Boolean {
 
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
     if (rows.any { it.threadId != id }) return this
-    // Finished cards can follow text that is still arriving.
+    // A team job can keep a chat working long after the words are finished.
     val complete = rows.all { it.complete }
-    if (!hello && (!complete || threads.any { it.id == id && it.state == "working" })) return due(id)
+    val page = if (hello || complete) rows else rows.filter { it.complete }
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
     val held = cache[id].orEmpty()
-    val overlap = if (more && anchor(id) != null) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
-    val window = if (overlap > 0) held.take(overlap) + rows else rows
+    val overlap = if (more && (anchor(id) != null || page.isEmpty())) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val window = if (overlap > 0) held.take(overlap) + page else page
     val earlier = if (overlap > 0) (held.first().cursor > 1) else more
     return copy(cache = cache + (id to window), olderAvailable = olderAvailable + (id to earlier),
         chats = chats.copy(loaded = if (complete) chats.loaded + id else chats.loaded - id))
@@ -118,8 +118,7 @@ internal fun Session.openThread(id: String?): Session {
     val held = Draft(draft, pendingAttachments, readingAnchor)
     var drafts = chats.drafts
     if (old != null) drafts = if (held == Draft()) drafts - old else drafts + (old to held)
-    val leaving = if (old != null && (cache[old].orEmpty().any { !it.complete } ||
-        threads.any { it.id == old && it.state == "working" })) due(old) else this
+    val leaving = if (old != null && cache[old].orEmpty().any { !it.complete }) due(old) else this
     val entering = drafts[id] ?: Draft()
     return copy(
         streamCursor = if ("chats" in capabilities) null else streamCursor,
@@ -131,10 +130,12 @@ internal fun Session.openThread(id: String?): Session {
 internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session {
     val incoming = change.chats.associateBy { it.id }
     val gone = if (replace) threads.filter { !it.local && it.id !in incoming }.map { it.id }.toSet() else change.gone.toSet()
-    val previous = threads.associate { it.id to it.lastAt }
+    val previous = threads.associateBy { it.id }
     val loaded = chats.loaded.filterTo(mutableSetOf()) { id ->
         id !in gone && id in cache && (!replace && id == selectedThreadId ||
-            incoming[id]?.lastAt.orEmpty() <= previous[id].orEmpty() && cache[id].orEmpty().all { it.complete })
+            incoming[id]?.lastAt.orEmpty() <= previous[id]?.lastAt.orEmpty() &&
+                !(id in incoming && previous[id]?.state == "working" && incoming[id]?.state != "working") &&
+                cache[id].orEmpty().all { it.complete })
     }
     val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values
     val removed = selectedThreadId in gone

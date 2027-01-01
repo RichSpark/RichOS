@@ -69,7 +69,7 @@ class StaleChatsTest {
         core.frame("recent", buildJsonObject {
             put("thread_id", chat); put("messages", JsonArray(partial.takeLast(1))); put("more", true)
         })
-        assertEquals(4, dev.export().session.cache.getValue(chat).size)
+        assertEquals(listOf("m1", "m2", "m3"), dev.export().session.cache.getValue(chat).map { it.text })
         core.frame("message", row(chat, 4))
         advanceUntilIdle()
         pages.cancel()

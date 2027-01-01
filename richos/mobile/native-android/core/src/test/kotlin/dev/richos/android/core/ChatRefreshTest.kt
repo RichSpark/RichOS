@@ -14,6 +14,7 @@ class ChatRefreshTest {
     private fun at(n: Int) = isoMillis(Fixtures.EPOCH + n * 1000L)
     private fun row(t: String, n: Int, text: String = "m$n") = Row("$t-$n", t, n.toLong(), "rich", text = text, createdAt = at(n))
     private val mac = mutableMapOf(a to listOf(row(a, 1)), b to (1..3).map { row(b, it) })
+    private var jobChat: String? = null
     private val gets = mutableListOf<String>()
     private var failOnce = false
     private var failed: String? = null
@@ -31,7 +32,7 @@ class ChatRefreshTest {
     private fun list() = buildJsonArray { for ((id, rows) in mac) add(buildJsonObject {
         val text = rows.last { it.kind == "text" }
         put("id", id); put("title", id); put("company_id", "north"); put("last_at", text.createdAt); put("last_words", text.text)
-        put("state", if (rows.all { it.complete }) "new" else "working") }) }
+        put("state", if (id != jobChat && rows.all { it.complete }) "new" else "working") }) }
     private fun hello(t: String) = "id: 900\nevent: hello\ndata: " + buildJsonObject {
         put("challenge", "c"); put("thread_id", t); put("capabilities", JsonArray(listOf("text", "chats").map(::JsonPrimitive)))
         put("companies", buildJsonArray { add(buildJsonObject { put("id", "north"); put("name", "North") }) })
@@ -70,7 +71,7 @@ class ChatRefreshTest {
         deliver = onBytes
         for (frame in live) onBytes(frame.toByteArray())
     }
-    private suspend fun core() = RichCore.open(Ports(
+    private suspend fun TestScope.core() = RichCore.open(Ports(
         storage = object : OutboxStorage {
             override suspend fun all() = emptyList<OutboxItem>()
             override suspend fun put(item: OutboxItem) = Unit
@@ -80,7 +81,7 @@ class ChatRefreshTest {
             override suspend fun read() = saved
             override suspend fun write(session: Session) { writing?.await(); saved = session }
         },
-        transport = null, clock = Clock { Fixtures.EPOCH }, ids = IdSource { "x" }, http = http, keys = keys))
+        transport = null, clock = Clock { Fixtures.EPOCH + testScheduler.currentTime }, ids = IdSource { "x" }, http = http, keys = keys))
 
     private fun TestScope.owner(core: RichCore) = ConnectionOwner(core, MacApi(http, keys), stream).also { o -> backgroundScope.launch { o.run() } }
 
@@ -252,13 +253,62 @@ class ChatRefreshTest {
         val rows = listOf(row(b, 2, "The first result is").copy(complete = false, state = "streaming"), card(b, 3, 0))
         val done = ChatChanges(chats = listOf(base.threads.first(), chat.copy(state = "new")))
         val page = base.page(b, rows, false)
-        assertEquals(base.cache[b], page.cache[b])
+        assertEquals(listOf(rows.last()), page.cache[b])
         val current = page.updateChats(done, replace = true)
-        assertEquals(setOf(b), current.finishedPages())
+        assertEquals(setOf(b), current.duePages())
         assertTrue("recent=20" in ConnectionOwner.eventsPath(AppState.of(current, emptyList(), null, null), true))
         val live = base.copy(cache = base.cache + (b to rows), chats = base.chats.copy(loaded = setOf(a, b)))
         assertFalse(b in live.openThread(b).openThread(a).chats.loaded)
         assertFalse(b in live.updateChats(done, replace = true).chats.loaded)
+    }
+
+    @Test fun jobAtPairingKeepsFinishedRowsOfflineAndResumesWithoutRecent() = runTest {
+        jobChat = b
+        mac[b] = listOf(row(b, 1, "Update the website").copy(role = "ceo"), row(b, 2, "I started the job."))
+        val (phone, owner) = paired()
+        assertTrue("recent=" !in lastPath, lastPath)
+        owner.networkChanged(false)
+        runCurrent()
+        assertEquals(mac[b], core().dispatch(Action.SelectThread(b)).messages)
+        assertTrue(b in phone.state.chats.loaded)
+    }
+
+    @Test fun jobKeepsFinishedWordsWhileTheTeamWorksAndWhenItStops() = runTest {
+        mac[b] = listOf(row(b, 1, "Good morning."))
+        val (phone, owner) = paired()
+        gets.clear()
+        jobChat = b
+        suspend fun update() = live.send(ev("chats", 901, buildJsonObject { put("chats", list()) }))
+        mac[b] = mac.getValue(b) + row(b, 2, "What does it cost? Then update the site.").copy(role = "ceo") +
+            row(b, 3, "The price is $4,200. I started the job.")
+        update()
+        advanceTimeBy(1_000)
+        assertEquals(mac[b], saved.cache[b])
+        repeat(40) {
+            mac[b] = mac.getValue(b) + row(b, it + 4)
+            update()
+            advanceTimeBy(1000)
+        }
+        advanceTimeBy(21_000)
+        assertEquals(mac[b], saved.cache[b])
+        assertEquals(listOf(b, b), gets)
+        mac[b] = mac.getValue(b) + row(b, 44)
+        update()
+        advanceTimeBy(2_000)
+        jobChat = null
+        update()
+        advanceTimeBy(1_000)
+        assertEquals(listOf(b, b, b), gets)
+        owner.networkChanged(false)
+        runCurrent()
+        assertEquals(mac[b], phone.dispatch(Action.SelectThread(b)).messages)
+    }
+
+    @Test fun jobWithPartialTextKeepsItsQuestionAndFinishedCard() {
+        val rows = listOf(row(b, 1, "Update the website").copy(role = "ceo"), row(b, 2).copy(complete = false), card(b, 3, 0))
+        val page = Session(selectedThreadId = a).page(b, rows, false)
+        assertEquals(listOf(rows.first(), rows.last()), page.cache[b])
+        assertFalse(b in page.chats.loaded)
     }
 
     @Test fun chatsConvergeAfterShortWalks() = runTest {
@@ -276,6 +326,7 @@ class ChatRefreshTest {
 
     private suspend fun TestScope.walk(seed: Int, base: Session, ids: List<String>) {
         val random = kotlin.random.Random(seed)
+        jobChat = null
         mac.clear(); mac.putAll(base.cache)
         gets.clear()
         failOnce = random.nextBoolean()
@@ -380,6 +431,7 @@ class ChatRefreshTest {
             mac[id] = held + start
             message(start)
             directory()
+            allowRead(id) // Once while working, in addition to the read when it ends.
             val cards = if (mixed == 3) emptyList() else listOf(card(id, n + 1, mixed))
             val textCursor = hub
             for (item in cards) {
@@ -417,6 +469,28 @@ class ChatRefreshTest {
                 directory()
             }
             allowRead(id)
+        }
+        if (seed % 5 == 0) {
+            // The team keeps working after Rich finishes, including while the phone leaves.
+            advanceTimeBy(2000)
+            val id = if (phone.state.selectedThreadId == target) other else target
+            jobChat = id
+            repeat(3) {
+                val next = row(id, mac.getValue(id).size + 1, "Job update $it")
+                mac[id] = mac.getValue(id) + next
+                hub++
+                if (random.nextBoolean()) message(next)
+                directory()
+                advanceTimeBy(random.nextLong(500, 5000))
+            }
+            allowRead(id) // First update.
+            allowRead(id) // The other two updates share the next minute.
+            advanceTimeBy(61_000)
+            checkOpen()
+            close()
+            assertEquals(mac[id], phone.dispatch(Action.SelectThread(id)).messages)
+            phone.dispatch(Action.SelectThread(if (id == target) other else target))
+            connect(emptyList())
         }
         advanceTimeBy(30_000); runCurrent()
         checkOpen()
