@@ -26,7 +26,7 @@ import RichOSFixtures
         }
     }
 
-    @Test func directSendNeedsTheVerifiedPairAndAnEmptyOutbox() throws {
+    @Test func directSendNeedsTheVerifiedPairAndNoPendingDeliveries() throws {
         var state = try Fixture.named("chats-list").state
         state.mac?.deviceID = "paired"
         let pair = try #require(SharePairing(state))
@@ -40,6 +40,8 @@ import RichOSFixtures
         state.draft = "First"
         state = Reducer.reduce(state, .sendDraft(clientID: "first", at: 10)).state
         #expect(mirror().canSign != true)
+        state = Reducer.reduce(state, .deliveryFailed(clientID: "first", failure: .refused(reason: "Company removed"), at: 12)).state
+        #expect(mirror().canSign == true)
         state.mac?.deviceID = "different"
         state.outbox = []
         #expect(mirror().canSign != true)

@@ -1171,3 +1171,27 @@ extension PhoneChatsTests {
         #expect(fallback.companyName == "Choose a company")
     }
 }
+
+extension PhoneChatsTests {
+    @Test func savedShareKeepsTheRemovedCompanyAndShowsTheRefusal() throws {
+        var s = try paired()
+        s.book?.companies.removeAll { $0.id == "lumen" }
+        var share = AttachmentTests.intake()
+        share.messages.removeLast()
+        share.chatID = "sheet"
+        share.newCompanyID = "lumen"
+        s = Reducer.reduce(s, .takeShare(share, at: 2_000)).state
+        #expect(s.chatID == "thr_lease" && s.messages.isEmpty)
+        #expect(s.shareIDs(in: "sheet").contains("c1"))
+        #expect(s.outbox.first?.creatingCompany == "lumen")
+        #expect(s.outbox.first?.localChat == "sheet")
+        let reason = "This company is not on your Mac."
+        s = Reducer.reduce(s, .deliveryFailed(clientID: "c1", failure: .refused(reason: reason), at: 3_000)).state
+        s = try AppState(restoring: s.persisted)
+        s = Reducer.reduce(s, .chat(.open("sheet"))).state
+        #expect(s.chatID == "sheet" && s.currentChat?.company_id == "lumen")
+        #expect(s.messages.first?.delivery == .needsAttention)
+        #expect(s.messages.first?.attachments?.count == 1)
+        #expect(s.outbox.first?.lastReason == reason)
+    }
+}
