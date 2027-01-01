@@ -60,6 +60,7 @@
              resize, keeps the sheet. -->
         <activity
             android:name=".platform.ShareActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:screenOrientation="portrait"
             android:label="Rich"

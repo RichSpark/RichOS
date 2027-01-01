@@ -187,21 +187,45 @@ class RichCore private constructor(
             mutex.withLock {
                 if (!session.paired) throw CoreError("Pair this phone with your Mac first")
                 // A notification may have moved the phone since the person saw the sheet.
-                val threadId = action.threadId
-                if (state.shareChats.none { it.id == threadId && it.companyId == action.companyId }) {
-                    throw CoreError("Choose a chat first.")
+                // A receipt can give a local draft its Mac id while the sheet is open.
+                val id = action.threadId?.let { session.chats.destinations[it] ?: it }
+                val chat = id?.let { target ->
+                    state.shareChats.find { it.id == target } ?: throw CoreError("Choose a chat first.")
+                }
+                var next = session
+                val threadId = when {
+                    chat == null -> {
+                        if (action.companyId.isNullOrBlank()) throw CoreError("Choose a company first.")
+                        val newChat = newThread(action.companyId)
+                        next = session.copy(threads = listOf(newChat) + session.threads)
+                        newChat.id
+                    }
+                    chat.local && chat.companyId == null -> {
+                        val company = session.chats.companies.find { it.id == action.companyId }
+                            ?: throw CoreError("Choose a company first.")
+                        next = session.assignCompany(chat.id, company)
+                        chat.id
+                    }
+                    chat.companyId != action.companyId -> throw CoreError("Choose a chat first.")
+                    else -> chat.id
                 }
                 val text = action.text.trim()
-                if (action.files.isEmpty()) {
+                val item = if (action.files.isEmpty()) {
                     if (text.isEmpty()) throw CoreError("There is nothing to send")
                     val sentAt = isoMillis(ports.clock.now())
-                    enqueue(OutboxItem(clientId = action.clientId, threadId = threadId, kind = "text", text = text, queuedAt = sentAt,
-                        wire = Wire.text(action.clientId, threadId, text, sentAt)))
+                    OutboxItem(clientId = action.clientId, threadId = threadId, kind = "text", text = text, queuedAt = sentAt,
+                        wire = Wire.text(action.clientId, threadId, text, sentAt))
                 } else {
                     checkAttachments(action.files)
-                    enqueue(enqueueAttachments(action.files, text, threadId, action.clientId))
+                    enqueueAttachments(action.files, text, threadId, action.clientId)
                 }
-                emit()
+                if (next !== session) {
+                    // The choice and the message survive a restart together.
+                    enqueueConsuming(listOf(item), next)
+                } else {
+                    enqueue(item)
+                    emit()
+                }
             }
             flush()
         }
@@ -287,26 +311,25 @@ class RichCore private constructor(
         }
         Action.ShowChats -> mutex.withLock {
             leaveChat()
-            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isEmpty() &&
+            val empty = session.selectedThreadId?.takeIf { state.newChat && session.draft.isBlank() &&
                 session.pendingAttachments.isEmpty() && session.keptRecordings.none { it.threadId == session.selectedThreadId } }
-            val next = if (empty == null) session else session.openThread(null).copy(threads = session.threads.filterNot { it.id == empty })
+            val next = if (empty == null) session else {
+                val previous = session.chats.beforeNewChat?.let { session.chats.destinations[it] ?: it }
+                val back = session.threads.find { it.id == previous && !it.archived }
+                session.copy(draft = "", readingAnchor = null).openThread(back?.id)
+                    .copy(threads = session.threads.filterNot { it.id == empty })
+            }
             commit(next.copy(chats = next.chats.copy(list = true)))
         }
         is Action.NewChat -> mutex.withLock {
-            if ("chats" !in session.capabilities || session.chats.companies.isEmpty()) throw CoreError("This Mac needs a newer RichOS app.")
-            val companies = session.chats.companies
-            val company = if (action.companyId == null) companies.singleOrNull()
-                else companies.find { it.id == action.companyId } ?: throw CoreError("Choose a company first.")
-            val chat = ConversationThread(LOCAL + ports.ids.next(), "New chat", false, company?.id, company?.name, isoMillis(ports.clock.now()))
+            val chat = newThread(action.companyId)
             leaveChat()
             commit(session.openThread(chat.id).copy(threads = listOf(chat) + session.threads))
         }
         is Action.ChooseCompany -> mutex.withLock {
             val company = session.chats.companies.find { it.id == action.id }
             if (!state.newChat || company == null) throw CoreError("Choose a company first.")
-            commit(session.copy(threads = session.threads.map {
-                if (it.id == session.selectedThreadId) it.copy(companyId = company.id, company = company.name) else it
-            }))
+            commit(session.assignCompany(session.selectedThreadId!!, company))
         }
         is Action.SeenReply -> seenReply(action)
         is Action.SelectThread -> mutex.withLock {
@@ -316,7 +339,16 @@ class RichCore private constructor(
             focusMessageId = null
             commit(session.openThread(action.threadId))
         }
-        is Action.RememberReading -> mutex.withLock { commit(session.copy(readingAnchor = action.anchor)) }
+        is Action.RememberReading -> mutex.withLock {
+            // Remember where this line came from before a receipt removes the outgoing bubble.
+            val anchor = action.anchor?.let { place ->
+                val rows = state.messages
+                val clientId = place.messageId.substringBefore('#')
+                val outgoing = state.outbox.any { it.clientId == clientId } || state.sent.any { it.clientId == clientId }
+                place.copy(phoneOnly = outgoing || (rows.isNotEmpty() && rows.none(place::onRow)))
+            }
+            commit(session.copy(readingAnchor = anchor))
+        }
         is Action.Compose -> mutex.withLock {
             val next = session.copy(draft = action.text)
             try {
@@ -521,9 +553,9 @@ class RichCore private constructor(
         } ?: s
         "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
             if ("chats" !in s.capabilities || s.threads.none { it.id == recent.thread }) return@let s
-            // A page carried by the stream also counts toward the working chat's minute.
-            if (s.threads.any { it.id == recent.thread && it.state == "working" })
-                workingRead += recent.thread to ports.clock.now()
+            // A page carried by the stream also counts toward the job's minute.
+            if (s.threads.any { it.id == recent.thread && it.activeJob })
+                jobRead += recent.thread to ports.clock.now()
             s.page(recent.thread, recent.messages, recent.more)
         } ?: s
         "message" -> decode(Row.serializer(), frame.data)?.let { row ->
@@ -647,9 +679,21 @@ class RichCore private constructor(
         return flush()
     }
 
+    private fun Session.assignCompany(id: String, company: Company) = copy(threads = threads.map {
+        if (it.id == id) it.copy(companyId = company.id, company = company.name) else it
+    })
+
+    private fun newThread(companyId: String?): ConversationThread {
+        if ("chats" !in session.capabilities || session.chats.companies.isEmpty()) throw CoreError("This Mac needs a newer RichOS app.")
+        val companies = session.chats.companies
+        val company = if (companyId == null) companies.singleOrNull()
+            else companies.find { it.id == companyId } ?: throw CoreError("Choose a company first.")
+        return ConversationThread(LOCAL + ports.ids.next(), "New chat", false, company?.id, company?.name, isoMillis(ports.clock.now()))
+    }
+
     /** The journal and consumed input commit together; replay uses the same stable client IDs. */
     private suspend fun enqueueConsuming(items: List<OutboxItem>, consumed: Session) {
-        if (items.any { it.threadId.startsWith(LOCAL) && session.threads.find { chat -> chat.id == it.threadId }?.companyId == null }) {
+        if (items.any { it.threadId.startsWith(LOCAL) && consumed.threads.find { chat -> chat.id == it.threadId }?.companyId == null }) {
             throw CoreError("Choose a company first.")
         }
         ports.performance.mark("send-requested")
@@ -775,8 +819,12 @@ class RichCore private constructor(
         before.filter { it.clientId !in left }.flatMap { it.attachments.orEmpty() }.forEach { ports.files.delete(it.id) }
         return mutex.withLock {
             val live = outbox.all().map { it.threadId }.toSet()
-            if (session.chats.destinations.keys.any { it !in live }) {
-                commit(session.copy(chats = session.chats.copy(destinations = session.chats.destinations.filterKeys { it in live })))
+            val destinations = session.chats.destinations
+            if (destinations.isNotEmpty()) {
+                // An open share sheet may still name a draft accepted in this batch.
+                val recent = destinations.keys.toList().takeLast(20)
+                val keep = destinations.filterKeys { it in live || it in recent }
+                if (keep.size != destinations.size) commit(session.copy(chats = session.chats.copy(destinations = keep)))
             }
             lastSend = report
             // Every response's challenge replaces the one held (contract §3.3).
@@ -836,7 +884,14 @@ class RichCore private constructor(
 
     // Owned by the foreground connection. Remove before reading so even a completion
     // arriving during the GET can invalidate it. A failed read never queues itself.
-    private var workingRead = emptyMap<String, Long>()
+    @Volatile private var jobRead = emptyMap<String, Long>()
+
+    // recent=20 is all or nothing. While one of those pages is rate limited,
+    // let the foreground queue fetch the other changed chats individually.
+    internal fun allowRecent(): Boolean {
+        val now = ports.clock.now()
+        return jobRead.values.none { now - it in 0L until 60_000 }
+    }
     private var pendingPages: MutableStateFlow<Set<String>>? = null
 
     internal suspend fun refreshChats(onFailure: (java.io.IOException) -> Unit = { throw it }) = coroutineScope {
@@ -848,13 +903,13 @@ class RichCore private constructor(
                 delay(250) // Coalesce a burst, including recent frames just behind hello.
                 for (id in pending.value) {
                     historyJob?.join()
-                    // Only wait on a changed working chat. Finishing the job
+                    // Working and Needs you share one minute. Finishing the job
                     // queues it immediately, even if its minute has not elapsed.
                     val wait = mutex.withLock {
-                        val last = workingRead[id] ?: return@withLock false
+                        val last = jobRead[id] ?: return@withLock false
                         val age = ports.clock.now() - last
                         if (age !in 0L until 60_000 || id !in session.duePages() ||
-                            session.threads.none { it.id == id && it.state == "working" }) return@withLock false
+                            session.threads.none { it.id == id && it.activeJob }) return@withLock false
                         pending.value -= id
                         if (waiting.add(id)) launch {
                             delay(60_000 - age)
@@ -897,7 +952,7 @@ class RichCore private constructor(
             }
             if (newest) {
                 entry = session.threads.find { it.id == thread }
-                if (entry?.state == "working") workingRead += thread to ports.clock.now()
+                if (entry?.activeJob == true) jobRead += thread to ports.clock.now()
             }
             refreshing = refresh
             historyJob = operation
@@ -916,7 +971,7 @@ class RichCore private constructor(
                     if (thread !in session.duePages()) return@withLock
                     val page = session.page(thread, answer.messages, answer.more)
                     val current = session.threads.find { it.id == thread }
-                    if (current?.lastAt != entry?.lastAt || entry?.state == "working" && current?.state != "working")
+                    if (current?.lastAt != entry?.lastAt || entry?.activeJob == true && current?.activeJob != true)
                         page.due(thread) else page
                 } else {
                     val held = session.cache[thread].orEmpty()
@@ -1652,8 +1707,8 @@ class RichCore private constructor(
         // Every challenge the phone holds came from the Mac, which minted it moments before (a
         // response header, a `hello`, a pairing answer): its age is counted from here.
         if (next.pairing.challenge != session.pairing.challenge) challengeLearnedAt = next.pairing.challenge?.let { ports.clock.now() }
-        if (workingRead.isNotEmpty() && next.threads !== session.threads)
-            workingRead = workingRead.filterKeys { id -> next.threads.any { it.id == id && it.state == "working" } }
+        if (jobRead.isNotEmpty() && next.threads !== session.threads)
+            jobRead = jobRead.filterKeys { id -> next.threads.any { it.id == id && it.activeJob } }
         pendingPages?.let { pages ->
             if (session.online != next.online) pages.value = next.duePages()
             if (next.online && (!session.online || session.cache !== next.cache)) {

@@ -83,7 +83,11 @@ private fun Tag(text: String) {
 }
 
 @Composable
-internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) -> Unit, emit: (UiEvent) -> Unit) {
+internal fun ChatList(
+    model: ScreenModel, company: String?, choose: (String?) -> Unit, emit: (UiEvent) -> Unit,
+    back: (() -> Unit)? = null, destination: String? = null,
+) {
+    val picking = back != null
     val app = model.app
     val c = Rich.colors
     val t = Rich.type
@@ -97,11 +101,13 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
     val rows = app.chatList(if (search == null) tab else null, search, now)
     val canStart = "chats" in app.capabilities && companies.isNotEmpty()
     val found = companies.filter { many && term.isNotEmpty() && it.name.contains(term, true) }
-    BackHandler(enabled = search != null && model.sheet == null) { search = null }
+    BackHandler(enabled = search != null && (picking || model.sheet == null)) { search = null }
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column {
-            Row(Modifier.padding(horizontal = 14.dp).padding(top = 8.dp).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (back != null && search == null) {
+                PickerHeader("Choose a chat", back) { search = "" }
+            } else Row(Modifier.padding(horizontal = if (picking) 8.dp else 14.dp).padding(top = if (picking) 0.dp else 8.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (picking) 2.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (search == null) {
                     Row(Modifier.plane(CircleShape).heightIn(min = 52.dp).padding(start = 8.dp, end = 20.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -112,6 +118,7 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
                     RoundButton(RichIcons.Find, "Search", { search = "" })
                     RoundButton(RichIcons.Settings, "Settings", { emit(UiEvent.OpenSettings) })
                 } else {
+                    if (picking) PickerBack { search = null }
                     val focus = remember { FocusRequester() }
                     LaunchedEffect(Unit) { focus.requestFocus() }
                     Row(Modifier.fillMaxWidth().plane(CircleShape, edge = c.ink.copy(alpha = .46f)).heightIn(min = 52.dp).padding(start = 16.dp),
@@ -127,11 +134,12 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
                                     inner()
                                 }
                             })
-                        Close("Close search") { search = null }
+                        if (picking) Close("Clear") { search = ""; focus.requestFocus() }
+                        else Close("Close search") { search = null }
                     }
                 }
             }
-            Connection(model)
+            if (!picking) Connection(model)
             if (many && search == null) {
                 // Search removes the strip. Reopen it at the chosen company, even if it is far from All.
                 val tabs = rememberLazyListState(initialFirstVisibleItemIndex = tabIndex)
@@ -141,7 +149,7 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
                     val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
                     tabs.animateScrollBy(item.offset + item.size / 2f - center)
                 }
-                LazyRow(state = tabs, contentPadding = PaddingValues(top = 6.dp, start = 12.dp, end = 12.dp),
+                LazyRow(state = tabs, contentPadding = PaddingValues(top = if (picking) 0.dp else 6.dp, start = 12.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(listOf(Company("", "All")) + companies, key = { it.id }) { co ->
                         val id = co.id.ifEmpty { null }
@@ -149,7 +157,9 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
                         Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).semantics { selected = on }
                             .clickable(role = Role.Tab) { choose(id) }.padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center) {
-                            BasicText(co.name, style = (if (on) t.readStrong else t.read).copy(color = if (on) c.ink else c.inkSoft))
+                            BasicText(co.name, modifier = if (picking) Modifier.widthIn(max = 230.dp) else Modifier,
+                                maxLines = if (picking) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                                style = (if (on) t.readStrong else t.read).copy(color = if (on) c.ink else c.inkSoft))
                             if (on) Box(Modifier.matchParentSize().padding(bottom = 5.dp).wrapContentHeight(Alignment.Bottom)
                                 .height(3.dp).background(c.signal, CircleShape))
                         }
@@ -158,7 +168,7 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
             }
             key(tab, search != null) {
                 LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp)) {
-                    if (search == null) item { NotificationRow(model, emit) }
+                    if (!picking && search == null) item { NotificationRow(model, emit) }
                     items(found) { co ->
                         val n = app.threads.count { it.companyId == co.id && it.visible(now) }
                         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable { choose(co.id); search = null }
@@ -171,7 +181,8 @@ internal fun ChatList(model: ScreenModel, company: String?, choose: (String?) ->
                         }
                     }
                     items(rows, key = { it.id }) { row ->
-                        ChatRow(row, model, many && (tab == null || search != null) || !canStart, term, now) {
+                        ChatRow(row, model, many && (tab == null || search != null) || !canStart, term, now,
+                            marked = row.id == destination, enabled = !picking || app.canShareTo(row, now)) {
                             emit(UiEvent.Chat(Action.SelectThread(row.id)))
                         }
                     }
@@ -248,7 +259,10 @@ private fun NotificationRow(model: ScreenModel, emit: (UiEvent) -> Unit) {
 }
 
 @Composable
-private fun ChatRow(chat: ConversationThread, model: ScreenModel, company: Boolean, term: String, now: Long, click: () -> Unit) {
+private fun ChatRow(
+    chat: ConversationThread, model: ScreenModel, company: Boolean, term: String, now: Long,
+    marked: Boolean, enabled: Boolean, click: () -> Unit,
+) {
     val c = Rich.colors
     val t = Rich.type
     val app = model.app
@@ -259,9 +273,11 @@ private fun ChatRow(chat: ConversationThread, model: ScreenModel, company: Boole
         else -> chat.state
     }
     val time = TimeLabels.row(chat.lastAt, now, model.zone, compact = true)
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = click).padding(horizontal = 18.dp)) {
+    Column(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = click).padding(horizontal = 18.dp)) {
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(c.lineFaint))
         Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (marked) RichIcon(RichIcons.Check, c.onSignal, 14.dp,
+                Modifier.semantics { contentDescription = "It goes here now" }.background(c.signal, CircleShape).padding(3.dp))
             val title = t.bodyStrong.copy(color = c.ink, lineHeight = 22.sp)
             if (term.isEmpty()) {
                 BasicText(chat.name, Modifier.weight(1f), style = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -313,22 +329,51 @@ internal fun CompanyPicker(app: AppState, emit: (UiEvent) -> Unit, modifier: Mod
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         BasicText("New chat in", style = t.welcome.copy(color = c.ink), modifier = Modifier.padding(bottom = 12.dp))
-        Column(Modifier.plane(RoundedCornerShape(20.dp))) {
-            companies.forEachIndexed { i, co ->
-                val selectedCompany = app.currentChat?.companyId == co.id
-                if (i > 0) Spacer(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(c.lineFaint))
-                Row(Modifier.heightIn(min = 50.dp).fillMaxWidth().semantics { selected = selectedCompany }
-                    .clickable(role = Role.RadioButton) { emit(UiEvent.Chat(Action.ChooseCompany(co.id))) }.padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    BasicText(co.name, Modifier.weight(1f), style = (if (selectedCompany) t.bodyStrong else t.body).copy(color = c.ink))
-                    if (selectedCompany) RichIcon(RichIcons.Check, c.onSignal, 18.dp, Modifier.background(c.signal, CircleShape).padding(3.dp))
-                    else Box(Modifier.size(24.dp).border(2.dp, c.ink.copy(alpha = .46f), CircleShape))
-                }
-            }
-        }
+        CompanyChoices(companies, app.currentChat?.companyId) { emit(UiEvent.Chat(Action.ChooseCompany(it.id))) }
         if (companies.size <= 5 && !WindowInsets.isImeVisible) {
             Spacer(Modifier.padding(top = 22.dp).widthIn(max = 300.dp).fillMaxWidth().height(1.dp).background(c.lineFaint))
             BasicText(MIC_HOW, Modifier.padding(top = 20.dp).widthIn(max = 300.dp), style = t.read.copy(color = c.ink, lineHeight = 1.55.em, textAlign = TextAlign.Center))
         }
+    }
+}
+
+@Composable
+internal fun CompanyChoices(companies: List<Company>, checked: String?, pick: (Company) -> Unit) {
+    val c = Rich.colors
+    val t = Rich.type
+    Column(Modifier.plane(RoundedCornerShape(20.dp))) {
+        companies.forEachIndexed { i, co ->
+            val selectedCompany = checked == co.id
+            if (i > 0) Spacer(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(c.lineFaint))
+            Row(Modifier.heightIn(min = 50.dp).fillMaxWidth().semantics { selected = selectedCompany }
+                .clickable(role = Role.RadioButton) { pick(co) }.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                BasicText(co.name, Modifier.weight(1f), style = (if (selectedCompany) t.bodyStrong else t.body).copy(color = c.ink))
+                if (selectedCompany) RichIcon(RichIcons.Check, c.onSignal, 18.dp, Modifier.background(c.signal, CircleShape).padding(3.dp))
+                else Box(Modifier.size(24.dp).border(2.dp, c.ink.copy(alpha = .46f), CircleShape))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PickerHeader(title: String, back: () -> Unit, search: (() -> Unit)? = null) {
+    Row(Modifier.padding(horizontal = 8.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        PickerBack(back)
+        BasicText(title, Modifier.weight(1f).semantics { heading() },
+            style = Rich.type.dialogTitle.copy(fontSize = 24.sp, color = Rich.colors.ink, textAlign = TextAlign.Center))
+        if (search == null) Spacer(Modifier.width(48.dp))
+        else Box(Modifier.size(48.dp).semantics { contentDescription = "Search" }
+            .clickable(role = Role.Button, onClick = search), contentAlignment = Alignment.Center) {
+            RichIcon(RichIcons.Find, Rich.colors.ink, 23.dp)
+        }
+    }
+}
+
+@Composable
+private fun PickerBack(back: () -> Unit) {
+    Box(Modifier.size(48.dp).semantics { contentDescription = "Back" }
+        .clickable(role = Role.Button, onClick = back), contentAlignment = Alignment.Center) {
+        RichIcon(RichIcons.ChevronLeft, Rich.colors.ink, 23.dp)
     }
 }

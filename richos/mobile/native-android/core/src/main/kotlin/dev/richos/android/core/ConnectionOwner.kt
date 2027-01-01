@@ -198,7 +198,7 @@ class ConnectionOwner(
             var opened = false
             var status: Int? = null
             if (challenge != null) {
-                val path = eventsPath(core.state, core.resnapshotRequested)
+                val path = eventsPath(core.state, core.resnapshotRequested, core.allowRecent())
                 val raw = runCatching {
                     Signing.derToRaw(api.sign(apiBase, Signing.signingString(challenge, "GET", path, null).toByteArray(Charsets.UTF_8)))
                 }.getOrNull()
@@ -423,12 +423,12 @@ class ConnectionOwner(
          * clears [AppState.streamCursor] on a `hello`: resuming from its id can be answered with an
          * empty opening the Mac holds until its 15 s keep-alive).
          */
-        fun eventsPath(state: AppState, resnapshot: Boolean = false): String {
+        fun eventsPath(state: AppState, resnapshot: Boolean = false, allowRecent: Boolean = true): String {
             val thread = state.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
             val needRecent = "chats" in state.capabilities && (state.chats.loaded.isEmpty() ||
                 state.threads.recentChats().any { it.id != thread && it.id !in state.chats.loaded })
             val query = listOfNotNull(thread?.let(::eventThreadQuery),
-                "recent=20".takeIf { needRecent })
+                "recent=20".takeIf { needRecent && allowRecent })
             val base = "/api/events" + if (query.isEmpty()) "" else "?" + query.joinToString("&")
             val frame = state.streamCursor ?: 0L
             // The Mac sends recent only after hello, never on a resumed tail.
