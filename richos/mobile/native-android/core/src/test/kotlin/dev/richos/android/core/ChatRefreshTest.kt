@@ -230,6 +230,31 @@ class ChatRefreshTest {
         assertEquals(mac[b], saved.cache[b])
     }
 
+    @Test fun returningToAHalfAnswerKeepsTheWordsUntilHello() = returnWhileWriting(false)
+    @Test fun returningOfflineKeepsTheHalfAnswer() = returnWhileWriting(true)
+
+    private fun returnWhileWriting(offline: Boolean) = runTest {
+        val (core, owner) = paired()
+        val half = row(a, 2, "The first half of the answer").copy(complete = false, state = "streaming")
+        mac[a] = mac.getValue(a) + half
+        live.send(ev("message", 901, Json.encodeToJsonElement(Row.serializer(), half)))
+        live.send(ev("chats", 902, buildJsonObject { put("chats", list()) }))
+        advanceTimeBy(500)
+        assertEquals(half.text, core.words().last())
+        core.dispatch(Action.SelectThread(b))
+        advanceTimeBy(5_000)
+        assertFalse(a in saved.chats.loaded)
+        if (offline) { owner.networkChanged(false); runCurrent() }
+        openingMs = 1_000
+        mac[a] = listOf(row(a, 1), row(a, 2, "The whole answer"))
+        core.dispatch(Action.SelectThread(a))
+        assertEquals(half.text, core.words().last())
+        advanceTimeBy(900)
+        assertEquals(half.text, core.words().last())
+        advanceTimeBy(5_000)
+        assertEquals(if (offline) half.text else "The whole answer", core.words().last())
+    }
+
     @Test fun jobLinesAreNotMissingRowsOfHistory() {
         val session = Session(selectedThreadId = a, olderAvailable = mapOf(a to true))
         for (line in listOf("okay:once", "answer:once", "question:job")) {

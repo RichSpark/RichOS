@@ -96,11 +96,15 @@ internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boo
     if (rows.any { it.threadId != id }) return this
     // A team job can keep a chat working long after the words are finished.
     val complete = rows.all { it.complete }
-    val page = if (hello || complete) rows else rows.filter { it.complete }
+    val held = cache[id].orEmpty()
+    // A closed page cannot finish a growing answer. Keep the words already
+    // seen in the open stream until its next hello, including while offline.
+    val page = if (hello || complete) rows else rows.mapNotNull { row ->
+        if (row.complete) row else held.find { it.id == row.id }?.copy(cursor = row.cursor)
+    }
     // A saved reading place can keep the prefix before the first shared row.
     // Never sort a stream cursor against a position in a page.
-    val held = cache[id].orEmpty()
-    val overlap = if (more && (anchor(id) != null || page.isEmpty())) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
+    val overlap = if (more && (anchor(id) != null || !complete)) held.indexOfFirst { it.id == rows.firstOrNull()?.id } else -1
     val window = if (overlap > 0) held.take(overlap) + page else page
     val earlier = if (overlap > 0) (held.first().cursor > 1) else more
     return copy(cache = cache + (id to window), olderAvailable = olderAvailable + (id to earlier),
