@@ -4818,7 +4818,18 @@ impl NativeTurnScope {
                 obligation_desk: Some(obligation_desk),
             })
             .map_err(CognitionError::Io)?;
-        } else if let Some(path)=&self.assignments_scope {let _=std::fs::remove_file(path);}
+        } else if let Some(path)=&self.assignments_scope {
+            // An agent's report can be taken into the person's turn while it still runs. That
+            // turn keeps the request it was given, on the binding just made, and its grant is
+            // reopened with the others. A report in a turn of its own finds the grant closed
+            // and gets no scope, so it can never open a job.
+            match crate::assignment_tools::read_scope(path) {
+                Ok(running) if running.actions_allowed => crate::assignment_tools::write_scope(path,
+                    &crate::assignment_tools::AssignmentToolScope {actions_allowed:false,
+                        obligation_desk:Some(obligation_desk),..running}).map_err(CognitionError::Io)?,
+                _ => {let _=std::fs::remove_file(path);}
+            }
+        }
         let mut current_recording = false;
         if let (Some(status_path), Some(state_root)) = (&self.status_scope, &profile_state) {
             let status=crate::status_tools::StatusToolScope {version:1,state_root:state_root.clone(),
@@ -5935,6 +5946,92 @@ read -r prompt
         assert!(operate(&running).is_err(),"the notice's turn did not take the seat");
         operate(&started.binding).unwrap();
     }
+    /// **A report taken into the person's running turn leaves that turn able to open the job**
+    /// ("Please go on with it." after "Quit and stop the work": Stu's report came while Rich
+    /// answered, his handoff was refused with "RichOS has not opened this conversation for
+    /// assignments" and the job ran with no record and no Stop). A report in a turn of its own
+    /// still gets nothing.
+    #[test]
+    fn a_report_inside_the_persons_turn_keeps_that_turns_right_to_open_a_job() {
+        use crate::ledger::{Ledger,Source};
+        let script=write_script("report-inside-his-turn",r#"
+exec python3 -u -c '
+import json,os,sys,time
+root=sys.argv[1]
+def read():return json.loads(sys.stdin.readline())
+def send(frame):print(json.dumps(frame),flush=True)
+waiting=[]
+def take():return waiting.pop(0) if waiting else read()
+def started(command):send({"type":"command_lifecycle","command_uuid":command["uuid"],"state":"started"})
+def hook(command):
+    send({"type":"control_request","request_id":"hook-"+command["uuid"],"request":{"subtype":"hook_callback","callback_id":"richos-input-context","input":{"hook_event_name":"UserPromptSubmit","prompt":command["message"]["content"][0]["text"]}}})
+    reply=read()
+    while reply["type"]=="user":
+        waiting.append(reply);reply=read()
+    assert "decision" not in reply["response"]["response"],reply
+def pause(name):
+    open(os.path.join(root,name),"w").close()
+    while not os.path.exists(os.path.join(root,name+"-go")):time.sleep(0.01)
+read()
+send({"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}})
+his=take();started(his);hook(his)
+report=take();hook(report);started(report)
+pause("joined")
+send({"type":"result","stop_reason":"end_turn"})
+alone=take();started(alone);hook(alone)
+pause("alone")
+send({"type":"result","stop_reason":"end_turn"})
+sys.stdin.read()
+' "$(dirname "$0")"
+"#);
+        let root=script.parent().unwrap();
+        let python=std::process::Command::new("python3").args(["-c","import sys;print(sys.executable)"]).output().unwrap();
+        let bridge=crate::ecs::EcsBridge::new(Path::new(String::from_utf8_lossy(&python.stdout).trim()),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("engine"),&root.join("ecs")).unwrap();
+        let mut rich=NativeCognition::start_with_continuity(&script,root,root,&skills_fixture(),&script,bridge,None).unwrap();
+        rich.client.action_grants.retain(|grant|matches!(grant,ActionGrant::Continuity(_)|ActionGrant::Assignments(_)));
+        rich.engine_profile=Some(fixture_profile(root));
+        let assignments=rich.assignments_scope.clone().unwrap();
+        let status_path=rich.status_scope.clone().unwrap();
+        let mut ledger=Ledger::open(root.join("conversation-ledger.jsonl")).unwrap();
+        let company=crate::entity::EntityId::parse("depot").unwrap();
+        let thread=ledger.create_thread("Care guide",&company).unwrap();
+        let binding=ledger.thread_binding(&thread).unwrap();
+        let mut given=|rich:&mut NativeCognition,text:&str,source:Source| {
+            let turn=ledger.record_prompt_received(&binding,text,source).unwrap();
+            rich.prepare_work_turn(&binding,&turn,&turn,crate::cognition::WorkTurnInput {source,text,live_meeting_at:None},&mut |_|{}).unwrap();
+            (rich.enqueue_prompt(text,Box::new(||Ok(()))).unwrap(),turn)
+        };
+        let reached=|name:&str| {
+            let limit=std::time::Instant::now()+Duration::from_secs(60);
+            while !root.join(name).exists() {
+                assert!(std::time::Instant::now()<limit,"the provider never reached {name}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let report=r#"{"from":"stu","text":"The job is stopped."}"#;
+
+        let (his,turn)=given(&mut rich,"Please go on with it.",Source::Text);
+        let (joined,_)=given(&mut rich,report,Source::Agent);
+        reached("joined");
+        let scope=crate::status_tools::StatusToolScope {version:1,state_root:root.join("engine-state"),
+            entity_id:"depot".into(),thread_id:thread.clone()};
+        let saved=crate::session_tools::delegate(&status_path,&scope,json!({"text":"Write the care guide."}));
+        std::fs::write(root.join("joined-go"),"").unwrap();
+        his.wait(&mut |_|{}).unwrap();joined.wait(&mut |_|{}).unwrap();
+        assert_eq!(saved.expect("his turn lost the right to open his job")["instruction_ledger_ref"],format!("ledger:{thread}:{turn}"));
+        let jobs=crate::assignment::read_all(&scope.state_root,"depot",&thread).unwrap();
+        assert_eq!(jobs.len(),1,"the job he asked for is not on record");
+        assert!(jobs[0].accepts_input(),"the job on record cannot be stopped");
+
+        let (alone,_)=given(&mut rich,report,Source::Agent);
+        reached("alone");
+        let open=assignments.exists();
+        std::fs::write(root.join("alone-go"),"").unwrap();
+        alone.wait(&mut |_|{}).unwrap();
+        assert!(!open,"a report in its own turn could open a job");
+    }
+
     #[test]
     fn a_rejected_rate_limit_event_is_a_usage_limit() {
         assert_usage_limit(one_limited_turn("limit-rejected", r#"
