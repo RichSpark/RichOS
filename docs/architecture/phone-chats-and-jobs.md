@@ -111,6 +111,29 @@ backfill (`GET /api/events?thread_id=…&before=…&limit=…`), as does a chat 
 A reconnection answered with its tail sends none of this again. Leave `recent` out when the phone
 already holds them.
 
+### The open chat
+
+Include `hello_limit=100` in the signed stream URL on every connection, including reconnects.
+For example, `GET /api/events?thread_id=thr_catalog&hello_limit=100&since=412` before adding
+`auth`. No capability check is needed. Older Macs ignore this parameter. Without it the Mac
+continues to send the full conversation in a `hello` for older phones.
+
+When the answer is a `hello`, the Mac sends the newest 100 rows of the open chat (or all
+if fewer), oldest first. It adds `more:true` if earlier rows exist and `more:false` otherwise.
+Rows keep their original positions, words and completion marks. With 3,000 rows the first
+cursor is 2,901 and `latest_cursor` is still 3,000. The stream continues from the same point
+as before. A successful `since` replay still sends only the tail. Neither `recent` nor
+`before` changes.
+
+Show the saved chat until the whole frame arrives. If `more` is absent, handle the older
+Mac's full answer as before. Keep showing an unfinished row in the open chat and append
+its live words. A job can still be running when all 100 rows are complete.
+
+Keep older saved rows for a reading place only where the pages overlap. Never join across
+a gap. Load earlier rows on scrolling back or to restore a saved place, using
+`before` with the first retained **page** cursor. A live event ID counts across chats
+and cannot serve as that cursor, even after 100 more rows arrive.
+
 ## 5. Starting a chat
 
 Company, first message and the phone's own message id in one request:
