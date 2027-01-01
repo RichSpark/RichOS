@@ -67,7 +67,10 @@ pub(crate) fn bind_with_assignments(scope_path: &Path, scope: &StatusToolScope, 
     if !component(session) || !valid_role(role) {
         return Err("Invalid native session binding".into());
     }
-    let instruction=if role != "rich" {None} else if waiting_notice.is_some() {instruction}
+    // A waiting notice never borrows an earlier request. Taken into the person's running turn
+    // it leaves that turn its own: the assignments scope is then still there (`prepare_work_turn`).
+    let alone=waiting_notice.is_some() && !assignments.is_some_and(Path::exists);
+    let instruction=if role != "rich" {None} else if alone {instruction}
         else {instruction.or_else(||std::fs::read(scope_path.with_extension("session.json")).ok()
         .and_then(|bytes|serde_json::from_slice::<Session>(&bytes).ok())
         .filter(|old|old.session_id==session && old.role==role && old.entity_id==scope.entity_id && old.thread_id==scope.thread_id)
