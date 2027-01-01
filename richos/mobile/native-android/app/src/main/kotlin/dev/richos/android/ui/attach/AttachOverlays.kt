@@ -367,10 +367,9 @@ private fun ShareCompose(
                     textStyle = t.body.copy(color = c.ink, lineHeight = 23.sp), cursorBrush = SolidColor(c.ink),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).background(c.surface, shape)
                         .border(1.dp, if (focused) c.ink.copy(alpha = .46f) else c.lineFaint, shape)
-                        .onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Add a message" }
-                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                        .onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Add a message" },
                     decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.padding(horizontal = 18.dp, vertical = 13.dp), contentAlignment = Alignment.CenterStart) {
                             if (sheet.caption.isEmpty()) BasicText("Add a message", style = t.body.copy(color = c.inkSoft))
                             inner()
                         }
@@ -467,7 +466,7 @@ private fun FileCard(file: FileInfo, bad: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        FileIcon(file.ext)
+        FileIcon(file.ext, small = LocalDensity.current.fontScale >= 1.3f || file.ext.length > 3)
         Column(Modifier.weight(1f)) {
             BasicText(Sizes.breakable(file.name), style = t.bodyStrong.copy(color = c.ink))
             BasicText(Sizes.line(file), style = t.read.copy(color = c.inkSoft), modifier = Modifier.padding(top = 2.dp))
