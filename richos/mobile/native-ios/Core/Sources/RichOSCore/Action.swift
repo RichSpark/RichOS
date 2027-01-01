@@ -259,6 +259,7 @@ public struct PairAnswer: Codable, Equatable, Sendable {
 public enum Effect: Equatable, Sendable {
     /// Write `AppState.persisted` to durable storage.
     case persist
+    case loadRecent(String)
     case seen(String, String)
     case preview(String, String)
     /// Generate (or reuse) this origin's device key and send `POST /api/pair` with the code.

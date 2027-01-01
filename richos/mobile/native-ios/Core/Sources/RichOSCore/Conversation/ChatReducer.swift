@@ -25,27 +25,32 @@ extension ConversationReducer {
         case .snapshot(let capabilities, let frame, let thread, let job):
             if s.book == nil { s.book = ChatBook() }
             s.book?.capabilities = capabilities
-            s.book?.chats = []
-            s.book?.companies = []
-            s.book?.apply(frame)
+            let due = s.book?.apply(frame, replacing: true) ?? []
             if let thread {
                 if s.mac?.threadID == nil { s.mac?.threadID = thread }
                 s.book?.loaded.insert(thread)
             }
+            refreshPages(s, due, &effects)
             updateJob(&s, job, &effects)
         case .legacy(let threads):
             if s.book?.canCreate == false { s.book?.chats = threads }
         case .changes(let frame):
-            s.book?.apply(frame)
+            let due = s.book?.apply(frame) ?? []
+            refreshPages(s, due, &effects)
         case .recent(let recent):
             let id = recent.thread_id
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
-            let rows = recent.messages.filter { $0.threadID == id && $0.complete }.suffix(30).map(\.message)
-            var window = s.book?.windows[id] ?? ChatWindow()
-            let ids = Set(rows.map(\.id))
-            window.messages = ordered(window.messages.filter { !ids.contains($0.id) } + rows)
-            window.beginning = !recent.more
-            s.book?.windows[id] = window
+            guard recent.messages.allSatisfy({ $0.threadID == id && $0.complete }) else { return }
+            let rows = recent.messages.suffix(30).map(\.message)
+            mergeHeld(&s, rows, in: id)
+            if var window = s.book?.windows[id] {
+                if window.following {
+                    let tail = Set(window.messages.suffix(30).map(\.id))
+                    window.messages.removeAll { $0.delivery == nil && !tail.contains($0.id) }
+                }
+                window.beginning = !recent.more
+                s.book?.windows[id] = window
+            }
             s.book?.loaded.insert(id)
             s.book?.trim()
         case .list:
@@ -89,6 +94,11 @@ extension ConversationReducer {
         default:
             handleJob(&s, action, &effects)
         }
+    }
+
+    static func refreshPages(_ s: AppState, _ due: Set<String>, _ effects: inout [Effect]) {
+        guard s.linkOpen, s.book?.canCreate == true else { return }
+        for id in due.sorted() where id != s.mac?.threadID { effects.append(.loadRecent(id)) }
     }
 
     static func leave(_ s: inout AppState, _ effects: inout [Effect]) {

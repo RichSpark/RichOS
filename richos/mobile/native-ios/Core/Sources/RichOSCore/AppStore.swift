@@ -56,6 +56,8 @@ public final class AppStore {
     @ObservationIgnored private var delivering: OutboxItem?
     /// The delivery given up because the stream to the Mac was lost (`connectionLost`).
     @ObservationIgnored private var linkLostDelivery: String?
+    @ObservationIgnored private var recentTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPages: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var historyTask: Task<[Action], Never>?
     @ObservationIgnored private var historyGeneration = 0
     /// Pairing v2's probe for the press on the Mac, while one is in flight. Leaving the screen
@@ -157,6 +159,7 @@ public final class AppStore {
             if state.outbox.contains(where: { $0.state == .sending && ($0.questionID != nil || $0.clientID.hasPrefix("seen-question:")) }) {
                 deliveryTask?.cancel()
             }
+            cancelPages()
             historyGeneration &+= 1
             historyTask?.cancel()
             historyTask = nil
@@ -212,6 +215,7 @@ public final class AppStore {
         if next.outbox.contains(where: { !known.contains($0.clientID) }) {
             return commitSend(next, effects: effects)
         }
+        if !next.linkOpen && state.linkOpen { cancelPages() }
         if next != state { state = next }
         return perform(effects, snapshot: next)
     }
@@ -378,6 +382,36 @@ public final class AppStore {
         state = try await runner.load() ?? .initial
     }
 
+    private func cancelPages() {
+        pendingPages.removeAll()
+        recentTask?.cancel()
+        recentTask = nil
+    }
+
+    /// One foreground read at a time. A burst for one chat moves just that chat's deadline.
+    /// On failure the next hello or opening the chat supplies the missing page.
+    private func requestPage(_ id: String) {
+        guard foreground, state.linkOpen else { return }
+        pendingPages[id] = .now + .milliseconds(250)
+        guard recentTask == nil else { return }
+        recentTask = Task { [self] in
+            defer { if !Task.isCancelled { recentTask = nil } }
+            while let (thread, deadline) = pendingPages.min(by: { $0.value < $1.value }) {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard foreground, state.linkOpen, !Task.isCancelled else { return }
+                guard pendingPages[thread] == deadline else { continue }
+                pendingPages[thread] = nil
+                guard let book = state.book, book.canCreate, book.newest.contains(thread),
+                      !book.loaded.contains(thread), thread != state.mac?.threadID else { continue }
+                let actions = try? await runner.run([.loadRecent(thread)], state: state)
+                guard !Task.isCancelled, foreground, state.linkOpen else { return }
+                guard state.book?.entry(thread)?.last_at == book.entry(thread)?.last_at,
+                      state.book?.loaded.contains(thread) == false else { continue }
+                for action in actions ?? [] { apply(action) }
+            }
+        }
+    }
+
     private func perform(_ effects: [Effect], snapshot: AppState) -> Task<Void, Never> {
         let previous = lastWrite
         let needsWrite = effects.contains(.persist)
@@ -433,6 +467,9 @@ public final class AppStore {
                     let actions = await task.value
                     if macWaitTask == task { macWaitTask = nil }
                     followUps = !task.isCancelled && foreground ? actions : []
+                } else if case .loadRecent(let id) = effect {
+                    requestPage(id)
+                    continue
                 } else if case .loadOlder = effect {
                     historyGeneration &+= 1
                     let generation = historyGeneration

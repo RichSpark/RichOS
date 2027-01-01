@@ -374,3 +374,104 @@ extension PhoneChatsTests {
         #expect(s.shareIDs(in: "thr_lease") == ["c1", "c2"])
     }
 }
+
+extension PhoneChatsTests {
+    private func cached() throws -> AppState {
+        var s = try paired()
+        let frame = (vectors["recent"] as! Object)["frame"] as! Object
+        let page: RecentChat = try decode(frame["data"]!)
+        s.book?.chats.removeAll { $0.id != page.thread_id && $0.id != "thr_lease" }
+        return Reducer.reduce(s, .chat(.recent(page))).state
+    }
+
+    private func changed(_ s: AppState, minute: Int) throws -> ChatFrame {
+        var entry = try #require(s.book?.entry("thr_catalog"))
+        entry.last_at = "2026-12-31T12:\(minute):00.000Z"
+        return ChatFrame(chats: [entry])
+    }
+
+    @Test func newerDirectoryInvalidatesPageOnDeltaAndHelloWithoutLosingTheOldWords() throws {
+        let cached = try cached()
+        #expect(!cached.needsRecent)
+        let frame = try changed(cached, minute: 10)
+        for update in [ChatAction.changes(frame), .snapshot(["chats"], frame, "thr_lease", nil)] {
+            var s = Reducer.reduce(cached, .chat(update)).state
+            #expect(s.needsRecent)
+            s = try AppState(restoring: s.persisted)
+            #expect(s.needsRecent)
+            s = Reducer.reduce(s, .chat(.open("thr_catalog"))).state
+            #expect(s.messages.last?.text == "I sent the order to Dana Whitlock.")
+        }
+    }
+}
+
+extension PhoneChatsTests {
+    private actor PageMac: HTTPTransport {
+        private(set) var requests = [String]()
+        func send(_ request: HTTPRequest, origin: String) async throws -> HTTPResponse {
+            if request.target != "/api/challenge" { requests.append(request.method + " " + request.target) }
+            let page = #"{"messages":[{"id":"latest","cursor":17,"role":"rich","text":"Latest","thread_id":"thr_catalog","complete":true}],"more":false}"#
+            return HTTPResponse(status: 200, headers: ["X-RichOS-Challenge": "Xqra0YQOgVJ9WLmQy9eYs1LSoxDt1Ggv"],
+                                body: Data(page.utf8))
+        }
+    }
+
+    @Test @MainActor func pageBurstRefreshesOnceAndOnlyInForeground() async throws {
+        let s = try cached()
+        let mac = PageMac()
+        let identities = MemoryIdentityStore()
+        _ = await identities.signer(for: try #require(s.mac?.origin))
+        let network = NetworkEffects(transport: mac, stream: ScriptedStream([]), identities: identities)
+        let runner = EffectRunner(storage: MemoryStorage(), handler: network)
+        let store = AppStore(state: s, runner: runner)
+        for minute in 10...12 { await store.apply(.chat(.changes(try changed(s, minute: minute)))).value }
+        for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
+        await store.settle()
+        let requests = await mac.requests
+        #expect(requests.count == 1)
+        #expect(requests.first?.hasPrefix("GET /api/events?thread_id=thr_catalog&before=9223372036854775807&limit=30&auth=") == true)
+        let restored = try #require(try await runner.load())
+        let offline = Reducer.reduce(restored, .chat(.open("thr_catalog"))).state
+        #expect(offline.messages.last?.text == "Latest")
+
+        await store.apply(.chat(.changes(try changed(s, minute: 13)))).value
+        await store.apply(.backgrounded(at: 14)).value
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(await mac.requests.count == 1)
+        #expect(store.state.needsRecent)
+    }
+
+    @Test func anIncompletePageDoesNotReplaceTheLastGoodOne() throws {
+        var s = try cached()
+        s = Reducer.reduce(s, .chat(.changes(try changed(s, minute: 11)))).state
+        let row = StreamRow(id: "unfinished", threadID: "thr_catalog", cursor: 14, role: "rich", text: "New", complete: false)
+        s = Reducer.reduce(s, .chat(.recent(RecentChat(thread_id: "thr_catalog", messages: [row], more: false)))).state
+        #expect(s.needsRecent)
+        #expect(s.book?.windows["thr_catalog"]?.messages.last?.id == "t9:text:0")
+    }
+}
+
+extension PhoneChatsTests {
+    @Test @MainActor func failedPageStaysDueUntilHelloAndOnlyNewestTwentyAreFetched() async throws {
+        let s = try cached()
+        let frame = try changed(s, minute: 22)
+        let runner = EffectRunner(storage: MemoryStorage())
+        let store = AppStore(state: s, runner: runner)
+        await store.apply(.chat(.changes(frame))).value
+        try await Task.sleep(for: .milliseconds(850))
+        #expect(store.state.needsRecent)
+        #expect(await runner.skipped.filter { $0 == .loadRecent("thr_catalog") }.count == 1)
+        let hello = Reducer.reduce(store.state, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
+        #expect(hello.effects.contains(.loadRecent("thr_catalog")))
+        let same = Reducer.reduce(store.state, .chat(.changes(frame)))
+        #expect(!same.effects.contains(.loadRecent("thr_catalog")))
+
+        var earlier = s
+        for i in 1...20 {
+            earlier.book?.chats.append(Chat(id: "id-\(i)", title: "Chat", last_at: "2027-01-01T00:00:00.000Z"))
+        }
+        let older = Reducer.reduce(earlier, .chat(.changes(frame)))
+        #expect(!older.effects.contains(.loadRecent("thr_catalog")))
+        #expect(older.state.book?.loaded.contains("thr_catalog") == false)
+    }
+}

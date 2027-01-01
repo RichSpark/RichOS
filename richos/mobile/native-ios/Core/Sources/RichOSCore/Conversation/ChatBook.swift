@@ -46,18 +46,38 @@ public struct ChatBook: Codable, Equatable, Sendable {
         }.sorted(by: Chat.precedes)
     }
 
-    mutating func apply(_ frame: ChatFrame) {
+    var newest: [String] {
+        chats.filter(\.visible).sorted { ($0.last_at ?? "") > ($1.last_at ?? "") }.prefix(20).map(\.id)
+    }
+
+    /// A directory update can outrun its cached transcript. Keep the old words while the page is due.
+    @discardableResult
+    mutating func apply(_ frame: ChatFrame, replacing: Bool = false) -> Set<String> {
+        let previous = Dictionary(chats.map { ($0.id, $0.last_at ?? "") }, uniquingKeysWith: max)
+        var due = Set<String>()
+        for chat in frame.chats {
+            if (chat.last_at ?? "") > (previous[chat.id] ?? "") {
+                loaded.remove(chat.id)
+                // On first pairing the stream itself supplies recent pages just behind hello.
+                if !replacing || !previous.isEmpty { due.insert(chat.id) }
+            } else if replacing, !previous.isEmpty, !loaded.contains(chat.id) {
+                due.insert(chat.id)
+            }
+        }
+        if replacing { chats = []; companies = [] }
         if let companies = frame.companies { self.companies = companies }
         let gone = Set(frame.gone ?? [])
         let changed = Set(frame.chats.map(\.id))
         chats.removeAll { gone.contains($0.id) || changed.contains($0.id) }
         chats += frame.chats.filter { !gone.contains($0.id) }
         if let filter, !companies.contains(where: { $0.id == filter }) { self.filter = nil }
+        if replacing { loaded.formIntersection(changed) }
+        loaded.subtract(gone)
+        return due.isEmpty ? [] : due.intersection(newest)
     }
 
     mutating func trim() {
-        let recent = chats.filter(\.visible).sorted { ($0.last_at ?? "") > ($1.last_at ?? "") }.prefix(20)
-        let keep = Set(recent.map(\.id) + visited + local.map(\.id))
+        let keep = Set(newest + visited + local.map(\.id))
         windows = windows.filter { keep.contains($0.key) || $0.value.hasWork || $0.value.anchor != nil }
         createdThreads = createdThreads?.filter { keep.contains($0.value) }
         loaded = loaded.intersection(keep.union(windows.keys))
@@ -79,8 +99,7 @@ extension AppState {
     }
     var needsRecent: Bool {
         guard let book, book.canCreate else { return false }
-        return book.chats.isEmpty || book.chats.filter { $0.visible && $0.id != mac?.threadID }
-            .sorted { ($0.last_at ?? "") > ($1.last_at ?? "") }.prefix(20).contains { !book.loaded.contains($0.id) }
+        return book.chats.isEmpty || book.newest.contains { $0 != mac?.threadID && !book.loaded.contains($0) }
     }
 
     var window: ChatWindow {

@@ -101,7 +101,7 @@ public actor NetworkEffects: EffectHandler {
 
     public nonisolated func handles(_ effect: Effect) -> Bool {
         switch effect {
-        case .seen, .preview, .pair, .confirmFingerprint, .checkMacConfirmation, .forgetIdentity, .deliver, .connect, .reconnect, .disconnect, .loadOlder,
+        case .loadRecent, .seen, .preview, .pair, .confirmFingerprint, .checkMacConfirmation, .forgetIdentity, .deliver, .connect, .reconnect, .disconnect, .loadOlder,
              .requestNotifications, .unregisterNotifications, .deleteAttachments, .fetchRichFile, .findRichFile, .stopRichFile: return true
         default: return false
         }
@@ -245,6 +245,14 @@ public actor NetworkEffects: EffectHandler {
         case .disconnect:
             await stopLive()
             return []
+        case .loadRecent(let id):
+            let asked = lifecycle
+            let path = "/api/events?thread_id=\(Delivery.formEncode(id))&before=\(Int64.max)&limit=30"
+            guard state.linkOpen, let api = await client(for: state), asked == lifecycle, !Task.isCancelled,
+                  let response = try? await api.signed("GET", path, credential: .query), response.status == 200,
+                  let page = try? CoreJSON.decode(OlderPage.self, from: response.body), !page.messages.isEmpty,
+                  asked == lifecycle, !Task.isCancelled else { return [] }
+            return [.chat(.recent(RecentChat(thread_id: id, messages: page.messages, more: page.more)))]
         case .loadOlder:
             let asked = lifecycle
             guard let api = await client(for: state), let oldest = await live?.oldestCursor(), oldest > 0 else {
