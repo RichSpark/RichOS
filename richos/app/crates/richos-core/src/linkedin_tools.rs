@@ -1011,9 +1011,9 @@ pub(crate) type Frame = (Vec<u8>, bool);
 /// What the client sends a browser reader, read on its own thread, so a call under way knows when
 /// it is over.
 ///
-/// Measured on `claude` 2.1.358 on 2027-01-01 with a tool server that logs its input: when a job's
+/// Measured on `claude` 2.1.358 on 2027-01-01 (`scripts/qa/tool-cancel-probe.py`): when a job's
 /// Stop ends the calling teammate (`stop_task`), and when a Stop interrupts a turn that made the
-/// call itself, Claude Code sends `notifications/cancelled` with the call's request id within 3 ms
+/// call itself, Claude Code sends `notifications/cancelled` with the call's request id within 12 ms
 /// and the server lives on, for the other teammates of the session. When Claude Code is gone, the
 /// input ends.
 pub(crate) struct Inbox {
