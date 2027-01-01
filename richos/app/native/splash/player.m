@@ -654,6 +654,12 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.clock.delaysRateChangeUntilHasSufficientMediaData = NO;
     [self.clock addRenderer:self.renderer];
     [self.clock setRate:0 time:kCMTimeZero];
+    // The end of a display layer, and of its renderer, waits for the video decoder. A
+    // decoder that never answers once held the main thread there for good: macOS's own
+    // block on the main queue had dropped the last reference (2027-01-01). Whoever lets
+    // go last cannot be chosen, so the process keeps the film's layer, renderer and clock
+    // until it ends. They are emptied of their pictures when the cover goes.
+    (void)CFBridgingRetain(@[self.video, self.renderer, self.clock]);
 
     __weak RichSplashPlayer *weak = self;
     NSNotificationName failed = AVSampleBufferDisplayLayerFailedToDecodeNotification;
@@ -733,6 +739,15 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.restartButton = nil;
     [self.cover removeFromSuperview];
     self.cover = nil;
+    // Emptying the renderer can wait for the decoder too, so never on the main thread.
+    AVSampleBufferDisplayLayer *video = self.video;
+    dispatch_async(self.media, ^{
+        if (@available(macOS 14.0, *)) {
+            [video.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+        } else {
+            [video flushAndRemoveImage];
+        }
+    });
 }
 
 - (void)removeAnimated:(BOOL)animated completion:(dispatch_block_t)completion {
