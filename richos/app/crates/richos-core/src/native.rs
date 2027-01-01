@@ -5977,8 +5977,20 @@ read -r prompt
     /// still gets nothing.
     #[test]
     fn a_report_inside_the_persons_turn_keeps_that_turns_right_to_open_a_job() {
+        input_taken_into_his_turn("report-inside-his-turn",r#"{"from":"stu","text":"The job is stopped."}"#);
+    }
+
+    /// The same for a waiting-work notice without an order of its own, which his message can
+    /// release into the turn it starts.
+    #[test]
+    fn a_waiting_notice_inside_the_persons_turn_keeps_that_turns_request() {
+        input_taken_into_his_turn("waiting-inside-his-turn",
+            r#"{"from":"ecs-waiting","text":"{\"event\":\"waiting_condition\",\"status\":\"ready\",\"next_action\":null}"}"#);
+    }
+
+    fn input_taken_into_his_turn(name:&str,report:&str) {
         use crate::ledger::{Ledger,Source};
-        let script=write_script("report-inside-his-turn",r#"
+        let script=write_script(name,r#"
 exec python3 -u -c '
 import json,os,sys,time
 root=sys.argv[1]
@@ -6033,7 +6045,6 @@ sys.stdin.read()
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        let report=r#"{"from":"stu","text":"The job is stopped."}"#;
 
         let (his,turn)=given(&mut rich,"Please go on with it.",Source::Text);
         let (joined,_)=given(&mut rich,report,Source::Agent);
