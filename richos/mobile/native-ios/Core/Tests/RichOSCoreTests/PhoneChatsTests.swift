@@ -1262,3 +1262,30 @@ extension PhoneChatsTests {
         }
     }
 }
+
+extension PhoneChatsTests {
+    @Test func offlineChatSwitchCanPageAfterATailOnlyReconnect() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.openPage(historyPage(1...100)))).state
+        let live = historyPage(101...140).messages.map {
+            var m = $0.message
+            m.cursor = 5000 + $0.cursor
+            m.isPage = false
+            return m
+        }
+        s = Reducer.reduce(s, .messagesArrived(live)).state
+        s = Reducer.reduce(s, .networkChanged(online: false, at: 1)).state
+        s = Reducer.reduce(s, .chat(.open("thr_catalog"))).state
+        s = Reducer.reduce(s, .chat(.open("thr_lease"))).state
+        s = Reducer.reduce(s, .networkChanged(online: true, at: 2)).state
+        s = Reducer.reduce(s, .connected(at: 3)).state
+        for _ in 0..<3 where !s.history.reachedBeginning {
+            let before = try #require(s.messages.first?.pageCursor)
+            s = Reducer.reduce(s, .loadOlder).state
+            let page = historyPage(max(1, before - 50)...(before - 1))
+            s = Reducer.reduce(s, .olderLoaded(page.messages.map(\.pageMessage), reachedBeginning: !page.more)).state
+        }
+        #expect(s.history.reachedBeginning)
+        #expect(s.messages.map(\.id) == historyPage(1...140).messages.map(\.id))
+    }
+}

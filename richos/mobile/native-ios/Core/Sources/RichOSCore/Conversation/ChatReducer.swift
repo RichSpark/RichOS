@@ -191,10 +191,10 @@ extension ConversationReducer {
             if s.reply != nil { s.book?.loaded.remove(old) }
             var held = s.window
             if held.following {
-                // A local draft keeps the same stream. On return there is no new hello
-                // to supply a page boundary if all 30 newest rows arrived live.
+                // A local draft keeps this stream. Offline switches can also
+                // resume it with just the tail, without a new page boundary.
                 var start = max(0, held.messages.count - 30)
-                if local, old == s.mac?.threadID {
+                if old == s.mac?.threadID, local || s.connectionNotice == .phoneOffline {
                     while start > 0 && held.messages[start].pageCursor == nil { start -= 1 }
                 }
                 let tail = Set(held.messages[start...].map(\.id))
