@@ -46,6 +46,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const { createRun, assert, assertEqual, SEED_THEME, UI_DIR } = require("./lib/harness");
 const { runPage } = require("./lib/mac-webview");
+const png = require("./lib/png");
 
 const APP = path.join(UI_DIR, "index.html");
 const KEEP = path.join(__dirname, ".shots", "video-as-shown");
@@ -492,6 +493,161 @@ async function myRichosAsShown(theme) {
   }
 }
 
+/// THE NAVIGATION BAR THE USER SET, ITS MENU, ITS CARD AND THE FOUR PAGES (rounds 177 to 177.2; CEO,
+/// 2027-01-01: "make sure the "Make a video" feature still works as expected despite all those navbar
+/// changes."). While a recording runs, the bar is changed and everything on it opened. At each step the
+/// window's own picture, as the Mac's webview paints it, and the recorder's canvas are kept and
+/// compared piece by piece.
+const BAR_STEPS = ["bar", "tooltip", "menu", "card", "dragging", "changed", "meet", "place", "vision", "export"];
+function navigationBar(theme, icons) {
+  const drive = async (T, icons) => {
+    const errors = [];
+    window.addEventListener("error", (e) => errors.push(String(e.message)));
+    // The offscreen window takes no real pointer, so the events below are made here, and a made-up
+    // pointer cannot be captured.
+    Element.prototype.setPointerCapture = () => {};
+    const R = window.RichVideoAnywhere;
+    const snapped = (name) => new Promise((done) => {
+      window.__suiteSnapped = done;
+      T.post({ snapshot: { name, x: 0, y: 0, width: innerWidth, height: innerHeight } });
+    });
+    const out = { errors, areas: {}, cost: {} };
+    const box = (sel) => {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    };
+    /// The window and the recorder's canvas at one moment, and where to look on them.
+    const keep = async (step, area) => {
+      await T.sleep(500); // what was just opened has come to rest
+      if (await snapped(step + "-window.png") === "") throw new Error("the webview gave no picture of " + step);
+      const mark = R.state().frames;
+      await T.until("two frames of " + step, () => R.state().frames >= mark + 2);
+      T.post({ file: { name: step + "-video.png", base64: document.querySelector(".rv-canvas").toDataURL("image/png").split(",")[1] } });
+      out.areas[step] = area;
+      out.cost[step] = Math.round(R.state().cost * 10) / 10;
+    };
+    const at = (sel) => {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, pointerId: 1, button: 0 };
+    };
+    const more = () => document.querySelector("#nr-more").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    const item = (k) => document.querySelector(`.nr-menu-item[data-k="${k}"]`).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    try {
+      await T.app();
+      await T.chat();
+      // Opened from disk, a picture file would close the canvas to the recorder; carried in the page
+      // it is drawn as in the app, where it comes from the window's own place.
+      for (const img of document.querySelectorAll(".tool-page .app-title-icon")) img.src = icons[img.getAttribute("src").split("/").pop()];
+      await T.until("the tools this Mac has", () => ["richdesktop", "richfiles", "scribe", "brief", "vision"].every((k) => !document.querySelector("#nr-" + k).hidden));
+      await T.press("#set-btn");
+      await T.press("#video-anywhere");
+      await T.until("the choices", () => T.seen("#video-anywhere-choices"));
+      Array.from(document.querySelectorAll('.rv-seg[aria-label="Mouse pointer"] button')).find((b) => b.textContent === "Hidden").click();
+      await T.press("#video-anywhere-choices .rv-go");
+      await T.until("the recording to start", () => R.state().state === "rec");
+      await T.until("the first frames", () => R.state().frames >= 2);
+      const bar = { left: 0, top: 0, right: 52, bottom: 480 };
+
+      await keep("bar", bar);
+      document.querySelector("#nr-meet").dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      await keep("tooltip", { ...bar, right: box("#nr-tip").right + 10 });
+      document.querySelector("#nr-meet").dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+      more();
+      await keep("menu", { ...box("#nr-menu"), left: 0 });
+      item("customize");
+      await keep("card", { ...box("#nr-card"), left: 0 });
+      // A tool dragged two places up, still held
+      const row = '.nr-row[data-k="brief"]', from = at(row);
+      document.querySelector(row).dispatchEvent(new PointerEvent("pointerdown", from));
+      for (let y = 1; y <= 90; y += 8) window.dispatchEvent(new PointerEvent("pointermove", { ...from, clientY: from.clientY - y }));
+      await keep("dragging", { ...box("#nr-card"), left: 0 });
+      window.dispatchEvent(new PointerEvent("pointerup", from));
+      await T.sleep(400);
+      for (const k of ["cleaner", "place"]) document.querySelector(`.nr-row[data-k="${k}"] .nr-pick`).click();
+      document.querySelector("#nr-done").click();
+      await keep("changed", bar);
+      out.order = [...document.querySelectorAll("#nav-rail .nr-group:not(.nr-bottom) > .nr-item")].filter((b) => b.getClientRects().length).map((b) => b.dataset.item);
+      for (const k of ["meet", "place", "vision", "export"]) {
+        const under = document.querySelector("#nr-" + k).classList.contains("nr-under");
+        if (under) {
+          more();
+          item(k);
+        } else document.querySelector("#nr-" + k).click();
+        await T.until("the page " + k, () => T.seen("#" + k + "-page"));
+        document.activeElement.blur();
+        await keep(k, { left: box("#" + k + "-page").left, top: 52, right: innerWidth, bottom: innerHeight });
+      }
+      await T.press("#video-anywhere-stop");
+      await T.until("the sheet", () => R.state().state === "sheet");
+      out.ended = R.state().ended;
+      await T.press(".rv-sheet .rv-main");
+      await T.until("the saved file", () => window.__RICHOS_MOCK__.homeVideoSaves().length > 0);
+      T.post({ file: { name: "video.mp4", base64: window.__RICHOS_MOCK__.homeVideoSaves().pop().base64 } });
+      T.post({ done: out });
+    } catch (e) {
+      T.post({ done: { error: String((e && e.message) || e), errors } });
+    }
+  };
+  return [
+    `(${SEED_THEME.toString()})(${JSON.stringify(theme)});`,
+    `window.__RICHOS_MOCK_PRESET__ = ${JSON.stringify({ homeVideoInput: "tone", richFiles: true, richDesktop: true, dictation: true, meetingNotes: { available: true } })};`,
+    `window.addEventListener("load", function () { (${drive.toString()})((${tools.toString()})(), ${JSON.stringify(icons)}); });`,
+  ].join("\n");
+}
+
+/// Where the two pictures differ: 8px squares whose average color is further apart than `far`, in the
+/// area given, wherever the video's square is looked for within a pixel of its place. That forgives how
+/// each side places and smooths a letter, and nothing that is missing, covered or another color.
+function differing(shown, video, area, far) {
+  const off = [];
+  const apart = (x, y, dx, dy) => {
+    const sum = [0, 0, 0];
+    for (let j = y; j < y + 8; j++) for (let i = x; i < x + 8; i++) {
+      const a = (j * shown.width + i) * shown.channels, b = ((j + dy) * video.width + i + dx) * video.channels;
+      for (let c = 0; c < 3; c++) sum[c] += shown.data[a + c] - video.data[b + c];
+    }
+    return Math.max(...sum.map((v) => Math.abs(v) / 64));
+  };
+  for (let y = Math.max(1, Math.ceil(area.top)); y + 9 <= Math.min(shown.height, area.bottom); y += 8) {
+    for (let x = Math.max(1, Math.ceil(area.left)); x + 9 <= Math.min(shown.width, area.right); x += 8) {
+      let d = apart(x, y, 0, 0);
+      for (let n = 0; d > far && n < 9; n++) d = Math.min(d, apart(x, y, (n % 3) - 1, Math.floor(n / 3) - 1));
+      if (d > far) off.push({ x, y, d: Math.round(d) });
+    }
+  }
+  return off;
+}
+
+async function navigationBarAsShown(theme) {
+  const icons = Object.fromEntries(["richmeet", "richplace", "richvision", "richexport"].map((name) =>
+    [name + "-128.png", "data:image/png;base64," + fs.readFileSync(path.join(UI_DIR, "assets/app-icons", name + "-128.png")).toString("base64")]));
+  const ran = await runPage(APP, navigationBar(theme, icons), 150);
+  try {
+    assert(ran.code === 0 && ran.done, "the page did not finish (exit " + ran.code + "): " + JSON.stringify(ran.said.slice(-4)) + " " + ran.stderr.slice(-300));
+    const d = ran.done;
+    assert(!d.error, "the recording could not be made: " + d.error + " " + JSON.stringify(d.errors));
+    assertEqual(d.errors, [], "the page reported errors");
+    assertEqual(d.ended, "stopped", "the recorder did not close the file itself");
+    assertEqual(d.order, ["home", "chats", "meet", "richdesktop", "richfiles", "glance", "brief", "scribe", "place", "more"].filter((k) => k !== "glance" || d.order.includes(k)), "the bar as it was set while recording");
+    fs.mkdirSync(KEEP, { recursive: true });
+    fs.copyFileSync(path.join(ran.dir, "video.mp4"), path.join(KEEP, "navigation-" + theme + ".mp4"));
+    const faults = [];
+    for (const step of BAR_STEPS) {
+      const [shown, video] = ["window", "video"].map((side) => {
+        const name = step + "-" + side + ".png";
+        fs.copyFileSync(path.join(ran.dir, name), path.join(KEEP, "navigation-" + theme + "-" + name));
+        return png.decode(fs.readFileSync(path.join(ran.dir, name)));
+      });
+      const off = differing(shown, video, d.areas[step], 14);
+      if (off.length) faults.push(step + ": " + off.length + " places, as at " + off.slice(0, 6).map((o) => o.x + "," + o.y + " (" + o.d + ")").join(" "));
+    }
+    assertEqual(faults, [], "THE VIDEO DOES NOT SHOW WHAT THE WINDOW SHOWS (pictures in " + KEEP + ")");
+    return `${theme}: ${BAR_STEPS.join(", ")} are in the video as the window shows them; a frame took ${Math.max(...Object.values(d.cost))} ms to paint at the most`;
+  } finally {
+    fs.rmSync(ran.dir, { recursive: true, force: true });
+  }
+}
+
 function toolWindow(files) {
   const bridge = (files) => Object.defineProperty(window, "RichBridge", {
     configurable: true,
@@ -797,6 +953,17 @@ function asking() {
 
 async function main() {
   const run = createRun("a video shows the app as the window shows it, in the Mac's own webview: the empty message box, Settings, the nav tooltip, multiline text and the microphone");
+
+  // The bar, its menu, its card and the four pages, alone with `--navigation-only`.
+  if (!process.argv.some((a) => a === "--git-only" || a === "--choices-only")) {
+    for (const theme of ["dark", "light"]) {
+      await run.check(`${theme}: the navigation bar, a tool's tooltip, the three dots' menu, Customize sidebar, a tool while it is dragged, the changed bar and the four new pages are in the video as the window shows them`, async () => navigationBarAsShown(theme));
+    }
+  }
+  if (process.argv.includes("--navigation-only")) {
+    process.exitCode = run.report() > 0 ? 1 : 0;
+    return;
+  }
 
   if (!process.argv.includes("--git-only")) {
     await run.check("the two recorders reuse the last video's choices after reload and after cancellation", async () => {
