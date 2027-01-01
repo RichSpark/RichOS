@@ -13,12 +13,12 @@ enum SharePlatform {
     static func context(for state: AppState, macAcceptsAttachments: Bool, limits: AttachmentLimits? = nil,
                         verified: SharePairing? = nil) -> ShareContext {
         let paired = state.pairing == .paired && state.consentGiven
-        let local = paired ? state.book?.localID : nil
         let pairing = SharePairing(state)
         let directory = paired ? state.shareDirectory : nil
+        let local = directory?.local.first { $0.id == directory?.lastID }?.id
         return ShareContext(paired: paired,
                             macName: paired ? state.mac?.name : nil,
-                            threadID: paired ? local ?? state.mac?.threadID : nil,
+                            threadID: paired ? directory?.lastID ?? state.mac?.threadID : nil,
                             localChat: local != nil ? true : nil,
                             macAcceptsAttachments: paired && macAcceptsAttachments,
                             appearance: state.appearance.rawValue,

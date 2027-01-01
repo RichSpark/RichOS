@@ -97,7 +97,10 @@ struct ShareIntakeTests {
         let place = try Place()
         defer { place.remove() }
         let state = try Fixture.named("chats-list").state
-        let new = Reducer.reduce(state, .chat(.new(id: "draft", company: nil))).state
+        var new = Reducer.reduce(state, .chat(.new(id: "draft", company: nil))).state
+        let empty = SharePlatform.context(for: new, macAcceptsAttachments: true)
+        #expect(empty.localChat != true && empty.threadID == state.mac?.threadID)
+        new.draft = "Keep writing"
         let context = SharePlatform.context(for: new, macAcceptsAttachments: true)
         #expect(context.localChat == true && context.threadID == "draft")
         let envelope = try Self.share(in: place, local: context.threadID)
@@ -106,6 +109,7 @@ struct ShareIntakeTests {
         #expect(store.state.outbox.count == 2 && store.state.outbox.allSatisfy { $0.state == .waiting })
         #expect(store.state.messages.map(\.id) == envelope.messages.map(\.clientID))
         #expect(SharePlatform.waiting(nowMs: envelope.createdAtMs + 101, inbox: place.inbox).isEmpty)
+        #expect(store.state.draft == "Keep writing")
         store.send(.chat(.choose("north")))
         #expect(store.state.outbox.first?.creatingCompany == "north")
         await store.settle()

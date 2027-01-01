@@ -224,7 +224,10 @@ await checkAsync("A3 accepted within the wait: Sent", await ShareAttempt.run(two
 let companies = try JSONDecoder().decode(ChatFrame.self, from: Data(#"{"companies":[{"id":"north","name":"Northwind"},{"id":"other","name":"Other"}],"chats":[]}"#.utf8))
 let chats = Reducer.reduce(state, .chat(.snapshot(["chats"], companies, "thr_5c1e", nil))).state
 let draft = Reducer.reduce(chats, .chat(.new(id: "local", company: "north"))).state
-let destination = SharePlatform.context(for: draft, macAcceptsAttachments: true)
+let empty = SharePlatform.context(for: draft, macAcceptsAttachments: true)
+check("S0 an empty new chat keeps the previous address", empty.threadID == "thr_5c1e" && empty.localChat == nil)
+let written = Reducer.reduce(draft, .compose(text: "Keep my words")).state
+let destination = SharePlatform.context(for: written, macAcceptsAttachments: true)
 check("S1 the extension targets the open draft, not the last Mac thread", destination.threadID == "local" && destination.localChat == true)
 let deferred = try inbox.write(caption: "For Northwind", files: [photo1], threadID: destination.threadID!, nowMs: 20, localChat: destination.localChat)
 let otherMac = FakeMac { _, _ in json(200, "{}") }

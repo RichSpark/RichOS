@@ -989,6 +989,7 @@ extension PhoneChatsTests {
     @Test func sheetUsesTheFirstSharesAddressBeforeTheAppOpens() throws {
         var s = try paired()
         s = Reducer.reduce(s, .chat(.new(id: "draft", company: nil))).state
+        s.draft = "Keep writing"
         var saved = try #require(s.shareDirectory)
         saved.includeShare(id: "draft", company: "lumen", created: nil, waiting: true, at: 1_000)
         #expect(saved.destination.companyID == "lumen")
@@ -1014,6 +1015,7 @@ extension PhoneChatsTests {
         s.book?.chats.removeAll { $0.id == named.id }
         #expect(s.shareDirectory?.stillAddresses(named) == false)
         s = Reducer.reduce(s, .chat(.new(id: "draft", company: nil))).state
+        s.draft = "Keep writing"
         let chosen = try #require(s.shareDirectory?.newChat(in: "lumen", draft: "draft"))
         #expect(s.shareDirectory?.stillAddresses(chosen) == true)
         s = Reducer.reduce(s, .chat(.choose("north"))).state
@@ -1035,5 +1037,29 @@ extension PhoneChatsTests {
         #expect(s.outbox.map(\.creatingCompany) == ["lumen", nil, nil])
         #expect(s.outbox.first?.body?.contains("lumen") == true)
         #expect(s.currentChat?.company_id == "lumen")
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func sheetSkipsAnEmptyNewChatButKeepsWorkAndNeverGuessesAnotherChat() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "empty", company: "lumen"))).state
+        #expect(s.shareDirectory?.destination.id == "thr_lease")
+        #expect(s.shareDirectory?.list(company: nil, search: nil).contains { $0.id == "empty" } == false)
+        var again = Reducer.reduce(s, .chat(.list)).state
+        again = Reducer.reduce(again, .chat(.new(id: "again", company: nil))).state
+        #expect(again.shareDirectory?.destination.id == "thr_lease")
+        s.draft = "Keep writing"
+        #expect(s.shareDirectory?.destination.id == "empty")
+        s = Reducer.reduce(s, .sendDraft(clientID: "first", at: 1000)).state
+        #expect(s.shareDirectory?.destination.id == "empty")
+        s = Reducer.reduce(s, .chat(.new(id: "next", company: nil))).state
+        #expect(s.shareDirectory?.destination.id == "empty")
+        s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "empty", company: nil))).state
+        s.book?.chats.removeAll { $0.id == "thr_lease" }
+        let fallback = try #require(s.shareDirectory?.destination)
+        #expect(fallback.id == nil && fallback.title == "New chat")
+        #expect(fallback.companyName == "Choose a company")
     }
 }

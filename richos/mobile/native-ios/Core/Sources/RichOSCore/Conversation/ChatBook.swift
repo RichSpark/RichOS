@@ -233,7 +233,20 @@ public struct ShareDirectory: Codable, Equatable, Sendable {
 extension AppState {
     public var shareDirectory: ShareDirectory? {
         guard let book, book.canCreate else { return nil }
-        return ShareDirectory(companies: book.companies, chats: book.chats, local: book.local,
-                              lastID: chatID, waiting: outbox.isEmpty ? [] : waitingChatIDs)
+        var local = book.local
+        var last = chatID
+        // The pen alone leaves no conversation. Keep the last real destination,
+        // including a previous local draft, without substituting another company.
+        if let id = book.localID, creating, !window.hasWork {
+            local.removeAll { $0.id == id }
+            let previous = book.visited.dropFirst().first
+            if let previous, local.contains(where: { $0.id == previous }) {
+                last = previous
+            } else {
+                last = previous.flatMap { book.createdThreads?[$0] } ?? mac?.threadID
+            }
+        }
+        return ShareDirectory(companies: book.companies, chats: book.chats, local: local,
+                              lastID: last, waiting: outbox.isEmpty ? [] : waitingChatIDs)
     }
 }
