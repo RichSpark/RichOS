@@ -187,7 +187,7 @@ class Walk(folders.Walk):
         self.click_under('RichFinder')
         time.sleep(2)
         self.shot('item-finder.png')
-        ev['finder_palette'] = bool(self.nodes('--role', 'AXTextField', '--first')) and self.text_on_screen('Search')
+        ev['finder_palette'] = bool(self.nodes('--title', 'Search', '--role', 'AXComboBox'))
         self.escape()
         # Bust a bug: the panel
         self.click_id('nr-bug')
@@ -218,6 +218,8 @@ class Walk(folders.Walk):
         time.sleep(1)
         self.facts['items'] = ev
         self.save()
+        if not ev['finder_palette']:
+            raise StepFailed('RichFinder in the menu of the three dots opened no palette: ' + json.dumps(ev))
         if not (ev['bug_panel_after_first_click'] or ev.get('bug_panel_after_second_click')):
             raise StepFailed('Bust a bug on the rail opened no panel: ' + json.dumps(ev))
         if not ev['settings_open']:

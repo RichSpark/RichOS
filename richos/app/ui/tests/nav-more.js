@@ -430,6 +430,20 @@ async function main() {
     assertEqual(await without.locator("#meet-page [data-brief]:visible").count(), 0, "RichMeet's page offers nothing of RichBrief where RichBrief is not there");
   });
 
+  await check("with the largest text in the smallest window and every tool off the bar, the menu scrolls to Customize sidebar", async (open) => {
+    const page = await open({ size: { width: 1024, height: 700 } });
+    await page.evaluate(() => window.RichTheme.setScale(150));
+    await customize(page);
+    for (const k of BAR) await page.click(`.nr-row[data-k=${k}] .nr-pick`);
+    await page.click("#nr-done");
+    assertEqual(await bar(page), ["home", "chats", "more"], "every tool is under the dots");
+    await page.click("#nr-more");
+    const box = await page.evaluate(() => { const r = document.getElementById("nr-menu").getBoundingClientRect(); return [r.top, innerHeight - r.bottom]; });
+    assert(box[0] >= 8 && box[1] >= 8, "the menu runs out of the window: " + box);
+    await page.click('.nr-menu-item[data-k="customize"]');
+    await page.waitForSelector("#nr-card", { state: "visible" });
+  });
+
   for (const theme of ["dark", "light"]) {
     await check(`${theme}: the menu, Customize sidebar and the four pages are readable, at 16px or more, and fit the window at 1440 x 900 and the smallest one`, async (open) => {
       const page = await open({ theme });
