@@ -15,13 +15,16 @@ class ChatRefreshTest {
     private fun row(t: String, n: Int, text: String = "m$n") = Row("$t-$n", t, n.toLong(), "rich", text = text, createdAt = at(n))
     private val mac = mutableMapOf(a to listOf(row(a, 1)), b to (1..3).map { row(b, it) })
     private val gets = mutableListOf<String>()
+    private var failOnce = false
+    private var failed: String? = null
     private var openingMs = 0L
     private var saved = Session()
     private val live = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
     private fun json(rows: List<Row>) = Json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Row.serializer()), rows)
     private fun list() = buildJsonArray { for ((id, rows) in mac) add(buildJsonObject {
-        put("id", id); put("title", id); put("company_id", "north"); put("last_at", rows.last().createdAt); put("last_words", rows.last().text) }) }
+        put("id", id); put("title", id); put("company_id", "north"); put("last_at", rows.last().createdAt); put("last_words", rows.last().text)
+        put("state", if (rows.last().complete) "new" else "working") }) }
     private fun hello(t: String) = "id: 900\nevent: hello\ndata: " + buildJsonObject {
         put("challenge", "c"); put("thread_id", t); put("capabilities", JsonArray(listOf("text", "chats").map(::JsonPrimitive)))
         put("companies", buildJsonArray { add(buildJsonObject { put("id", "north"); put("name", "North") }) })
@@ -32,8 +35,14 @@ class ChatRefreshTest {
             val q = request.url.substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
             val t = q["thread_id"]; val before = q["before"]?.toLongOrNull()
             if (t == null || before == null) return HttpResponse(404, mapOf("x-richos-challenge" to "c"), ByteArray(0))
-            gets += t; delay(100)
+            gets += t
+            if (failOnce) {
+                failOnce = false
+                failed = t
+                throw java.io.IOException("dropped read")
+            }
             val older = mac.getValue(t).filter { it.cursor < before }; val page = older.takeLast(50)
+            delay(100)
             return HttpResponse(200, mapOf("x-richos-challenge" to "c"), buildJsonObject { put("messages", json(page)); put("more", older.size > page.size) }.toString().toByteArray())
         }
     }
@@ -148,5 +157,131 @@ class ChatRefreshTest {
         advanceTimeBy(5_000)
         core.dispatch(Action.SelectThread(a)); advanceTimeBy(5_000); runCurrent()
         assertTrue(core.state.messages.any { it.id == "$a-30" })
+    }
+
+    @Test fun chatsConvergeAfterShortWalks() = runTest {
+        val initial = Fixtures.fixture("offline").session
+        val ids = listOf(a, b) + (3..20).map { "thr_$it" }
+        val cache = ids.associateWith { id -> (1..4).map { row(id, it) } }
+        val entries = ids.map { ConversationThread(it, it, lastAt = at(4), state = "new") }
+        val base = initial.copy(threads = entries, selectedThreadId = a, cache = cache, olderAvailable = emptyMap(),
+            capabilities = listOf("chats"), chats = Chats(enabled = true, loaded = ids.toSet()), streamCursor = 900)
+        repeat(3072) { seed ->
+            try { walk(seed, base, ids) }
+            catch (failure: Throwable) { throw AssertionError("seed=$seed reads=$gets", failure) }
+        }
+    }
+
+    private suspend fun TestScope.walk(seed: Int, base: Session, ids: List<String>) {
+        val random = kotlin.random.Random(seed)
+        mac.clear(); mac.putAll(base.cache)
+        gets.clear()
+        failOnce = random.nextBoolean()
+        failed = null
+        val target = ids.random(random)
+        val other = ids.filterNot { it == target }.random(random)
+        val anchor = ReadingAnchor("$target-2", random.nextInt(40))
+        saved = base
+        var phone = core()
+        var pages: Job? = null
+        val budget = mutableMapOf<String, Int>()
+        fun allowRead(id: String) { budget[id] = budget.getOrDefault(id, 0) + 1 }
+        var hub = 900
+        suspend fun select(id: String) {
+            if (phone.state.selectedThreadId == id) return
+            allowRead(id)
+            phone.dispatch(Action.SelectThread(id))
+        }
+        suspend fun close() {
+            pages?.cancelAndJoin()
+            phone.backgrounded()
+            phone = core()
+        }
+        suspend fun emit(name: String, data: JsonElement) {
+            phone.receive(ev(name, hub, data).toByteArray())
+        }
+        suspend fun message(r: Row) = emit("message", Json.encodeToJsonElement(Row.serializer(), r.copy(cursor = hub.toLong())))
+        suspend fun directory() = emit("chats", buildJsonObject { put("chats", list()) })
+        suspend fun connect(tail: List<Row>) {
+            val requested = phone.state.selectedThreadId!!
+            val path = ConnectionOwner.eventsPath(phone.state)
+            pages = launch { phone.refreshChats() }
+            advanceTimeBy(700)
+            if (random.nextBoolean()) select(if (requested == target) other else target)
+            advanceTimeBy(800)
+            phone.openedWithoutDraining()
+            if ("since=" !in path || random.nextBoolean()) {
+                phone.receive(hello(requested).toByteArray())
+                if ("recent=20" in path) for ((id, rows) in mac) if (id != requested) {
+                    phone.receive(("event: recent\ndata: " + buildJsonObject {
+                        put("thread_id", id); put("messages", json(rows)); put("more", false)
+                    } + "\n\n").toByteArray())
+                }
+            } else {
+                for (r in tail) { hub++; message(r) }
+                directory()
+            }
+        }
+        select(target)
+        phone.dispatch(Action.Compose("draft $seed"))
+        phone.dispatch(Action.RememberReading(anchor))
+        if (random.nextBoolean()) select(other)
+        close()
+        val missed = (5..random.nextInt(5, 9)).map { row(target, it) }
+        mac[target] = mac.getValue(target) + missed
+        missed.forEach { allowRead(target) }
+        connect(missed)
+        repeat(random.nextInt(1, 4)) {
+            advanceTimeBy(random.nextLong(600))
+            val id = if (random.nextBoolean()) target else other
+            val held = mac.getValue(id)
+            val n = held.size + 1
+            val start = row(id, n, "").copy(complete = false, state = "streaming")
+            hub++
+            mac[id] = held + start
+            message(start)
+            directory()
+            var text = ""
+            repeat(random.nextInt(1, 5)) { i ->
+                val word = "word$i "
+                text += word
+                mac[id] = held + start.copy(text = text)
+                emit("delta", buildJsonObject {
+                    put("message_id", start.id); put("thread_id", id); put("cursor", hub); put("text", word)
+                })
+                if (random.nextBoolean()) select(if (random.nextBoolean()) target else other)
+                advanceTimeBy(random.nextLong(500))
+            }
+            val reply = row(id, n, text)
+            val reconnect = random.nextInt(5)
+            if (reconnect == 0) {
+                close()
+                connect(listOf(mac.getValue(id).last()))
+                advanceTimeBy(random.nextLong(500))
+            }
+            if (reconnect == 1) close()
+            mac[id] = held + reply
+            if (reconnect == 1) connect(listOf(reply)) else {
+                if (reconnect != 2 || phone.state.selectedThreadId == id) message(reply)
+                advanceTimeBy(random.nextLong(500))
+                directory()
+            }
+            allowRead(id)
+        }
+        advanceTimeBy(30_000); runCurrent()
+        pages!!.cancelAndJoin()
+        assertTrue(saved.online)
+        for ((id, rows) in mac) {
+            val actual = saved.cache.getValue(id)
+            assertEquals(rows, actual.mapIndexed { index, r -> r.copy(cursor = index + 1L) }, id)
+            assertTrue(id in saved.chats.loaded, id)
+        }
+        assertEquals(anchor, saved.anchor(target))
+        assertEquals("draft $seed", if (target == saved.selectedThreadId) saved.draft else saved.chats.drafts[target]?.text)
+        // The transport can retry the one dropped attempt. Count all other requests by chat.
+        for ((id, count) in gets.groupingBy { it }.eachCount()) {
+            val reads = if (id == failed) count - 1 else count
+            assertTrue(reads <= budget.getOrDefault(id, 0), "chat=$id budget=$budget dropped=$failed")
+        }
     }
 }
