@@ -243,6 +243,37 @@ static id preparedStill(void *player) {
     return [(__bridge RichSplashPlayer *)player valueForKey:@"stillImage"];
 }
 
+// A still taken from the movie reaches the player on the main thread, when it is decoded.
+static id awaitedStill(void *player) {
+    for (int i = 0; i < 100 && !preparedStill(player); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    return preparedStill(player);
+}
+
+// The picture that makes the kept renderer change to a small decoder must be one it can decode.
+static void smallPictureDecodes(void) {
+    CMSampleBufferRef small = copySmallPicture();
+    VTDecompressionSessionRef session = NULL;
+    __block size_t width = 0, height = 0;
+    if (small && VTDecompressionSessionCreate(NULL, CMSampleBufferGetFormatDescription(small), NULL, NULL, NULL,
+                                              &session) == noErr) {
+        VTDecompressionSessionDecodeFrameWithOutputHandler(session, small, 0, NULL,
+            ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime time, CMTime duration) {
+                (void)flags; (void)time; (void)duration;
+                if (status != noErr || !image) return;
+                width = CVPixelBufferGetWidth(image);
+                height = CVPixelBufferGetHeight(image);
+            });
+        VTDecompressionSessionWaitForAsynchronousFrames(session);
+        VTDecompressionSessionInvalidate(session);
+        CFRelease(session);
+    }
+    if (small) CFRelease(small);
+    if (width != 128 || height != 128) {
+        fprintf(stderr, "the small picture does not decode (%zu by %zu)\n", width, height);
+        exit(1);
+    }
+}
+
 // The first sample the prepared player hands the display layer is the movie's frame zero,
 // and it is the same picture as the still the window shows before it.
 static void movieStartsAtFrameZero(void *handle, NSString *movie) {
@@ -277,7 +308,7 @@ static void missingStillIsKeptOnlyWhenAllowed(const char *movie, NSString *scrat
         NSString *still = [scratch stringByAppendingPathComponent:
             [NSString stringWithFormat:@"pack-%d.frame0.png", keep]];
         void *player = richos_splash_prepare(movie, 180, still.fileSystemRepresentation, keep, NULL, NULL, NULL, NULL);
-        assert(player && preparedStill(player));
+        assert(player && awaitedStill(player));
         // A pack without its shipped still shows its frame zero too.
         isFrameZero((__bridge CGImageRef)preparedStill(player), [NSString stringWithUTF8String:movie], "a decoded still");
         richos_splash_discard_prepared(player);
@@ -295,6 +326,7 @@ static void missingStillIsKeptOnlyWhenAllowed(const char *movie, NSString *scrat
 }
 
 int main(int argc, char **argv) {
+    smallPictureDecodes();
     earlyHomeKeys();
     cueFollowsTheHostClock();
     @autoreleasepool {

@@ -53,6 +53,39 @@ static void warmDecoder(CMSampleBufferRef keyframe) {
     CFRelease(session);
 }
 
+// One black H.264 picture of 128 by 128.
+static CMSampleBufferRef copySmallPicture(void) CF_RETURNS_RETAINED {
+    static const uint8_t sequence[] = {
+        0x67, 0x64, 0x00, 0x0a, 0xac, 0xd9, 0x42, 0x04, 0x6c, 0x04, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00,
+        0x03, 0x00, 0x83, 0xc4, 0x89, 0x65, 0x80,
+    };
+    static const uint8_t parameters[] = {0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0};
+    static const uint8_t picture[] = {
+        0x00, 0x00, 0x00, 0x30, // the length of what follows
+        0x65, 0x88, 0x84, 0x00, 0x15, 0xff, 0xfe, 0xf7, 0xc9, 0xef, 0xc0, 0xa6, 0xeb, 0xdb, 0xde, 0xb5,
+        0xbf, 0x93, 0xcf, 0x48, 0xfc, 0x2c, 0xb7, 0x3e, 0xc2, 0x31, 0x03, 0xea, 0x6e, 0xd2, 0xaf, 0x3a,
+        0xa5, 0xc4, 0xaf, 0xe9, 0x51, 0x12, 0x98, 0x00, 0x00, 0xa5, 0x00, 0x87, 0x0c, 0xaa, 0x84, 0xc1,
+    };
+    const uint8_t *const sets[] = {sequence, parameters};
+    const size_t setSizes[] = {sizeof(sequence), sizeof(parameters)};
+    const size_t size = sizeof(picture);
+    const CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeZero, kCMTimeInvalid};
+    CMVideoFormatDescriptionRef format = NULL;
+    CMBlockBufferRef data = NULL;
+    CMSampleBufferRef sample = NULL;
+    if (CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, sets, setSizes, 4, &format) == noErr &&
+        CMBlockBufferCreateWithMemoryBlock(NULL, (void *)picture, size, kCFAllocatorNull, NULL, 0, size, 0,
+                                           &data) == noErr &&
+        CMSampleBufferCreateReady(NULL, data, format, 1, 1, &timing, 1, &size, &sample) == noErr) {
+        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
+        CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0),
+                             kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
+    }
+    if (data) CFRelease(data);
+    if (format) CFRelease(format);
+    return sample;
+}
+
 static BOOL writeStill(CGImageRef image, NSString *path) {
     if (CGImageGetWidth(image) != StillWidth || CGImageGetHeight(image) != StillHeight) return NO;
     NSString *partial = [path stringByAppendingFormat:@".%d.partial", getpid()];
@@ -590,25 +623,37 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     // Load the decoder while the still is read, not after the window shows: a cold
     // decoder held the movie's clock about 90 ms (median) behind the window in the
     // test VM, a warm one about 20 ms (launch-speed walks of nightlies 149 and 151).
-    dispatch_group_t warming = dispatch_group_create();
-    CMSampleBufferRef first = _preroll[0];
-    dispatch_group_async(warming, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    // The window waits for none of it, so a decoder that never answers cannot keep
+    // RichOS from showing; the film then fails to its fallback.
+    CMSampleBufferRef first = (CMSampleBufferRef)CFRetain(_preroll[0]);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         warmDecoder(first);
+        CFRelease(first);
     });
     _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
     if (!_stillImage) {
         // A downloaded pack without its still decodes the keyframe once and keeps
         // the result beside itself. A bundled pack is never written to.
-        _stillImage = CFBridgingRelease(copyStillFromMovie(_reader.asset));
-        id image = _stillImage;
-        if (image && keep && stillPath) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                writeStill((__bridge CGImageRef)image, stillPath);
-            });
-        }
+        AVAsset *asset = _reader.asset;
+        __weak RichSplashPlayer *weak = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            id image = CFBridgingRelease(copyStillFromMovie(asset));
+            if (!image) return;
+            dispatch_async(dispatch_get_main_queue(), ^{ [weak showStill:image]; });
+            if (keep && stillPath) writeStill((__bridge CGImageRef)image, stillPath);
+        });
     }
-    dispatch_group_wait(warming, DISPATCH_TIME_FOREVER);
     return YES;
+}
+
+// A still decoded from the movie, before or after the cover was attached.
+- (void)showStill:(id)image {
+    _stillImage = image;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.still.contents = image;
+    if (self.status == VideoPreroll && !self.restartButton) self.loading.hidden = YES;
+    [CATransaction commit];
 }
 
 - (void)attach:(NSView *)view {
@@ -654,6 +699,12 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.clock.delaysRateChangeUntilHasSufficientMediaData = NO;
     [self.clock addRenderer:self.renderer];
     [self.clock setRate:0 time:kCMTimeZero];
+    // The end of a display layer, and of its renderer, waits for the video decoder. A
+    // decoder that never answers once held the main thread there for good: macOS's own
+    // block on the main queue had dropped the last reference (2027-01-01). Whoever lets
+    // go last cannot be chosen, so the process keeps the film's layer, renderer and clock
+    // until it ends. The film's pictures are given back when the cover goes.
+    (void)CFBridgingRetain(@[self.video, self.renderer, self.clock]);
 
     __weak RichSplashPlayer *weak = self;
     NSNotificationName failed = AVSampleBufferDisplayLayerFailedToDecodeNotification;
@@ -733,6 +784,17 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.restartButton = nil;
     [self.cover removeFromSuperview];
     self.cover = nil;
+    // A kept renderer holds on to its decoder and the film's pictures, 130 MB, and a flush
+    // alone frees none of it. A picture of another size makes it change to a small decoder.
+    // Both can wait for the decoder, so never on the main thread.
+    id<AVQueuedSampleBufferRendering> renderer = self.renderer;
+    dispatch_async(self.media, ^{
+        [renderer flush];
+        CMSampleBufferRef small = copySmallPicture();
+        if (!small) return;
+        [renderer enqueueSampleBuffer:small];
+        CFRelease(small);
+    });
 }
 
 - (void)removeAnimated:(BOOL)animated completion:(dispatch_block_t)completion {
