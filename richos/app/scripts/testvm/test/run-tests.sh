@@ -2275,6 +2275,10 @@ t "connect-folder: no walk presses the Connected folders row as a menu item or k
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/connect-folder.test.py" >"$TMP/connect-folder.log" 2>&1; ok $? "$(cat "$TMP/connect-folder.log")"
 t_done
 
+t "start-freeze-walk: one frozen start fails the walk, and a walk whose starts showed no opening is no pass"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/start-freeze-walk.test.py" >"$TMP/start-freeze-walk.log" 2>&1; ok $? "$(cat "$TMP/start-freeze-walk.log")"
+t_done
+
 t "command-walk: a settled task carrying the command's result passes; the 2026-09-27 'No work was started' record fails"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/command-walk.test.py" >"$TMP/command-walk.log" 2>&1; ok $? "$(cat "$TMP/command-walk.log")"
 t_done
