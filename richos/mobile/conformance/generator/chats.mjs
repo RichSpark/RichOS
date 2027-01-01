@@ -111,7 +111,7 @@ const FIRST_CHOICES = [
 	{ id: 'always', label: 'Always allow', covers: 'Every job, until you end it in Settings' },
 	{ id: 'cancel', label: 'Cancel' }
 ];
-const FIRST_FOOT = 'I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.';
+const FIRST_FOOT = 'I can read, type and save, including requested window pictures in Pictures/RichVision. For a time or always also covers other apps and sending email you told me to send. I’ll always ask before other messages, paying or irreversible changes. You handle sign-in. You can stop me from here.';
 const firstCard = (id) => ({
 	open: true, id, kind: 'first', title: 'Let Rich use your Mac for this job?',
 	rows: [['Company', 'Northwind'], ['The job', 'Reorder the spring catalog from Brightwell Print'], ['Apps', 'Safari, Mail'], ['Goes to', 'Anthropic · pictures and text from these apps']],
@@ -120,7 +120,7 @@ const firstCard = (id) => ({
 const appCard = (id) => ({
 	open: true, id, kind: 'app', title: 'Let Rich use this app too?',
 	rows: [['Company', 'Northwind'], ['The job', 'Reorder the spring catalog from Brightwell Print'], ['Also allow', 'Numbers'], ['Goes to', 'Anthropic · pictures and text from these apps']],
-	foot: 'I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. Move the pointer or press Esc to interrupt. Press Esc twice within one second to stop everything.',
+	foot: 'I can read, type and save, including requested window pictures in Pictures/RichVision. I’ll ask before sending, paying or irreversible changes. You handle sign-in. You can stop me from here.',
 	choices: [{ id: 'once', label: 'Allow once' }, { id: 'cancel', label: 'Cancel' }]
 });
 const secondCard = (id, title = 'Send this email?', button = 'Send', row = ['Email', 'Dana Whitlock <dana@brightwellprint.example>\nSpring catalog reorder']) => ({
