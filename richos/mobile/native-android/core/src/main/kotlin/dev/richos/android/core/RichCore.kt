@@ -484,7 +484,7 @@ class RichCore private constructor(
             // A fresh snapshot covers only the newest page. Keep the contiguous loaded history
             // while the person is reading it, replacing overlapping rows with authoritative ones.
             val keepReading = thread == s.selectedThreadId && held.any { it.id == s.readingAnchor?.messageId }
-            val rows = if (keepReading) (held.filter { old -> h.messages.none { it.id == old.id } } + h.messages).sortedBy { it.cursor }
+            val rows = if (keepReading) newestPage(held, h.messages, keepAll = true)
                 else bounded(h.messages)
             val modern = "chats" in h.capabilities
             val named = h.threadId?.takeIf { id ->
@@ -513,7 +513,7 @@ class RichCore private constructor(
         "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
             if ("chats" !in s.capabilities || s.threads.none { it.id == recent.thread }) return@let s
             val held = s.cache[recent.thread].orEmpty()
-            val rows = bounded(recent.messages + held, held.size)
+            val rows = newestPage(held, recent.messages)
             s.copy(cache = s.cache + (recent.thread to rows),
                 olderAvailable = s.olderAvailable + (recent.thread to (recent.more && rows.firstOrNull()?.cursor != 1L)))
         } ?: s
@@ -539,6 +539,13 @@ class RichCore private constructor(
             s.copy(cache = s.cache + (thread to s.cache.getValue(thread).map { if (it.id == d.messageId && !it.complete) it.copy(text = it.text + d.text) else it }))
         } ?: s
         else -> s
+    }
+
+    // Backfill walks from the first retained cursor. Never join two windows across a gap.
+    private fun newestPage(held: List<Row>, page: List<Row>, keepAll: Boolean = false): List<Row> {
+        val ids = page.mapTo(hashSetOf()) { it.id }
+        if (held.none { it.id in ids }) return bounded(page)
+        return bounded(page + held.filterNot { it.id in ids }, if (keepAll) held.size + page.size else held.size)
     }
 
     /**
