@@ -76,7 +76,7 @@ struct NewChatButton: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        Button(action: action) label: {
+        Button(action: action) {
             HStack(spacing: 10) {
                 IconView(.compose, size: 22)
                 Text("New chat").type(Typography.body.weight(600))

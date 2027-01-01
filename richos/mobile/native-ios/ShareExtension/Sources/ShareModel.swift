@@ -1,6 +1,5 @@
 import Foundation
 import ImageIO
-import Network
 import Observation
 import RichOSCore
 import UIKit
@@ -52,13 +51,55 @@ final class ShareModel {
     var photoCount: Int { previews.filter(\.isPhoto).count }
     var canSend: Bool { phase == .compose && tooLarge == nil && !staged.isEmpty }
 
-    /// `transport` is the core's signed connection when this build has one; `nil` means every share
-    /// is saved for the app to send (and the sheet says so, `ShareOutcome.SavedReason.cannotSendHere`).
-    init(inbox: ShareInbox?, transport: (any MacRequests)?, finish: @escaping @MainActor () -> Void) {
+    enum Pane { case compose, chats, companies }
+    private(set) var pane: Pane = .compose
+    private(set) var destination: ShareDirectory.Destination?
+    private var draftID: String?
+    var hasChats: Bool { context.directory?.list(company: nil, search: nil).isEmpty == false }
+    var canChange: Bool { hasChats || (context.directory?.companies.count ?? 0) > 1 }
+
+    func change() {
+        guard phase == .compose, canChange else { return }
+        if !hasChats {
+            draftID = destination?.id
+            pane = .companies
+        } else {
+            pane = .chats
+        }
+    }
+
+    func back() { pane = pane == .companies && hasChats ? .chats : .compose }
+
+    func choose(_ chat: Chat) {
+        destination = context.directory?.address(chat)
+        pane = .compose
+    }
+
+    func newChat(in company: String?) {
+        draftID = nil
+        if let target = context.directory?.newChat(in: company), target.canSend {
+            destination = target
+            pane = .compose
+        } else {
+            pane = .companies
+        }
+    }
+
+    func pick(_ company: String) {
+        destination = context.directory?.newChat(in: company, draft: draftID)
+        pane = .compose
+    }
+
+    init(inbox: ShareInbox?, transport: (any MacRequests)? = nil, finish: @escaping @MainActor () -> Void) {
         self.inbox = inbox
-        self.transport = transport
         self.finish = finish
-        context = inbox.map { ShareContext.read(container: $0.container) } ?? .unpaired
+        let snapshot = inbox?.snapshot() ?? .unpaired
+        context = snapshot
+        destination = snapshot.directory?.destination
+        if let transport { self.transport = transport }
+        else if snapshot.canSign == true, let pair = snapshot.pairing, let group = PlatformIdentity.shareSigningGroup {
+            self.transport = ShareConnection(pair: pair, keys: KeychainIdentityStore(accessGroup: group))
+        } else { self.transport = nil }
         stagingDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("share-\(UUID().uuidString.lowercased())", isDirectory: true)
     }
@@ -68,7 +109,7 @@ final class ShareModel {
             phase = .failed("RichConnect could not open its shared storage on this iPhone. Open RichConnect once, then share again.")
             return
         }
-        guard context.paired, context.threadID != nil else {
+        guard context.paired, destination != nil || context.threadID != nil else {
             phase = .unpaired
             return
         }
@@ -99,7 +140,23 @@ final class ShareModel {
 
     /// Send: keep it on the phone first, then try the Mac for up to 3 s.
     func send() {
-        guard canSend, let inbox, let threadID = context.threadID else { return }
+        guard canSend, pane == .compose, let inbox else { return }
+        if destination?.canSend == false {
+            draftID = destination?.id
+            pane = .companies
+            return
+        }
+        let current = inbox.snapshot()
+        let valid = destination.map { current.directory?.stillAddresses($0) == true }
+            ?? (current.directory == nil && current.threadID == context.threadID)
+        guard current.paired, current.pairing == context.pairing, valid else {
+            phase = .failed("Your chats changed. Share again to choose where this goes.")
+            return
+        }
+        let local = destination?.local ?? (context.localChat == true)
+        let threadID = destination.map { $0.id ?? UUID().uuidString.lowercased() } ?? context.threadID
+        guard let threadID, !threadID.isEmpty else { return }
+        let company = destination?.startsChat == true ? destination?.companyID : nil
         phase = .sending
         let files = staged
         let caption = caption
@@ -108,45 +165,23 @@ final class ShareModel {
             let envelope: ShareEnvelope
             do {
                 envelope = try inbox.write(caption: caption, files: files, threadID: threadID, nowMs: now,
-                                           localChat: context.localChat, limits: context.limits)
+                                           localChat: local ? true : nil, companyID: company,
+                                           pairing: current.pairing, limits: context.limits)
             } catch {
                 phase = .failed("RichConnect could not keep this on your iPhone, so nothing was sent. Try sharing it again.")
                 return
             }
-            let online = await Self.isOnline()
-            var outcome = await ShareAttempt.run(envelope, inbox: inbox, transport: transport, online: online)
-            if outcome == .sent {
-                let sentAt = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-                // The Mac has it; if recording that fails, the app sends again and the Mac answers
-                // "duplicate", so the sheet may still say Sent.
-                _ = try? inbox.markSent(envelope, atMs: sentAt)
-            } else if case .saved(.notConfirmed) = outcome, !online {
-                outcome = .saved(.offline)
-            }
+            let allowed = current.canSign == true
+            let outcome = await ShareAttempt.run(envelope, inbox: inbox, transport: allowed ? transport : nil, online: true)
             phase = .done(outcome)
             cleanUp()
-            // round 12: the confirmation holds 1.7 s, then the sheet leaves.
-            try? await Task.sleep(nanoseconds: 1_700_000_000)
+            try? await Task.sleep(for: outcome == .sent ? .milliseconds(1700) : .milliseconds(3600))
             finish()
         }
     }
 
     private func cleanUp() {
         try? FileManager.default.removeItem(at: stagingDirectory)
-    }
-
-    /// The current path, answered once (the extension lives seconds; nothing is monitored).
-    private static func isOnline() async -> Bool {
-        await withCheckedContinuation { continuation in
-            let monitor = NWPathMonitor()
-            let once = OnceFlag()
-            monitor.pathUpdateHandler = { path in
-                guard once.take() else { return }
-                monitor.cancel()
-                continuation.resume(returning: path.status == .satisfied)
-            }
-            monitor.start(queue: DispatchQueue(label: "richos.share.path"))
-        }
     }
 
     private static func thumbnail(_ url: URL) -> UIImage? {
@@ -158,12 +193,15 @@ final class ShareModel {
     }
 }
 
-private final class OnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var used = false
-    func take() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        defer { used = true }
-        return !used
+private extension ShareInbox {
+    func snapshot() -> ShareContext {
+        var context = ShareContext.read(container: container)
+        guard context.paired else { return .unpaired }
+        for item in loadAll() where item.pairing == nil || item.pairing == context.pairing {
+            if item.delivery == .saved { context.canSign = false }
+            context.directory?.includeShare(id: item.threadID, company: item.companyID, created: item.createdThreadID,
+                                            waiting: item.delivery == .saved, at: item.createdAtMs)
+        }
+        return context
     }
 }

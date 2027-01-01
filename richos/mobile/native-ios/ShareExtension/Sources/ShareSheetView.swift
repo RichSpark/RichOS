@@ -1,15 +1,12 @@
 import SwiftUI
 import RichOSCore
 
-/// The Send to Rich sheet (round-12 `attachments.html`, group 16 `share-compose`, `-many`, `-file`,
-/// `share-sent`, `share-saved`; group 17 `share-unpaired`, `share-too-large`). Sizes, radii, type
-/// and motion are `round-12/attach/attach.css` `.sx*`, `.fan`, `.filecard`, `.fi`, `.chip`, and
-/// `attachments-NOTES.md` "Motion"; colors and type come from the app's own design system
-/// (`App/Design`, shared with this extension, never copied).
+/// Round 175 uses the app's own company choices, chat list and type.
 struct ShareSheetView: View {
     @Bindable var model: ShareModel
     @Environment(\.palette) private var palette
     @FocusState private var captionFocused: Bool
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -25,13 +22,17 @@ struct ShareSheetView: View {
                 case .failed(let reason):
                     failed(reason)
                 case .compose, .sending, .done:
-                    compose
+                    if let directory = model.context.directory, model.pane != .compose {
+                        ShareChooser(model: model, directory: directory)
+                            .padding(.horizontal, -18)
+                    } else {
+                        compose.padding(.bottom, captionFocused ? 5 : 16)
+                    }
                 }
                 Spacer(minLength: 0)
             }
             .padding(.top, 10)
             .padding(.horizontal, 18)
-            .padding(.bottom, 16)
         }
     }
 
@@ -46,22 +47,54 @@ struct ShareSheetView: View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 header
-                preview
-                if let large = model.tooLarge {
-                    warning(large)
+                if size.isAccessibilitySize {
+                    ScrollView { content }
                 } else {
-                    captionField
-                    destination
+                    content
                 }
             }
+            .allowsHitTesting(!isSending)
+            .accessibilityHidden(isDone)
             // `.sx.sending`: the content fades and scales to 0.96 over 180 ms.
             .opacity(isDone ? 0 : 1)
             .scaleEffect(isDone ? 0.96 : 1)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.18), value: isDone)
             if case .done(let outcome) = model.phase {
-                ShareConfirmation(outcome: outcome, macName: model.context.macName)
+                ShareConfirmation(outcome: outcome)
                     .padding(.top, 56)
                     .padding(.horizontal, 28)
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            if let address = model.destination {
+                Button {
+                    captionFocused = false
+                    model.change()
+                } label: {
+                    ShareAddress(address: address, canChange: model.canChange)
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canChange || isSending)
+                .accessibilityIdentifier("share-change")
+                .padding(.top, 6)
+            }
+            preview
+            if let large = model.tooLarge {
+                warning(large)
+            } else {
+                captionField
+                if !captionFocused {
+                    if model.destination == nil { destination }
+                    else {
+                        Text("The reply comes in RichConnect.")
+                            .type(Typography.read).foregroundStyle(palette.inkSoft)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 14).padding(.horizontal, 4)
+                    }
+                }
             }
         }
     }
@@ -72,7 +105,8 @@ struct ShareSheetView: View {
     }
 
     private var header: some View {
-        ZStack {
+        let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(ZStackLayout())
+        return layout {
             Text("Send to Rich")
                 .type(Typography.Role(.serif, 24, style: .title2, tracking: -0.01))
                 .foregroundStyle(palette.ink)
@@ -83,7 +117,7 @@ struct ShareSheetView: View {
                     .padding(.leading, -4)
                     .accessibilityIdentifier("share-cancel")
                 Spacer()
-                Button { model.send() } label: {
+                Button { captionFocused = false; model.send() } label: {
                     if model.phase == .sending {
                         ProgressView().tint(palette.onSignal).accessibilityLabel("Sending")
                     } else {
@@ -91,7 +125,7 @@ struct ShareSheetView: View {
                     }
                 }
                 .buttonStyle(RButtonStyle(kind: .primary, compact: true))
-                .frame(minHeight: 40)
+                .frame(minHeight: 44).contentShape(Rectangle())
                 // `share-too-large`: Send is inactive at 45% (declared exemption, attachments NOTES).
                 .opacity(model.tooLarge != nil ? 0.45 : 1)
                 .disabled(!model.canSend)
@@ -104,13 +138,18 @@ struct ShareSheetView: View {
     @ViewBuilder private var preview: some View {
         let photos = model.previews.filter(\.isPhoto)
         if photos.isEmpty, let file = model.previews.first {
-            FileCard(name: file.name, summary: FileCard.summary(file), bad: model.tooLarge != nil)
-                .padding(.vertical, 16)
+            ViewThatFits(in: .vertical) {
+                FileCard(name: file.name, summary: FileCard.summary(file), bad: model.tooLarge != nil)
+                    .fixedSize(horizontal: false, vertical: true).padding(.vertical, 16)
+                FileCard(name: file.name, summary: FileCard.summary(file), bad: model.tooLarge != nil, compact: true)
+                    .padding(.vertical, 8)
+            }.layoutPriority(-1)
         } else {
             PhotoFan(photos: photos)
-                .frame(height: 212)
-                .padding(.top, 14)
-                .padding(.bottom, 16)
+                .frame(minHeight: 0, idealHeight: 212, maxHeight: 212)
+                .padding(.top, captionFocused ? 10 : 14)
+                .padding(.bottom, captionFocused ? 12 : 16)
+                .layoutPriority(-1)
         }
     }
 
@@ -219,10 +258,141 @@ struct ShareSheetView: View {
     }
 }
 
+private struct ShareAddress: View {
+    let address: ShareDirectory.Destination
+    let canChange: Bool
+    @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        Group {
+            if size >= .xxLarge {
+                VStack(alignment: .leading, spacing: 6) {
+                    label("Company")
+                    company
+                    label("Chat")
+                    title
+                }
+            } else {
+                Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    GridRow { label("Company"); company }
+                    GridRow { label("Chat"); title }
+                }
+            }
+        }
+        .type(Typography.body.weight(600)).foregroundStyle(p.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 13)
+        .overlay(alignment: .top) { p.lineFaint.frame(height: 1) }
+        .overlay(alignment: .bottom) { p.lineFaint.frame(height: 1) }
+        .contentShape(Rectangle())
+    }
+
+    private func label(_ name: String) -> some View {
+        Text(name).type(Typography.read).foregroundStyle(p.inkSoft).frame(minHeight: 23).fixedSize()
+    }
+
+    private var company: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(address.companyName).foregroundStyle(address.canSend ? p.ink : p.chatAccent)
+                .overlay(alignment: .bottom) {
+                    if !address.canSend { p.signal.frame(height: 1.5) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 23, alignment: .leading)
+            if canChange && address.canSend {
+                Text("Change").type(Typography.read.weight(600))
+                    .frame(minHeight: 23).fixedSize()
+                    .overlay(alignment: .bottom) { p.signal.frame(height: 1.5) }
+            }
+        }
+    }
+
+    private var title: some View {
+        Text(address.title).frame(maxWidth: .infinity, minHeight: 23, alignment: .leading)
+    }
+}
+
+private struct ShareChooser: View {
+    let model: ShareModel
+    let directory: ShareDirectory
+    @Environment(\.palette) private var p
+    @State private var filter: String?
+    @State private var searching = false
+    @State private var search = ""
+    @FocusState private var focused: Bool
+    private var many: Bool { directory.companies.count > 1 }
+    private var term: String? { searching ? search.trimmingCharacters(in: .whitespacesAndNewlines) : nil }
+    private var picking: Bool { model.pane == .companies }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if picking {
+                ScrollView {
+                    CompanyChoices(companies: directory.companies,
+                                   current: model.destination?.local == true ? model.destination?.companyID : nil,
+                                   choose: model.pick)
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                }
+            } else {
+                if many && !searching {
+                    CompanyTabs(companies: directory.companies, filter: filter, inset: 18, maxLabelWidth: 230) { filter = $0 }
+                }
+                let now = Date()
+                let fresh = model.context.updatedAt.map { now.timeIntervalSince($0) < 60 } ?? false
+                ChatRows(companies: directory.companies, chats: directory.chats,
+                         rows: directory.list(company: filter, search: term), filter: filter,
+                         now: now, online: fresh && model.context.online == true, waiting: directory.waiting,
+                         search: term, canCreate: !directory.companies.isEmpty, current: model.destination?.id,
+                         select: { filter = $0; closeSearch() },
+                         open: { closeSearch(); model.choose($0) }) { EmptyView() }
+                    .padding(.top, 4)
+                    .overlay(alignment: .bottomTrailing) {
+                        if !searching && !directory.companies.isEmpty {
+                            NewChatButton { model.newChat(in: filter) }
+                        }
+                    }
+            }
+        }
+        .buttonStyle(.plain).foregroundStyle(p.ink)
+    }
+
+    private func closeSearch() { focused = false; searching = false; search = "" }
+
+    private var header: some View {
+        HStack(spacing: 2) {
+            Button { if searching { closeSearch() } else { model.back() } } label: {
+                IconView(.chevL, size: 22, weight: 2.4).frame(width: 44, height: 48).contentShape(Rectangle())
+            }.accessibilityLabel("Back").accessibilityIdentifier("share-back")
+            if searching {
+                HStack(spacing: 8) {
+                    IconView(.find, size: 20)
+                    TextField(many ? "Search chats and companies" : "Search chats", text: $search)
+                        .type(Typography.read).focused($focused).autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).accessibilityLabel("Search").onAppear { focused = true }
+                    Button { search = ""; focused = true } label: {
+                        IconView(.close, size: 20).frame(width: 44, height: 48).contentShape(Rectangle())
+                    }.accessibilityLabel("Clear")
+                }.padding(.leading, 14).background(Capsule().fill(p.surface))
+            } else {
+                Text(picking ? "New chat in" : "Choose a chat")
+                    .type(Typography.Role(.serif, 24, style: .title2, tracking: -0.01))
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                    .accessibilityAddTraits(.isHeader)
+                if picking { Color.clear.frame(width: 44, height: 48) }
+                else {
+                    Button { searching = true } label: {
+                        IconView(.find, size: 22).frame(width: 44, height: 48).contentShape(Rectangle())
+                    }.accessibilityLabel("Search")
+                }
+            }
+        }.padding(.horizontal, 8)
+    }
+}
+
 /// `share-sent` / `share-saved`: the disc, the title and the honest line.
 struct ShareConfirmation: View {
     let outcome: ShareOutcome
-    let macName: String?
     @Environment(\.palette) private var palette
     @State private var shown = false
     @State private var drawn: CGFloat = 0
@@ -269,14 +439,13 @@ struct ShareConfirmation: View {
         }
     }
 
-    /// Each line says what is true of THIS build. round 12's offline line promises the item goes
-    /// "as soon as this iPhone is back online"; nothing sends it until RichOS opens, so the words say
-    /// that instead (declared in the handoff; they change when background sending exists).
+    /// A timeout leaves the app to confirm the same message on its next opening.
     private var line: String {
         switch outcome {
         case .sent: return "Rich will reply in RichConnect."
-        case .saved(.offline): return "No connection right now. It goes to your Mac the next time RichConnect is open and online."
-        case .saved(.notConfirmed), .saved(.cannotSendHere): return "It goes to your Mac the next time you open RichConnect."
+        case .saved(.offline): return "Your Mac is out of reach. This waits on your iPhone and goes the next time you open RichConnect."
+        case .saved(.notConfirmed): return "Your Mac hasn’t confirmed this yet. RichConnect will check the next time you open it."
+        case .saved(.cannotSendHere): return "This waits on your iPhone and goes the next time you open RichConnect."
         case .saved(.refused(let reason)):
             return (reason.map { "\($0) " } ?? "Your Mac did not take it. ") + "It is kept in RichConnect."
         }
@@ -320,6 +489,7 @@ struct PhotoFan: View {
                         .padding(.bottom, 6)
                 }
             }
+            .opacity(proxy.size.height > 55 ? 1 : 0)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(photos.count == 1 ? "1 photo" : "\(photos.count) photos")
@@ -346,19 +516,25 @@ struct FileCard: View {
     let name: String
     let summary: String
     let bad: Bool
+    var compact = false
     @Environment(\.palette) private var palette
 
     var body: some View {
         HStack(spacing: 14) {
-            FileGlyph(ext: FileCard.ext(name))
+            if compact {
+                FileGlyph(ext: "").scaleEffect(0.54).frame(width: 24, height: 28)
+            } else {
+                FileGlyph(ext: FileCard.ext(name))
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).type(Typography.body.weight(600)).foregroundStyle(palette.ink)
-                Text(summary).type(Typography.read).foregroundStyle(palette.inkSoft)
+                    .lineLimit(compact ? 1 : nil)
+                if !compact { Text(summary).type(Typography.read).foregroundStyle(palette.inkSoft) }
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 14)
-        .padding(.horizontal, 16)
+        .padding(.vertical, compact ? 6 : 14)
+        .padding(.horizontal, compact ? 14 : 16)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(palette.surface).floatShadow(palette))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(bad ? palette.danger : palette.lineFaint, lineWidth: 1))
         .accessibilityElement(children: .combine)
