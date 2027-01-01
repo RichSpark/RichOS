@@ -318,7 +318,9 @@ data class AppState(
     companion object {
         fun of(session: Session, outbox: List<OutboxItem>, dueInMs: Long?, lastSend: SendReport?, connection: ConnectionState = ConnectionState()) = AppState(
             chats = session.chats,
-            cachedChats = if (session.chats.enabled) session.cache.keys else emptySet(),
+            // A snapshot or history page records its older boundary, even when false.
+            // A lone live row is readable but cannot stand for a saved page.
+            cachedChats = if (session.chats.enabled) session.olderAvailable.keys else emptySet(),
             threads = session.threads,
             selectedThreadId = session.selectedThreadId,
             draft = session.draft,

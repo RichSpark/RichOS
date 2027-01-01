@@ -59,4 +59,21 @@ class StaleChatsTest {
         assertEquals((1L..59L).toList(), opened.messages.map { it.cursor })
         assertFalse(opened.olderAvailable)
     }
+
+    @Test fun oneLiveRowDoesNotStandForAChatThatIsNotOnThePhone() = runTest {
+        val dev = withCatalog(40)
+        dev.core.frame("hello", hello())
+        dev.core.dispatch(Action.SelectThread("thr_lease"))
+        dev.core.frame("recent", recent("thr_invoice", 2))
+        dev.core.dispatch(Action.Network(true))
+        dev.core.frame("message", row("thr_catalog", 40))
+        assertTrue("recent=" in ConnectionOwner.eventsPath(dev.core.state))
+        val opened = dev.core.dispatch(Action.SelectThread("thr_catalog"))
+        assertTrue(opened.missingHistory, "39 older messages are not on this phone")
+        assertEquals("m40", opened.messages.single().text)
+        val saved = dev.core.dispatch(Action.LoadOlder)
+        assertFalse(saved.missingHistory)
+        assertEquals((1L..40L).toList(), saved.messages.map { it.cursor })
+        assertEquals(1, dev.export().mac.eventReads)
+    }
 }
