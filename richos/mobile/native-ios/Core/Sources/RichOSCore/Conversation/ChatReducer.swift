@@ -42,11 +42,16 @@ extension ConversationReducer {
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
             guard recent.messages.allSatisfy({ $0.threadID == id && $0.complete }) else { return }
             let rows = recent.messages.suffix(30).map(\.message)
+            // A reader's older rows can stay only if the two pages meet. Otherwise
+            // paging must start at the new page's first row, never across an unseen gap.
+            let ids = Set(rows.map(\.id))
+            let overlaps = s.book?.windows[id]?.messages.contains { ids.contains($0.id) } == true
             mergeHeld(&s, rows, in: id)
             if var window = s.book?.windows[id] {
-                if window.following {
-                    let tail = Set(window.messages.suffix(30).map(\.id))
-                    window.messages.removeAll { $0.delivery == nil && !tail.contains($0.id) }
+                if window.following || !overlaps {
+                    window.messages.removeAll { $0.cursor != nil && !ids.contains($0.id) }
+                    window.anchor = nil
+                    window.following = true
                 }
                 window.beginning = !recent.more
                 s.book?.windows[id] = window

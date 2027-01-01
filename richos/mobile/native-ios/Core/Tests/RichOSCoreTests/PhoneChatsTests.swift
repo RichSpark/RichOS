@@ -525,3 +525,99 @@ extension PhoneChatsTests {
         #expect(s.outbox.first?.state == .sending)
     }
 }
+
+extension PhoneChatsTests {
+    private func page(_ id: String, through end: Int) -> RecentChat {
+        let rows = (max(1, end - 29)...end).map { n in
+            StreamRow(id: "\(id)-\(n)", threadID: id, cursor: n, role: "rich", text: "m\(n)", complete: true)
+        }
+        return RecentChat(thread_id: id, messages: rows, more: end > 30)
+    }
+
+    @Test @MainActor func helloAfterRelaunchUpdatesOnlyTheChatThatChangedWhileAway() async throws {
+        var s = try cached()
+        for n in 1...18 {
+            let id = "other-\(n)"
+            s.book?.chats.append(Chat(id: id, title: "Chat", last_at: "2026-12-20T10:00:00.000Z"))
+            s = Reducer.reduce(s, .chat(.recent(page(id, through: 2)))).state
+        }
+        #expect(s.book?.loaded.count == 20)
+        let storage = MemoryStorage()
+        try await EffectRunner(storage: storage).run([.persist], state: s)
+        let mac = PageMac()
+        let identities = MemoryIdentityStore()
+        _ = await identities.signer(for: try #require(s.mac?.origin))
+        let network = NetworkEffects(transport: mac, stream: ScriptedStream([]), identities: identities)
+        let runner = EffectRunner(storage: storage, handler: network)
+        let restored = try #require(try await runner.load())
+        let store = AppStore(state: restored, runner: runner)
+        #expect(!restored.needsRecent)
+        await store.apply(.connected(at: 1)).value
+        var frame = ChatFrame(chats: try #require(s.book?.chats))
+        let noChange = ChatAction.snapshot(["chats"], frame, "thr_lease", nil)
+        #expect(!Reducer.reduce(store.state, .chat(noChange)).effects.contains(.loadRecent("thr_catalog")))
+        let index = try #require(frame.chats.firstIndex { $0.id == "thr_catalog" })
+        frame.chats[index].last_at = "2026-12-31T12:20:00.000Z"
+        await store.apply(.chat(.snapshot(["chats"], frame, "thr_lease", nil))).value
+        for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
+        let opened = Reducer.reduce(store.state, .chat(.open("thr_catalog"))).state
+        #expect(opened.messages.last?.text == "Latest")
+        #expect(await mac.requests.count == 1)
+    }
+
+    @Test func thirtyRecentRowsAfterFiftyNewOnesLeaveNoSilentGap() throws {
+        for scrolled in [false, true] {
+            var s = try paired()
+            let id = "thr_catalog"
+            func act(_ a: Action) { s = Reducer.reduce(s, a).state }
+            act(.chat(.recent(page(id, through: 30))))
+            act(.chat(.open(id)))
+            act(.compose(text: "Still writing"))
+            if scrolled { act(.rememberReading(.init(messageID: "thr_catalog-4", offset: 9))) }
+            act(.chat(.open("thr_lease")))
+            act(.chat(.recent(page(id, through: 80))))
+            act(.chat(.open(id)))
+            #expect(s.messages.compactMap(\.cursor) == Array(51...80))
+            #expect(!s.history.reachedBeginning)
+            #expect(s.readingAnchor == nil)
+            #expect(s.draft == "Still writing")
+        }
+    }
+
+    @Test func oneLiveRowCannotMakeAnUncachedChatCountAsLoaded() throws {
+        var s = try paired()
+        let id = "thr_catalog"
+        let row = try #require(page(id, through: 40).messages.last)
+        var model = ThreadModel(selectedThread: "thr_lease")
+        model.merge(row)
+        #expect(model.view.isEmpty)
+        s = Reducer.reduce(s, .inThread(id, .messagesArrived([row.message]))).state
+        #expect(s.book?.loaded.contains(id) == false)
+        s = Reducer.reduce(s, .chat(.open(id))).state
+        #expect(s.missingChat && s.messages.isEmpty)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func anOverlappingPageKeepsTheReadingPositionAndAWaitingMessage() throws {
+        var s = try paired()
+        let id = "thr_catalog"
+        func act(_ a: Action) { s = Reducer.reduce(s, a).state }
+        act(.chat(.recent(page(id, through: 30))))
+        act(.chat(.open(id)))
+        act(.networkChanged(online: false, at: 1))
+        act(.compose(text: "Waiting"))
+        act(.sendDraft(clientID: "local-message", at: 2))
+        act(.rememberReading(.init(messageID: "thr_catalog-4", offset: 9)))
+        act(.chat(.open("thr_lease")))
+        act(.chat(.recent(page(id, through: 35))))
+        act(.chat(.open(id)))
+        #expect(s.readingAnchor?.messageID == "thr_catalog-4")
+        #expect(s.messages.compactMap(\.cursor) == Array(1...35))
+        act(.chat(.open("thr_lease")))
+        act(.chat(.recent(page(id, through: 80))))
+        act(.chat(.open(id)))
+        #expect(s.messages.compactMap(\.cursor) == Array(51...80))
+        #expect(s.messages.last?.id == "local-message" && s.outbox.last?.clientID == "local-message")
+    }
+}
