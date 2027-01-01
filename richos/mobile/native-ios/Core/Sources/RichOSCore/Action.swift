@@ -334,6 +334,13 @@ public enum Reducer {
             ConversationReducer.chat(&next, action, &effects)
         case .inThread(let thread, let event):
             guard next.mac?.threadID == thread else { break }
+            // A live reply is not in the saved window. An open question can hide
+            // the working state, so the stream itself also invalidates that page.
+            switch event {
+            case .replyStarted, .replyDelta:
+                if next.book?.loaded.contains(thread) == true { next.book?.loaded.remove(thread) }
+            default: break
+            }
             if next.book?.localID != nil {
                 switch event {
                 case .messagesArrived(let rows): ConversationReducer.mergeHeld(&next, rows, in: thread)

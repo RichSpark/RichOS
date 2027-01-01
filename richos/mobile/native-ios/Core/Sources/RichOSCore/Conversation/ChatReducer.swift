@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ChatAction: Codable, Equatable, Sendable {
-    case snapshot([String], ChatFrame, String?, MacJob?)
+    case snapshot([String], ChatFrame, String?, MacJob?, complete: Bool = true)
     case legacy([Chat])
     case changes(ChatFrame)
     case recent(RecentChat)
@@ -22,13 +22,17 @@ public enum ChatAction: Codable, Equatable, Sendable {
 extension ConversationReducer {
     static func chat(_ s: inout AppState, _ action: ChatAction, _ effects: inout [Effect]) {
         switch action {
-        case .snapshot(let capabilities, let frame, let thread, let job):
+        case .snapshot(let capabilities, let frame, let thread, let job, let complete):
             if s.book == nil { s.book = ChatBook() }
             s.book?.capabilities = capabilities
             let due = s.book?.apply(frame, replacing: true) ?? []
             if let thread {
                 if s.mac?.threadID == nil { s.mac?.threadID = thread }
-                s.book?.loaded.insert(thread)
+                if complete, s.book?.entry(thread)?.state != "working" {
+                    s.book?.loaded.insert(thread)
+                } else {
+                    s.book?.loaded.remove(thread)
+                }
             }
             refreshPages(s, due, &effects)
             updateJob(&s, job, &effects)
@@ -41,7 +45,7 @@ extension ConversationReducer {
             let id = recent.thread_id
             guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
             guard recent.messages.allSatisfy({ $0.threadID == id }) else { return }
-            guard recent.messages.allSatisfy(\.complete) else {
+            guard s.book?.entry(id)?.state != "working", recent.messages.allSatisfy(\.complete) else {
                 s.book?.loaded.remove(id)
                 return
             }

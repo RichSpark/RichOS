@@ -367,7 +367,8 @@ public actor LiveConnection {
                 let caps = hello.capabilities ?? []
                 let modern = caps.contains("chats")
                 let frame = ChatFrame(companies: modern ? hello.companies : nil, chats: (modern ? hello.chats : hello.threads) ?? [])
-                await sink(.chat(.snapshot(caps, frame, hello.threadID, hello.job)))
+                let complete = hello.messages?.allSatisfy(\.complete) ?? true
+                await sink(.chat(.snapshot(caps, frame, hello.threadID, hello.job, complete: complete)))
                 wantsRecent = false
             }
             // An older Mac advertises nothing; only an explicit list without "text" means it cannot

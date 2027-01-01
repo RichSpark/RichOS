@@ -629,7 +629,7 @@ extension PhoneChatsTests {
         var frame = try changed(s, minute: 33)
         frame.chats[0].state = "working"
         let started = Reducer.reduce(s, .chat(.changes(frame)))
-        #expect(started.effects.contains(.loadRecent(id)))
+        #expect(!started.effects.contains(.loadRecent(id)))
         var reply = StreamRow(id: "final", threadID: id, cursor: 13, role: "rich", text: "The own",
                               createdAt: frame.chats[0].last_at, complete: false)
         func page() -> Action { .chat(.recent(RecentChat(thread_id: id, messages: [reply], more: true))) }
@@ -679,5 +679,43 @@ extension PhoneChatsTests {
         act(.connected(at: 2))
         let hello = Reducer.reduce(s, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
         #expect(hello.effects.contains(.loadRecent(id)))
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func reopeningAnotherChatDuringAReplyKeepsTheAnswerDue() throws {
+        let id = "thr_catalog"
+        var s = try cached()
+        var frame = try changed(s, minute: 36)
+        frame.chats[0].state = "working"
+        frame.chats.append(try #require(s.book?.entry("thr_lease")))
+        func act(_ action: Action) { s = Reducer.reduce(s, action).state }
+        act(.chat(.open(id)))
+        act(.connected(at: 1))
+        act(.chat(.snapshot(["chats"], frame, id, nil)))
+        #expect(s.book?.loaded.contains(id) == false)
+        act(.inThread(id, .replyDelta(text: "The own")))
+        act(.backgrounded(at: 2))
+        s = try AppState(restoring: s.persisted)
+        act(.foregrounded(at: 3))
+        act(.chat(.open("thr_lease")))
+        act(.connected(at: 4))
+        let hello = Reducer.reduce(s, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
+        #expect(!hello.effects.contains(.loadRecent(id)))
+        s = hello.state
+        act(.chat(.recent(page(id, through: 5))))
+        #expect(s.book?.loaded.contains(id) == false)
+        frame.chats[0].state = "new"
+        let finished = Reducer.reduce(s, .chat(.changes(frame)))
+        #expect(finished.effects.contains(.loadRecent(id)))
+    }
+
+    @Test func aPartialReplyMakesAHeldPageDueEvenWhenAQuestionHidesWorking() throws {
+        var s = try cached()
+        let id = "thr_lease"
+        #expect(s.book?.loaded.contains(id) == true)
+        s = Reducer.reduce(s, .inThread(id, .replyDelta(text: "The own"))).state
+        s = Reducer.reduce(s, .backgrounded(at: 1)).state
+        #expect(s.book?.loaded.contains(id) == false)
     }
 }

@@ -402,7 +402,8 @@ public final class AppStore {
                 guard pendingPages[thread] == deadline else { continue }
                 pendingPages[thread] = nil
                 guard let book = state.book, book.canCreate, book.newest.contains(thread),
-                      !book.loaded.contains(thread), thread != state.mac?.threadID else { continue }
+                      !book.loaded.contains(thread), book.entry(thread)?.state != "working",
+                      thread != state.mac?.threadID else { continue }
                 let actions = try? await runner.run([.loadRecent(thread)], state: state)
                 guard !Task.isCancelled, foreground, state.linkOpen else { return }
                 guard state.book?.entry(thread)?.last_at == book.entry(thread)?.last_at,

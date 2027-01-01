@@ -56,12 +56,17 @@ public struct ChatBook: Codable, Equatable, Sendable {
         let previous = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var due = Set<String>()
         for chat in frame.chats {
+            // The Mac dates an answer at its first words. Wait for the entry to leave
+            // working before asking for the page, even if the timestamp stays the same.
+            if chat.state == "working" {
+                loaded.remove(chat.id)
+                continue
+            }
             if (chat.last_at ?? "") > (previous[chat.id]?.last_at ?? "") {
                 loaded.remove(chat.id)
                 // On first pairing the stream itself supplies recent pages just behind hello.
                 if !replacing || !previous.isEmpty { due.insert(chat.id) }
             } else if !previous.isEmpty, !loaded.contains(chat.id), replacing || previous[chat.id] != chat {
-                // A reply keeps its start time. Its state can change when the last words arrive.
                 due.insert(chat.id)
             }
         }
