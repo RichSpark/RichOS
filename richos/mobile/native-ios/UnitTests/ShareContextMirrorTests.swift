@@ -1,8 +1,5 @@
-// What the Share extension is told changes only when pairing, the Mac, the appearance or the Mac's
-// limits change. `RichOSNativeApp` mirrors it to the App Group keyed on this value, so the ordinary
-// traffic of a conversation — typing, a streamed reply, the recording clock — reads and writes no
-// file on the main thread (Sage's review T3, richos-hq e642db4f; before, the mirror was keyed on the
-// whole state and read and decoded `share-context.json` on every one of them).
+// Typing, a streamed reply or the recording clock must not trigger disk writes.
+// Mirror only the address list, pairing, ability to send, limits and appearance.
 import Foundation
 import Testing
 import RichOSCore
@@ -27,6 +24,25 @@ import RichOSFixtures
             s = Reducer.reduce(s, action).state
             #expect(context(s) == before, "\(action) changed what the Share extension is told")
         }
+    }
+
+    @Test func directSendNeedsTheVerifiedPairAndAnEmptyOutbox() throws {
+        var state = try Fixture.named("chats-list").state
+        state.mac?.deviceID = "paired"
+        let pair = try #require(SharePairing(state))
+        func mirror() -> ShareContext {
+            SharePlatform.context(for: state, macAcceptsAttachments: true, verified: pair)
+        }
+        #expect(context(state).canSign != true)
+        #expect(mirror().canSign == true)
+        #expect(mirror().directory == state.shareDirectory)
+        state = Reducer.reduce(state, .chat(.new(id: "draft", company: "north"))).state
+        state.draft = "First"
+        state = Reducer.reduce(state, .sendDraft(clientID: "first", at: 10)).state
+        #expect(mirror().canSign != true)
+        state.mac?.deviceID = "different"
+        state.outbox = []
+        #expect(mirror().canSign != true)
     }
 
     @Test func whatTheExtensionNeedsStillReachesIt() throws {

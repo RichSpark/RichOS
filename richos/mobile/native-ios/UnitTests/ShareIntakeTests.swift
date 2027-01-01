@@ -67,6 +67,32 @@ struct ShareIntakeTests {
 
     static func paired() throws -> AppState { try Fixture.named("conv-empty").state }
 
+    @Test func sheetReceiptOnlyQueuesTheUnacceptedDocumentAndNeverChangesTheOpenChat() async throws {
+        let place = try Place()
+        defer { place.remove() }
+        var state = try Fixture.named("chats-list").state
+        state.mac?.deviceID = "paired"
+        let directory = try #require(state.shareDirectory)
+        let company = try #require(directory.companies.dropFirst().first)
+        var envelope = try Self.share(in: place, local: "separate")
+        envelope.companyID = company.id
+        envelope.pairing = SharePairing(state)
+        envelope = try place.inbox.accepted(envelope, index: 0, thread: "made")
+        var other = state
+        other.mac?.deviceID = "different"
+        let otherStore = Self.store(other, storage: FileStorage(directory: place.state))
+        await ShareIntake.takeWaiting(into: otherStore, nowMs: envelope.createdAtMs + 1, inbox: place.inbox,
+                                      directory: place.attachments)
+        #expect(otherStore.state.outbox.isEmpty && place.inbox.loadAll().count == 1)
+        let store = Self.store(state, storage: FileStorage(directory: place.state))
+        await ShareIntake.takeWaiting(into: store, nowMs: envelope.createdAtMs + 2, inbox: place.inbox,
+                                      directory: place.attachments)
+        #expect(store.state.outbox.map(\.body) == [envelope.messages[1].commitBody])
+        #expect(store.state.chatID == state.chatID)
+        #expect(place.inbox.loadAll().isEmpty)
+        #expect(place.files(in: place.attachments).count == 1)
+    }
+
     @Test func savedFilesStayInTheNewChatUntilACompanyIsChosen() async throws {
         let place = try Place()
         defer { place.remove() }
