@@ -50,6 +50,7 @@ SUBSYSTEM = "dev.richos.connect"
 USEFUL = "useful-content"
 FOREGROUND = "foreground-useful"
 # The app's PRD §7 end marks (native-ios/App/Platform/PerformanceMarks.swift, ReadinessMarks).
+CHATS = "chats-ready"
 VIEWPORT = "viewport-ready"
 COMPOSER = "composer-ready"
 READY = "input-ready"
@@ -438,8 +439,9 @@ def launch_sample(tables):
         raise Unmeasurable(f"expected exactly one '{PROCESS_CREATION}' in the lifecycle table, found {len(creations)}")
     pid, start = creations[0]["pid"], creations[0]["start"]
     marks = signposts(tables["os-signpost"])
+    content = (CHATS,) if _first_mark(marks, pid, CHATS, start) is not None else (VIEWPORT, COMPOSER)
     end = presented_ready(marks, frame_lifetimes(tables["coreanimation-lifetime-interval"]),
-                          display_swaps(tables["display-surface-swap"]), pid, start, (VIEWPORT, COMPOSER))
+                          display_swaps(tables["display-surface-swap"]), pid, start, content)
     draw = _first_mark(marks, pid, USEFUL, start)
     return {**end, "class": "cold", "startBoundary": PROCESS_CREATION, "startNs": start,
             "durationMs": (end["endNs"] - start) / 1e6,
@@ -773,7 +775,7 @@ END_BOUNDARY = ("the later of: the display swap that presented the first frame r
                 "idle after that commit)")
 METHODS = {
     "cold": "Instruments App Launch + os_signpost + Frame Lifetimes (xctrace record --launch). Start: the target "
-            "process's 'Initializing - Process Creation'. Ready content: the app's viewport-ready (the transcript "
+            "process's 'Initializing - Process Creation'. Ready content: chats-ready or the app's viewport-ready (the transcript "
             "applied its saved position) and composer-ready (the editable field exists). End: " + END_BOUNDARY + ". "
             "One trace clock, joined by process ID. Profiler overhead is included; pixels are not inspected.",
     "warm": "Instruments App Launch + os_signpost + Frame Lifetimes (xctrace record --attach to the retained "
@@ -1203,17 +1205,14 @@ def approval_forecast(hw, runner):
 
 
 def device_screen_check(hw, team, stamp_path, marker, out_dir, runner=subprocess.run):
-    """After the launches: through the phone's UI-test runner (`phone-ios.py run --prebuilt --stamp`, the
-    same stamped app and its runner, so nothing new is installed), bring the app to the front and wait
-    for the seeded newest CEO row by its accessibility label. iOS has no devicectl screenshot; the
-    runner's `wait` is the on-screen check, and its app-only shot is kept with the evidence."""
+    """Read the chat title on the screen left by the series, without launching the app again."""
     result = {"row": marker, "onScreen": None,
-              "how": "phone-ios.py run (the stamped app's own UI-test runner): activate, then wait up to 15 s for an "
-                     "element whose accessibility label contains the newest seeded CEO row"}
+              "how": "phone-ios.py run (the stamped app's own UI-test runner): wait up to 15 s for an "
+                     "element whose accessibility label contains the first seeded chat title"}
     os.makedirs(out_dir, exist_ok=True)
     steps = os.path.join(out_dir, "steps.json")
     with open(steps, "w") as f:
-        json.dump([{"do": "activate"}, {"do": "wait", "label": marker, "timeout": 15},
+        json.dump([{"do": "state"}, {"do": "wait", "label": marker, "timeout": 15},
                    {"do": "shot", "name": "perf-seeded-condition"}], f)
     env = {**os.environ, "RICHOS_IOS_DEVICE": hw, "RICHOS_APPLE_TEAM": team}
     try:
@@ -1490,6 +1489,23 @@ def device_run_steps(hw, team, stamp_path, steps, out_dir, runner=subprocess.run
     return rows, None
 
 
+def record_tap_blank(record, run, rows, count):
+    """Judge the taps already in the recording. Never launch the phone for another sample."""
+    import blankstart
+    try:
+        path, at = blankstart.recording_from_run(run)
+        taps = blankstart.launches_from_steps(map(json.dumps, rows), label=ICON_LABEL)
+        if len(taps) != count:
+            raise Unmeasurable(f"Only {len(taps)} of {count} test app taps were timed.")
+        metric = blankstart.iphone_cold_blank(path, at, taps)
+    except (Unmeasurable, OSError, ValueError) as exc:
+        record["notMeasured"].append({"what": "recorded taps", "why": str(exc)})
+        return True
+    record["metrics"]["coldBlank"] = metric
+    record["phases"]["cold-blank"] = metric["verdict"]
+    return metric["verdict"] != "PASS"
+
+
 def _tap_series(args, record, state, seed, scratch, hw, work):
     """With the timing marker added to the seeded state, the tap launches and returns, then the app's own
     lines read off the phone. The seeded conversation is unchanged; the restore removes the marker and
@@ -1534,13 +1550,15 @@ def _tap_series(args, record, state, seed, scratch, hw, work):
                             "summary": unprofiled_summary(cold, warm)}
     if error:
         record["unprofiled"]["error"] = error
+    blank_failed = launches and getattr(args, "screen_recording", False) and record_tap_blank(
+        record, os.path.join(out_dir, "run"), rows, launches)
     short = len(cold) < launches or len(warm) < returns
     record["phases"]["taps"] = (f"{len(cold)} of {launches} launches, {len(warm)} of {returns} returns"
                                 + (f"; {error}" if error else ""))
     if short or error:
         record["notMeasured"].append({"what": "unprofiled taps", "why": record["phases"]["taps"]})
         return 1
-    return 0
+    return int(blank_failed)
 
 
 # Launch requests with nothing attached (`--launches N`): the iPhone's `coldLaunch` (CEO 2026-10-02: the speed
@@ -1554,7 +1572,7 @@ LAUNCH_REQUEST = re.compile(r'^(?P<ts>[A-Z][a-z]{2}\s+\d+\s+\d\d:\d\d:\d\d\.\d+)
 APP_LOG_LINE = re.compile(r'^(?P<ts>[A-Z][a-z]{2}\s+\d+\s+\d\d:\d\d:\d\d\.\d+) ' + re.escape(APP_EXECUTABLE)
                           + r'(?:\([^)]*\))?\[(?P<pid>\d+)\]')
 LAUNCH_END = ("the app's own input-ready mark (the main run loop idle after the commit that made the saved viewport "
-              "and composer ready)")
+              "or chat list ready)")
 LAUNCH_METHOD = (
     "No profiler and no UI test: the app in front is terminated, which leaves the Home Screen in front, then it "
     "is opened from there with an ordinary launch request (devicectl process launch); start 1 is the first launch "
@@ -1641,6 +1659,7 @@ def run_launch_series(n, launch, stop_app, read, sleep, log=lambda text: None):
     """The cold-start standard's series: `n` starts (start 1 unjudged), stopping at the first of starts 2-5 over
     the iPhone limit (perfcore §104). `launch()` makes a launch request, `stop_app()` terminates the app,
     `read()` returns the judged samples so far. Returns (stopped_early_verdict or None, error or None)."""
+    perfcore.phone_start_budget(n, 0)
     for start in range(1, n + 1):
         if start > 1:
             stop_app()
@@ -1648,12 +1667,11 @@ def run_launch_series(n, launch, stop_app, read, sleep, log=lambda text: None):
         launch()
         sleep(LAUNCH_DWELL_S)
         if 2 <= start <= perfcore.COLD_EARLY_LAST:
-            stop_app()
             samples = read()
             starts = launch_starts_ms(samples)
             if len(starts) < start:
                 return None, f"cold start {start} gave no timing (rejected join); the series stops"
-            verdict = perfcore.cold_verdict("ios", starts, total=n)
+            verdict = perfcore.cold_verdict("ios", starts)
             if verdict["stop"]:
                 log(verdict["why"])
                 return verdict, None
@@ -1682,7 +1700,7 @@ def _launch_series(args, record, state, seed, scratch, hw, work, driver, popen, 
     year = datetime.datetime.now().year
 
     def read():
-        events, log_text = _read_launch_evidence(state, got, log_path)
+        events, log_text = _read_launch_evidence(state, got, log_path, stop=False)
         return launch_request_samples(events, log_text, year, skip=1)[0]
 
     with open(log_path, "w") as log:
@@ -1690,7 +1708,7 @@ def _launch_series(args, record, state, seed, scratch, hw, work, driver, popen, 
         try:
             sleep(2.0)  # the relay is connected before the first request
             _, error = run_launch_series(n, lambda: driver.launch(TEST_BUNDLE), state.stop, read, sleep)
-            state.stop()  # the phone is left at its Home Screen
+            # Leave the last launch in front for the warm series and the final screen check.
         except (Unmeasurable, subprocess.TimeoutExpired) as e:
             error = f"the launches stopped: {e}"
         finally:
@@ -1699,13 +1717,13 @@ def _launch_series(args, record, state, seed, scratch, hw, work, driver, popen, 
                 reader.wait(timeout=30)
     samples, rejected = [], []
     try:
-        events, log_text = _read_launch_evidence(state, got, log_path)
+        events, log_text = _read_launch_evidence(state, got, log_path, stop=False)
         samples, rejected = launch_request_samples(events, log_text, year, skip=1)
     except (Unmeasurable, OSError, subprocess.TimeoutExpired) as e:
         error = error or f"the app's timing lines could not be read: {e}"
     if samples:
         record["metrics"]["coldLaunch"] = launch_metric(samples, rejected, out_dir)
-        record["metrics"]["coldStandard"] = perfcore.cold_verdict("ios", launch_starts_ms(samples), total=n)
+        record["metrics"]["coldStandard"] = perfcore.cold_verdict("ios", launch_starts_ms(samples))
     record["unprofiledLaunches"] = {"method": LAUNCH_METHOD, "evidence": out_dir, "requested": n,
                                     "launches": samples, "rejected": rejected}
     stopped = (record["metrics"].get("coldStandard") or {}).get("stop")
@@ -1732,11 +1750,11 @@ WARM_METHOD = (
     "first return and is not judged.")
 
 
-def return_request_samples(events, log_text, year, skip=1):
-    """One sample per launch request after the first (the setup launch) and after `skip` returns (the unjudged
+def return_request_samples(events, log_text, year, skip=1, running=False):
+    """Exclude a setup launch unless the cold series left the app running. Skip the first returns (the unjudged
     first return): the app's input-ready after it, in the same process. Returns (samples, rejected)."""
     requests = sorted(syslog_wall_us(m["ts"], year) for m in (LAUNCH_REQUEST.match(l) for l in log_text.splitlines()) if m)
-    returns = requests[1:]
+    returns = requests if running else requests[1:]
     samples, rejected = [], []
     for n, req in enumerate(returns, 1):
         end = returns[n] if n < len(returns) else float("inf")
@@ -1759,11 +1777,13 @@ def return_starts_ms(samples):
     return [None] + [s["requestToInputReadyMs"] for s in samples]
 
 
-def run_return_series(n, background, launch, read, sleep, log=lambda text: None):
+def run_return_series(n, background, launch, read, sleep, log=lambda text: None, running=False):
     """`n` warm returns (return 1 unjudged), stopping at the first of returns 2-5 over the warm limit (§104; an
     unset limit stops nothing). Returns (verdict that stopped it or None, error or None)."""
-    launch()  # the setup launch: the app is running
-    sleep(LAUNCH_DWELL_S)
+    perfcore.phone_start_budget(0, n)
+    if not running:
+        launch()
+        sleep(LAUNCH_DWELL_S)
     for start in range(1, n + 1):
         background()
         sleep(RETURN_AWAY_S)
@@ -1774,7 +1794,7 @@ def run_return_series(n, background, launch, read, sleep, log=lambda text: None)
             if len(starts) < start:
                 return None, f"warm start {start} gave no timing (rejected); the series stops"
             try:
-                verdict = perfcore.warm_verdict("ios", starts, total=n)
+                verdict = perfcore.warm_verdict("ios", starts)
             except perfcore.LimitNotSet:
                 continue
             if verdict["stop"]:
@@ -1786,15 +1806,17 @@ def run_return_series(n, background, launch, read, sleep, log=lambda text: None)
 def _return_series(args, record, state, seed, scratch, hw, work, driver, popen, sleep):
     """`--returns N` warm returns with nothing attached; the iPhone's warmResume and its standard verdict."""
     n = args.returns
-    timed = os.path.join(scratch, "return-timed", "RichOS")
-    shutil.copytree(seed, timed)
-    open(os.path.join(timed, TIMING_MARKER), "w").close()
+    running = bool(getattr(args, "launches", 0))
     out_dir = os.path.join(work, "returns")
     os.makedirs(out_dir)
     log_path = os.path.join(out_dir, "phone.log")
     got = os.path.join(out_dir, "after", "RichOS")
     try:
-        state.put(timed, scratch)
+        if not running:
+            timed = os.path.join(scratch, "return-timed", "RichOS")
+            shutil.copytree(seed, timed)
+            open(os.path.join(timed, TIMING_MARKER), "w").close()
+            state.put(timed, scratch)
     except (Unmeasurable, subprocess.TimeoutExpired) as e:
         record["phases"]["returns"] = f"failed: {e}"
         record["notMeasured"].append({"what": "warmResume", "why": f"the timing marker could not be written: {e}"})
@@ -1804,14 +1826,14 @@ def _return_series(args, record, state, seed, scratch, hw, work, driver, popen, 
 
     def read():
         events, log_text = _read_launch_evidence(state, got, log_path, stop=False)  # the process must survive
-        return return_request_samples(events, log_text, year)[0]
+        return return_request_samples(events, log_text, year, running=running)[0]
 
     with open(log_path, "w") as log:
         reader = popen(["idevicesyslog", "-u", hw], stdout=log, stderr=subprocess.STDOUT, text=True)
         try:
             sleep(2.0)
             _, error = run_return_series(n, lambda: driver.launch(OTHER_APP_BUNDLE), lambda: driver.launch(TEST_BUNDLE),
-                                         read, sleep)
+                                         read, sleep, running=running)
         except (Unmeasurable, subprocess.TimeoutExpired) as e:
             error = f"the returns stopped: {e}"
         finally:
@@ -1820,8 +1842,8 @@ def _return_series(args, record, state, seed, scratch, hw, work, driver, popen, 
                 reader.wait(timeout=30)
     samples, rejected = [], []
     try:
-        events, log_text = _read_launch_evidence(state, got, log_path)
-        samples, rejected = return_request_samples(events, log_text, year)
+        events, log_text = _read_launch_evidence(state, got, log_path, stop=False)
+        samples, rejected = return_request_samples(events, log_text, year, running=running)
     except (Unmeasurable, OSError, subprocess.TimeoutExpired) as e:
         error = error or f"the app's timing lines could not be read: {e}"
     if samples:
@@ -1830,7 +1852,7 @@ def _return_series(args, record, state, seed, scratch, hw, work, driver, popen, 
         record["metrics"]["warmResume"] = {"method": WARM_METHOD, "samplesMs": ms, "stats": summary,
                                            "budget": perfcore.compare("warmResume", summary), "rejected": rejected,
                                            "evidence": out_dir}
-        record["metrics"]["warmStandard"] = _warm_standard(return_starts_ms(samples), n)
+        record["metrics"]["warmStandard"] = _warm_standard(return_starts_ms(samples))
     stopped = (record["metrics"].get("warmStandard") or {}).get("stop")
     record["phases"]["returns"] = f"{len(samples) + 1} of {n} returns" + (f"; {error}" if error else "")
     if error or (len(samples) + 1 < n and not stopped):
@@ -1839,19 +1861,46 @@ def _return_series(args, record, state, seed, scratch, hw, work, driver, popen, 
     return 1 if stopped else 0
 
 
-def _warm_standard(starts_ms, total):
+def _warm_standard(starts_ms):
     try:
-        return perfcore.warm_verdict("ios", starts_ms, total=total)
+        return perfcore.warm_verdict("ios", starts_ms)
     except perfcore.LimitNotSet as exc:
         return {"verdict": "LIMIT NOT SET", "why": str(exc), "method": "the warm-start standard has placeholder limits"}
 
 
-SEEDED_BY_DEVICE = ("condition.py wrote Android's fixture files; `rios perf-seed` translated them through the app's own "
-                    "core (EffectRunner .persist) into its saved state and loaded every row back; the app was terminated, "
-                    "its saved-state directory on the iPhone (Library/Application Support/RichOS in its data container) "
-                    "was replaced by exactly those files with devicectl and read back byte for byte. The pairing names a "
-                    "host under .invalid and no device id, so the app reads no key and opens no connection: the Mac is "
-                    "unreachable")
+def phone_lab_files(state, scratch, path):
+    """Inspect the running test copy before any launch. The app itself saved the lab stream."""
+    if state.driver.pid() is None:
+        raise Refused("Open the paired test app on Chats first.")
+    directory = os.path.join(scratch, "paired")
+    if state.read(directory, stop=False) is None:
+        raise Refused("Pair the test app with the lab Mac first.")
+    files = {}
+    try:
+        for name in STATE_FILES:
+            with open(os.path.join(directory, name), "rb") as stream:
+                files[name] = stream.read()
+        saved, history = json.loads(files["state.json"]), json.loads(files["history.json"])
+        mac, book = saved.get("mac") or {}, saved.get("book") or {}
+        rows = history.get("messages") or []
+        status = {"paired": saved.get("pairing") == "paired" and bool(mac.get("deviceID")),
+                  "deviceId": mac.get("deviceID"),
+                  "originSha256": _sha256(mac.get("origin", "").encode()),
+                  "showingList": book.get("showingList"), "companies": len(book.get("companies", [])),
+                  "chats": len(book.get("chats", [])), "cachedChats": int(bool(rows)), "largestCachedRows": len(rows)}
+        marker = condition.require_lab(path, status)
+        source = condition.chat_fixture()
+        rows_in_lab = json.loads(source["history.json"])["rows"]["perf-thread"]
+        expected = json.loads(source["chats.json"])
+        if (mac != history.get("mac") or mac.get("threadID") != "perf-thread" or saved.get("outbox")
+                or [c["id"] for c in book["chats"]] != [c["id"] for c in expected["chats"]]
+                or [(m["id"], m["text"]) for m in rows] != [(m["id"], m["text"]) for m in rows_in_lab]):
+            raise Refused("Wait for the full lab chat list and history to reach the test app.")
+    except condition.ConditionError as error:
+        raise Refused(str(error)) from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise Refused("Open the paired test app and wait for Chats to load.") from None
+    return marker, files
 
 
 def _device_refusals(args, stamp):
@@ -1860,9 +1909,6 @@ def _device_refusals(args, stamp):
         raise Refused("an iPhone is seeded only for a stamped build (--stamp, perf.py stamp or a store entry's "
                       "stamp.json): the stamp names the installed app, its configuration, and the UI-test runner "
                       "beside it that checks the seeded conversation on screen")
-    if getattr(args, "mac", None) not in (None, "unreachable"):
-        raise Refused("the seeded conversation's pairing names a host that never resolves: the Mac is unreachable "
-                      "by construction (--mac unreachable, or leave --mac out)")
     if getattr(args, "app_arg", None):
         raise Refused("a launch argument would replace the seeded conversation; the seeded condition launches the "
                       "app with none")
@@ -1878,17 +1924,28 @@ def _device_refusals(args, stamp):
                       "build's own runner (a `rios device build` or store entry has one)")
 
 
+    if not getattr(args, "lab", None) or args.mac != "reachable":
+        raise Refused("Pair the test app with the lab Mac and use --mac reachable --lab PATH.")
+    if getattr(args, "rows", None) not in (None, condition.FILE_DEFAULT_ROWS):
+        raise Refused("The paired lab has 100 messages.")
+    cold, warm = getattr(args, "launches", 0), getattr(args, "returns", 0)
+    taps, backs = getattr(args, "tap_launches", 0), getattr(args, "tap_returns", 0)
+    for launches, returns in ((args.cold, args.warm), (cold, warm), (taps, backs)):
+        perfcore.phone_start_budget(launches, returns)
+    perfcore.phone_start_budget(max(args.cold, int(bool(args.warm))) + max(cold, int(bool(warm))) + max(taps, int(bool(backs))),
+                               args.warm + warm + backs)
+
+
 def _seeded_device(args, record, driver, hw, stamp, runner, popen, sleep, rios):
     """Back up the app's own saved state on the iPhone, write the seeded state and read it back, run the
     cold and warm series, check the seeded conversation on screen, then put the phone's own state back
     and verify it byte for byte. Whatever fails, the restore runs first; SIGTERM and SIGHUP are turned
     into an exception for the same reason. Nothing on the phone changes before the fixture has been
-    written and checked on the Mac and the phone's own state has been copied off it."""
+    verified against the lab and the phone's own state has been copied off it."""
     import signal
     configuration = record["build"]["configuration"]
-    if configuration not in condition.BUILDS:
-        raise Refused("the stamped bundle is neither a Debug nor a Release build (development markers: some, not all), "
-                      "so the condition cannot name its build")
+    if configuration != "release":
+        raise Refused("The test iPhone needs a stamped Release build.")
     if not hw:
         raise Refused(f"devicectl's list names no hardware UDID for {args.device}; the UI-test runner needs it")
     ahead = approval_forecast(hw, runner)
@@ -1898,25 +1955,24 @@ def _seeded_device(args, record, driver, hw, stamp, runner, popen, sleep, rios):
                       "says why")
     rows = getattr(args, "rows", None) or condition.FILE_DEFAULT_ROWS
     os.makedirs(args.evidence_dir, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="ios-seed-", dir=args.evidence_dir)
+    state = DeviceState(driver, runner, sleep)
     scratch = tempfile.mkdtemp(prefix="rios-perf-seed-")
     try:
-        report, files = app_state_files(rows, scratch, runner, rios)
-        cond = condition.for_app_state(rows, configuration, SEEDED_BY_DEVICE, report["written"], report["fixtureFiles"])
-    except condition.ConditionError as e:
-        shutil.rmtree(scratch, ignore_errors=True)
-        raise Refused(str(e))
+        marker, files = phone_lab_files(state, scratch, args.lab)
+        cond = condition.for_chats(configuration, "paired lab stream checked against the test app's devicectl snapshot")
+        conversation = cond["conversation"]
+        conversation["fixtureFiles"] = conversation.pop("files")
+        conversation["files"] = {name: _sha256(data) for name, data in files.items()}
+        work = tempfile.mkdtemp(prefix="ios-seed-", dir=args.evidence_dir)
     except BaseException:
         shutil.rmtree(scratch, ignore_errors=True)
         raise
-    marker = condition.file_fixture_marker(rows)
     cond["verified"] = {"row": marker, "onScreen": None, "why": "not checked yet"}
     seed = os.path.join(scratch, "seed", "RichOS")
     os.makedirs(seed)
     for name, data in files.items():
         with open(os.path.join(seed, name), "wb") as f:
             f.write(data)
-    state = DeviceState(driver, runner, sleep)
     backup = os.path.join(work, "backup", "RichOS")
     restore_hint = (f"python3 richos/mobile/perf/perf.py ios-restore --device {args.device} --backup "
                     f"{os.path.dirname(backup)}")
@@ -1943,7 +1999,7 @@ def _seeded_device(args, record, driver, hw, stamp, runner, popen, sleep, rios):
                 previous[sig] = signal.signal(sig, interrupted)
             except ValueError:  # not the main thread (a test): nothing to catch
                 pass
-        record["conditions"] = {"fixture": condition.FILE_FIXTURE, "history": rows, "networkCondition": "mac-unreachable",
+        record["conditions"] = {"fixture": condition.CHAT_FIXTURE, "history": rows, "networkCondition": "live",
                                 "ownStateBackup": {"entries": len(mine), "manifestSha256": manifest_sha256(mine)}}
         try:
             try:
@@ -1955,23 +2011,21 @@ def _seeded_device(args, record, driver, hw, stamp, runner, popen, sleep, rios):
                 return 1
             record["condition"] = cond
             record["conditions"]["seededState"] = {"entries": len(seeded), "manifestSha256": manifest_sha256(seeded)}
-            record["route"] = {"name": "seeded fixture",
-                               "detail": "the seeded pairing names a host under .invalid and no device id: the app opens no "
-                                         "connection, so no Mac is reachable",
+            record["route"] = {"name": "paired chat lab", "detail": "live authenticated stream",
                                "persistence": "production (the app's own Application Support/RichOS files)"}
             record["phases"]["seed"] = "measured"
             failures = _trace_classes(record, driver, args, runner, popen, sleep)
-            if getattr(args, "returns", 0):
-                if _home_page(record, hw, work, args, runner, "returns"):
-                    failures += _return_series(args, record, state, seed, scratch, hw, work, driver, popen, sleep)
-                else:
-                    failures += 1
-            if getattr(args, "launches", 0):
+            if getattr(args, "launches", 0) and not failures:
                 if _home_page(record, hw, work, args, runner, "launches"):
                     failures += _launch_series(args, record, state, seed, scratch, hw, work, driver, popen, sleep)
                 else:
                     failures += 1
-            if getattr(args, "tap_launches", 0) or getattr(args, "tap_returns", 0):
+            if getattr(args, "returns", 0) and not failures:
+                if getattr(args, "launches", 0) or _home_page(record, hw, work, args, runner, "returns"):
+                    failures += _return_series(args, record, state, seed, scratch, hw, work, driver, popen, sleep)
+                else:
+                    failures += 1
+            if not failures and (getattr(args, "tap_launches", 0) or getattr(args, "tap_returns", 0)):
                 failures += _tap_series(args, record, state, seed, scratch, hw, work)
             verified = device_screen_check(hw, os.environ["RICHOS_APPLE_TEAM"], args.stamp, marker,
                                            os.path.join(work, "screen-check"), runner)
@@ -2062,6 +2116,8 @@ def run_ios(args, runner=subprocess.run, popen=subprocess.Popen, sleep=time.slee
     if (getattr(args, "launches", 0) or getattr(args, "returns", 0) or getattr(args, "tap_launches", 0) or getattr(args, "tap_returns", 0)) and not (seeding and getattr(args, "device", None)):
         raise Refused("--tap-launches and --tap-returns run on an iPhone with the seeded conversation: the app writes "
                       "its own times only while the seeded state carries the timing marker, and the restore removes it")
+    if measuring and not args.simulator and not seeding:
+        raise Refused("A physical phone needs the paired lab fixture. Remove --conversation as-installed.")
     if seeding and not args.simulator:
         _device_refusals(args, stamp)
     elif seeding:
@@ -2107,12 +2163,9 @@ def run_ios(args, runner=subprocess.run, popen=subprocess.Popen, sleep=time.slee
                            "note": "an iPhone's installed bundle cannot be read back; identity is the stamp of what was installed"}
         record["ranOnHardware"] = True
         driver = Devicectl(args.device, runner)
-        if seeding:
-            failures += _seeded_device(args, record, driver, hardware_udid(listing, args.device), stamp, runner, popen,
-                                       sleep, rios)
-        else:
-            record["condition"] = _as_installed(args, record["build"])
-            failures += _trace_classes(record, driver, args, runner, popen, sleep)
+        failures += _seeded_device(args, record, driver, hardware_udid(listing, args.device), stamp, runner, popen,
+                                   sleep, rios)
+        perfcore.note_missing_blank_check(record)
     record["notMeasured"].extend(ios_gaps(record["metrics"]))
     record["acceptance"] = ios_acceptance(record)
     record["finishedAt"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

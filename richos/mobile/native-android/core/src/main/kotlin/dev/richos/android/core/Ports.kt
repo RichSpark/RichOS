@@ -87,6 +87,11 @@ data class Receipt(
     @SerialName("text_sha256") val textSha256: String? = null,
     val outcome: String? = null,
     val question: QuestionCard? = null,
+    val job: MacJob? = null,
+    val answered: Answered? = null,
+    val stopped: Boolean? = null,
+    val conflict: Boolean = false,
+    @SerialName("thread_id") val threadId: String? = null,
 )
 
 /**

@@ -20,20 +20,15 @@ python3 <richos-hq>/scripts/with-android-firebase.py richos/mobile/native-androi
 richos/mobile/native-android/bin/randroid emu perf --out <file.json> [--expect-commit <sha>] [--theme dark] [--only cold,warm]
 richos/mobile/native-android/bin/randroid emu delete
 
-# an Android phone: ONLY through `randroid device` (CEO 2026-10-02: only the release build goes on a phone
-# and every test on it tests that build; perf.py refuses a phone it did not start, and a debuggable build).
-# `randroid device --serial <serial> install` puts the release APK over the app and stamps it. A release build is seeded
-# with the made-up conversation through its debuggable twin (signed with the same key): `adb install -r` the twin,
-# write the fixture with run-as, `install -r` the release build back. Never an uninstall, never a data clear; the
-# app's build and data are saved first and put back after the run.
+# Use a separate paired lab and the stamped Release test app for each physical run.
+# Leave Chats open with the lab connected before starting either command.
 richos/mobile/native-android/bin/randroid device --serial <serial> perf --production --route managed \
-  --seed-twin <debug.apk> --out <file.json>
+  --mac reachable --lab <lab.json> --only cold,warm --blank-starts 0 --cold 20 --warm 20 --out <file.json>
 
-# iOS: a named simulator or physical iPhone; trace series retain every raw trace (see "iOS launch and return").
-# Both are seeded with Android's made-up conversation by default, and the app's own state is put back after
+# The simulator retains its own offline fixture.
 richos/mobile/native-ios/bin/rios perf --simulator <UDID> --stamp <stamp.json> --out <file.json>
 RICHOS_APPLE_TEAM=<team> richos/mobile/native-ios/bin/rios device perf --device <UDID> --stamp <stamp.json> \
-  --evidence-dir /Volumes/E1TB/reports/<run> --cold 100 --warm 100 --out <file.json>
+  --evidence-dir /Volumes/E1TB/reports/<run> --mac reachable --lab <lab.json> --cold 20 --warm 20 --out <file.json>
 richos/mobile/native-ios/bin/rios perf --reparse <series-dir> --out <file.json>   # re-read retained traces, capture nothing
 python3 richos/mobile/perf/perf.py ios-restore --device <UDID> --backup <evidence>/ios-seed-*/backup   # only after a killed run
 
@@ -142,7 +137,21 @@ only worth keeping if two builds are measured the same way, so:
 - **Every record names its condition** (`condition` in the record, `condition.py`): the conversation
   the app held (fixture name, row count and the SHA-256 of exactly what was seeded), whether the Mac
   was reachable, and the build type. `KEYS` in `condition.py` are the fields that must be equal.
-- **`perf.py android` seeds a fixed, made-up conversation by default** (`--conversation fixture`):
+- The paired lab uses `synthetic-chats/1`. Both phones use `condition.chat_fixture()` for
+  three companies, 20 chats and the same 100 rows as the offline fixture in `perf-thread`.
+  The manifest covers the fixed input including the placeholder session. Each test app
+  keeps its own live pairing. Compare only with another run of this fixture with the lab reachable.
+- Before timing a physical phone, start the isolated Connect lab for that phone with
+  `RICHOS_LAB_CHATS=1`, `RICHOS_MOBILE_MAC_ORIGIN` set to its HTTPS origin,
+  `RICHOS_MOBILE_CACHE` set to its private lab directory and `RICHOS_LAB_PORT=18443`.
+  Use `node richos/mobile/cli/mobile.mjs lab serve` with the lab's own tunnel.
+  Pair the Release test copy, compare all six words and leave Chats in front.
+  Supply that directory's `lab.json`. Keep the file private. It includes the initial pairing code.
+  Stop the lab and its connector and disable that allocation after the run.
+  The driver checks for an authenticated stream, a matching pairing and the cached list and history.
+  A missing timing spends one attempt. The limit is 20 cold starts and 20 warm returns, including
+  any separate cold blank-screen starts. An incomplete series gives no verdict.
+- **Android emulators and the separate seed command use the offline fixtures** (`--conversation fixture`):
   - Debug build with its development bridge: `devbridge-hello/1`, 40 rows by default, the scripted
     Mac unreachable (`--mac reachable` sets it accepting).
   - Any other build: `synthetic-conversation/1`, 100 rows by default, written into the app's own
@@ -200,8 +209,7 @@ only worth keeping if two builds are measured the same way, so:
     with the Mac's Vision framework (`bin/rios screen-text`). The newest seeded CEO row must be on
     screen. If it is not, or the screen cannot be read, the record names that and is never compared.
   - A Debug launch argument (`--app-arg`) or `--mac reachable` is refused before anything changes.
-- **`perf.py ios --device` (run as `rios device perf`) seeds the same conversation on an iPhone by default**, through `devicectl`
-  and the phone's own UI-test runner (proven on the test iPhone on 2026-10-02):
+- **`rios device perf` checks the paired test app on an iPhone.**
   - It needs the stamp of the installed build (a `rios device build`'s stamp, or the `stamp.json` of a
     shared-store entry), `RICHOS_APPLE_TEAM`, and `--evidence-dir` on the external SSD. The runner beside
     the stamped app (`RichOSNativeUITests-Runner.app`) does the on-screen check, so a stamp without one
@@ -211,7 +219,7 @@ only worth keeping if two builds are measured the same way, so:
     (`Library/Application Support/RichOS` in the data container, recordings and empty directories
     included) into `<evidence>/ios-seed-*/backup`, with a manifest. A phone whose app has no such
     directory is refused: `devicectl` cannot remove a directory, so it could not be put back exactly.
-  - It replaces that directory with exactly the two files `rios perf-seed` wrote and reads it back
+  - It replaces that directory with the two files the paired test app saved from the lab and reads it back
     byte for byte (`devicectl device copy to --remove-existing-content true`, then `copy from`). The
     cold and warm series then run on it. Measured on the phone: such a copy leaves exactly the source,
     empty directories and modification times included.
@@ -225,8 +233,7 @@ only worth keeping if two builds are measured the same way, so:
     inside the copied tree, and every write is checked with `devicectl device info files`: every
     entry of RichOS must belong to the owner of the container's `Library` and be writable by it.
   - After the launches, `phone-ios.py run --prebuilt --stamp` runs the stamped build's own runner, so
-    nothing new is installed: it brings the app to the front and waits for an element whose
-    accessibility label holds the newest seeded CEO row. Its app-only screenshot is kept with the
+    nothing new is installed. It waits for the first chat title on the list without another launch. Its app-only screenshot is kept with the
     evidence. iOS has no `devicectl` screenshot. The session's xcodebuild is admitted by the engine's
     `native-work.py` only below the Mac's CPU line, and the device runner's limit counts that wait, so
     the check asks for the largest allowance (1800 s); a check that still cannot start leaves the
@@ -235,10 +242,11 @@ only worth keeping if two builds are measured the same way, so:
     (`conditions.savedStateRestored`), and the copy is deleted from the Mac; its manifest stays. Any
     failure, and SIGTERM or SIGHUP, restores first and reports after. If the restore itself fails,
     the copy is kept and the record names the `perf.py ios-restore` command that puts it back.
-  - The app's Keychain is never touched. The seeded pairing names a host under `.invalid`, so the app
-    forgets no key of the phone's real pairing (keys are kept per Mac).
-- **`--conversation as-installed`** measures whatever the app holds. The record says so, and is never
-  compared with anything (`--conversation as-installed --mac reachable|unreachable`).
+  - The app uses its existing lab pairing. The measurement tool never reads its Keychain.
+    The last cold launch leaves the app in front for the warm series. The network check opens no
+    app and refuses a failed Wi-Fi path without rebooting the phone.
+- **`--conversation as-installed`** is available only on a simulator or emulator. Its record
+  is never compared.
 - **`perf.py compare` compares a record only with a class whose device matches and whose condition is
   equal on every key.** A device match under another condition, a record that names no condition, an
   as-installed record or an unverified one is NOT COMPARED with the reason "different conditions".
@@ -270,11 +278,8 @@ record, or an iOS cold series with its warm series from the same build: exit 0 n
 has a number for it; anything else is listed as NOT COMPARED with the reason, never as a pass.
 
 **What still needs a phone.** The comparison only judges a record that exists, and a phone record
-exists only when someone runs the series. On the Android phone that is
-`randroid device --serial <serial> perf --production ... --seed-twin <debug.apk> --only cold,warm --cold 100 --warm 100`.
-On the iPhone it is `rios device perf --device <UDID> --stamp <stamp.json> --evidence-dir <ssd> --cold 100 --warm 100`
-(simulator numbers are never a phone benchmark). No commit runs a phone; a land that
-touches `richos/mobile/` does, by itself (below). The fixture suite (`mobile-perf.test.sh`) runs on
+exists only when someone runs the series. Use the paired release commands at the top of this
+page. Simulator numbers are never a phone benchmark. The fixture suite (`mobile-perf.test.sh`) runs on
 any change to this tool.
 
 ### It runs by itself after every mobile land (`watch.py`)
@@ -289,12 +294,13 @@ comparison no longer waits for someone to run it:
   under `richos/mobile/`, it records the request and starts one detached `watch.py run`, and the land
   returns at once. A land that touches nothing under `richos/mobile/` starts nothing.
 - **What a run does,** per wired phone, Android and iPhone in parallel, in its own clone of main's tip
-  on the external SSD: it waits until no process outside the run has named the phone or run a phone
-  tool for 10 minutes (it never interrupts anything; still busy after 6 hours is reported), then
-  calls the platform command lines' phone verbs only: `randroid device install` / `randroid device
+  on the external SSD. The watch never creates a pairing. It requires the platform's explicitly
+  supplied live lab before device discovery and before each phone command. Without one the
+  watch reports REFUSED and leaves the phone alone. It waits for current users of the phone
+  to finish and reports a busy phone after 6 hours. It uses only the platform commands `randroid device install` / `randroid device
   perf` and `rios device install` / `rios device perf` (the release build of the clone installed over
-  the existing app with its data kept, the benchmark's fixed conversation seeded, 100 cold starts and
-  100 returns measured, the app's own saved state put back). A checkout without these verbs reports
+  the existing app with its data kept, with the paired chat lab required for measurement, up to
+  20 cold starts and 20 returns measured and the app's saved state put back). A checkout without these verbs reports
   COULD NOT MEASURE naming the missing verb. The perf verb's exit 1 (a phase failed) or 4 (slower)
   with its record written is a measurement and is judged; any other failure could not measure.
   Then `perf.py compare` judges the record; both metrics must be compared. A phone whose app
@@ -309,12 +315,11 @@ comparison no longer waits for someone to run it:
 - **A missed run.** The request is written before the runner starts and every round records
   `started` and `finished` under a lock held for the runner's life. The next move of main reports
   any request no finished round covers, with no runner alive, as MISSED (once) and retries it.
-- **Blank screen** (CEO 2026-10-02: no blank screen on start)**:** on Android the perf verb runs the
-  cold-start blank check inside the same measurement (perf.py's `cold-blank` phase, `--blank-starts`
-  10, `blankstart.py` judged by `blank.py`), and `blank_screen_problems()` reads its verdict from the
-  record's `metrics.coldBlank`: a FAIL is a regression exactly as a slower p95 is, and an Android
-  record without the verdict could not measure. The iPhone's check needs isaac-opus-white1's screen
-  recording of the tap launches; until then its outcome says it was not checked.
+- **Blank screen**. Every measured Android change needs the emulator check. Its default
+  is ten recordings. A physical phone defaults to zero additional starts. Explicit blank
+  launches count toward the same 20-start cap. Without recordings the result says the
+  blank-screen check was not done on the phone. Anything requiring that verdict still
+  needs `metrics.coldBlank`. A recorded iPhone tap series uses its existing taps.
 - `python3 richos/mobile/perf/watch.py status` prints the last good run per phone, what is pending
   and the recent outcomes; `watch.py busy android|ios` shows what keeps a phone busy right now. State
   is private, in `/Volumes/E1TB/state/richos/phone-speed-watch/`. Tests:
@@ -337,7 +342,7 @@ file holds no serial, UDID, sample or trace.
 | Managed Connect and Tailscale routes | The debug build's scripted Mac has no network. | A paired lab Mac (native-android README), counting the phone's requests at the Mac and the Connect Worker while backgrounded (Sage T7). |
 | Release-configuration timing | A debuggable, unminified build is slower than release. | A profileable release-configuration build signed for local install, reaching the conversation through a real pairing. |
 | Production persistence cost | In a development world the core persists through the bridge's document, not `AppPorts`' `JsonFile`. `RichCore.commit` changes show here; `JsonFile` changes need a paired production core. | The same typing phase against a paired production core. |
-| iOS launch acceptance | The tool measures the presented, input-ready endpoint (below) on the seeded condition; the series is evidence, never a verdict. | The 100-trial command below on the phone, with a stamped Release build; a reviewer decides. |
+| iOS launch acceptance | Simulator traces exercise the instrumentation. | Use the unprofiled series below with the paired lab and stamped Release build. |
 | Return to a waiting reply on screen | `warmResume` ends when retained content accepts input; it does not wait for the reply already waiting on the Mac. Re-walk 4 (2026-10-01) saw 1.12-2.11 s on six returns and 17.11 s on one. | A `returnToReply` class: lab Mac with the reply held, send, Home, the reply finishes on the Mac, return; from `AppResume` to the presented frame of the first `transcript-drawn` after `text-received`, with a trial longer than the slowest return (30 s); a trial without the reply is kept as at least 30 s, never dropped. |
 
 ## iOS launch and return (PRD §7)
@@ -395,14 +400,12 @@ table has no process creation and its frame records are not a display pipeline, 
 capture, marks and join, never a phone number. Pass fixture arguments with `--app-arg=-rios-fixture
 --app-arg=conv-populated`, using the `=` form so the value is not read as an option.
 
-### A 100-trial series on the connected iPhone, both classes
+### Cold starts and returns on the connected iPhone
 
-This needs a Release build signed for the phone, installed and stamped. The app must already have
-saved state on the phone (any pairing will do; it is copied off and put back). The phone stays
-unlocked and awake on USB for the whole series, and no other agent uses it. Each trial records for
-`--trace-seconds` (10 s), then exports four tables (1.7–2.4 s each on this Mac), so each 100-trial
-class takes over half an hour. The on-screen check then waits for the Mac's CPU admission (see
-below). Run from the repository root:
+Use the stamped Release test build with the paired chat lab. Leave Chats open and keep
+the phone unlocked and awake on USB. Only one run may use the phone at a time.
+The tool backs up the test app's saved state before changing it and verifies the restored
+copy at the end. Run from the repository root.
 
 ```sh
 UDID=<the iPhone's UDID from xcrun devicectl list devices>
@@ -413,37 +416,24 @@ STAMP=/Volumes/E1TB/caches/richos-native-ios/physical-store/<build.key>/stamp.js
 mkdir -p "$RUN" && cp "$STAMP" "$RUN/stamp.json"
 RICHOS_IOS_DEVICE=$UDID richos/mobile/native-ios/bin/rios device install   # Release only, over the app, data kept
 
-# one trial of each class first: proves the device, the seeding, the check and the restore in two minutes
-richos/mobile/native-ios/bin/rios device perf --device "$UDID" --stamp "$RUN/stamp.json" --evidence-dir "$RUN/pilot" \
-  --cold 1 --warm 1 --out "$RUN/pilot.json"
-# the series: one seeding, 100 cold launches, 100 warm returns, the on-screen check, the restore
+# Pair the test app with this run's chat lab and leave Chats open.
 richos/mobile/native-ios/bin/rios device perf --device "$UDID" --stamp "$RUN/stamp.json" --evidence-dir "$RUN/series" \
-  --cold 100 --warm 100 --away 2 --out "$RUN/series.json"
+  --mac reachable --lab "$LAB/lab.json" --cold 20 --warm 20 --away 2 --out "$RUN/series.json"
 ```
 
 A store entry is keyed by the app's build inputs (the native-ios tree without `Tools`, `docs`, `bin`
 and `README.md`), so its stamp names the first commit that built that tree. A later commit whose app
 tree is unchanged installs the same bytes; `--expect-commit` compares with the stamp's commit.
 
-**Output.** The command writes one record and prints `record: <file>`. It exits 0 when every trial
-was measured and the seeded row was on screen, 1 when the series stopped or the check failed
-(`phases.cold`, `phases.warm` and `condition.verified` say which and why), 3 when it refused before
-measuring and 4 when it is slower than the benchmark taken under the same condition. The distribution
-is at `metrics.coldLaunch.stats` and `metrics.warmResume.stats`: `n`, `min`, `p50`, `p95` (from 20
-samples), `p99` (from 100) and `max`, in milliseconds. `samplesMs` holds every sample. `budget` sets
-p95 beside the PRD target (1,000 ms cold, 200 ms warm), never as a verdict. `phaseStatsMs` splits each
-sample into `usefulDraw` (cold) or `foregroundDraw` (warm), `commitEnd`, `inputReady` and `presented`.
-`outliers`, `rejected` and `evidence` name the retained traces. With both classes at 100 trials on a
-physical device and a Release build, `acceptance` reads "EVIDENCE ONLY (a reviewer decides)". The
-build configuration is read from the stamped bundle's bytes, using `rios sim check-release`'s own
-development markers. Keep `$RUN` on the external SSD and private. Summaries go to `richos-hq`'s
-`docs/verification/`, never to this repository.
+**Output.** Check `metrics.coldStandard` and `metrics.warmStandard` in the record.
+Each series times the system's request to open the app through readiness for input without
+a profiler. Start 1 is unjudged. A slow start among starts 2 through 5 stops the series.
+A pass needs all 19 judged times. A missing time counts against the attempt limit.
+The warm series uses the process left open by the last cold start.
 
-The first seeded pilot (2026-10-02) settled what the trace path had not yet proven on a phone: the
-`devicectl device info processes` field names, `--notify-tracing-started` reaching the Mac during a
-device recording, and UIKit's `AppResume` on iOS 26.3.1.
-
-Profiler overhead is included in every number.
+See `phases.launches`, `phases.returns` and `condition.verified` for the counts and on-screen
+check. Confirm `conditions.savedStateRestored` is true. Keep `$RUN` private on the external SSD.
+A separate `--trace-diagnostic` run includes profiler overhead and cannot earn a verdict.
 
 ### Tap launches and returns with no profiler (`--tap-launches N`, `--tap-returns N`)
 
@@ -453,7 +443,7 @@ also launch the app the way a person does, with nothing attached:
 
 ```sh
 RICHOS_APPLE_TEAM=<team> richos/mobile/native-ios/bin/rios device perf --device "$UDID" --stamp "$RUN/stamp.json" \
-  --evidence-dir "$RUN/taps" --cold 0 --warm 0 --tap-launches 30 --tap-returns 30 --out "$RUN/taps.json"
+  --evidence-dir "$RUN/taps" --cold 0 --warm 0 --lab "$LAB/lab.json" --mac reachable --tap-launches 20 --tap-returns 20 --out "$RUN/taps.json"
 ```
 
 - After the trace series (if any), the tool adds one empty file, `perf-launch-timing.on`, to the seeded
@@ -514,17 +504,15 @@ changed bytes and a conversation the app would not keep whole are refused.
 
 ## Production journeys and markers (24 September follow-up)
 
-`--production` never invokes the development bridge. By default it seeds the made-up conversation
-into the app's files (see "Conditions"; a release build through `--seed-twin`). To measure a paired
-app with its real conversation instead, add `--conversation as-installed`, name the route and the
-actual network condition. Such a record is never compared with a benchmark. The operator must set
+`--production` uses the app's own controls. A physical start measurement requires the paired
+lab on the Release test copy. The operator must set
 and record that condition; the tool does not disable Wi-Fi or alter Tailscale. Use short runs on a
 daily phone and the PRD's separately scheduled overnight test.
 
 ```sh
 richos/mobile/native-android/bin/randroid device --serial SERIAL perf --production --route managed \
-  --stamp BUILD.stamp.json --seed-twin DEBUG_TWIN.apk \
-  --expect-commit COMMIT --only cold,warm,scroll --cold 100 --warm 100 --out PRIVATE_RECORD.json
+  --stamp BUILD.stamp.json --lab "$LAB/lab.json" --mac reachable \
+  --expect-commit COMMIT --only cold,warm --cold 20 --warm 20 --out PRIVATE_RECORD.json
 ```
 
 `--exercise-sends` explicitly enables synthetic send and typing probes through the actual composer
@@ -577,7 +565,7 @@ python3 richos/mobile/perf/launchscreen.py                              # the la
 | Part | What it does | Where it runs |
 |---|---|---|
 | `blank.py` | Decodes a recording with macOS AVFoundation (`framedump.swift`; no installed decoder), scales each frame to 144 px wide and judges it: blank when under 1% of the screen (system bars left out) differs from its dominant color. The opening animation of an empty window counts toward the stretch it grows into; a logo window's does not. A jump is a frame whose content, pixel for pixel, matches the settled screen only when moved 5% of its height or more. Times run from the tap: `--tap-at`, or the still home screen's first visible reaction. | Anyone, on any recording; `blankstart.py` |
-| `blankstart.py` | Android: `perf.py android` runs phase `cold-blank` with every `cold` run: `--blank-starts` (10) cold starts, each a force-stop, Home, and an `input tap` on the RichConnect icon on the launcher's first page while `screenrecord` records from 1 s before. iPhone: `iphone_cold_blank(recording, started_at, launches)` judges an XCTest screen recording of a tap-launch session (`phone-ios.py run --screen-recording`), one window per (tap, leave) pair on the phone's clock, placed by the recording's manifest `timestamp`; `python3 richos/mobile/perf/blankstart.py iphone RUN_DIR...` does the same from `phone-ios.py` run directories (their `steps.jsonl` and attachments). The record's `coldBlank` metric holds every start, the series verdict and the starts over the limit; a FAIL makes the run exit 1. | `perf.py android`; the iPhone call site arrives with the iPhone's tap launches |
+| `blankstart.py` | Android phase `cold-blank` uses `--blank-starts` (10 on an emulator and 0 on a phone by default) cold starts, each a force-stop, Home and an `input tap` on the RichConnect icon on the launcher's first page while `screenrecord` records from 1 s before. iPhone: `iphone_cold_blank(recording, started_at, launches)` judges an XCTest screen recording of a tap-launch session (`phone-ios.py run --screen-recording`), one window per (tap, leave) pair on the phone's clock, placed by the recording's manifest `timestamp`; `python3 richos/mobile/perf/blankstart.py iphone RUN_DIR...` does the same from `phone-ios.py` run directories (their `steps.jsonl` and attachments). The record's `coldBlank` metric holds every start, the series verdict and the starts over the limit; a FAIL makes the run exit 1. | `perf.py android`; `--tap-launches` with `--screen-recording` on iPhone |
 | `launchscreen.py` | Reads the launch surface each app declares (the iPhone launch screen; Android 12+'s system splash icon; Android 10-11's window background) and says EMPTY or SHOWS. | `richos/app/scripts/mobile-blank.test.sh`, selected by `proof-for.sh` at every commit that touches these files or the launch resources, and run at every land |
 
 Recordings of a phone are private: `perf.py` keeps them beside the record (`<out>.evidence/cold-blank/`,

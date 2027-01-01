@@ -24,6 +24,7 @@ data class RichFile(
     val youtubeId: String? = null,
     val mediaType: String? = null,
     val downloadName: String? = null,
+    val preview: Boolean = false,
 ) {
     val transferName: String get() = downloadName ?: name
 }
@@ -115,6 +116,8 @@ object RichFileRule {
     const val FAILED = "Your Mac could not send this file. Tap to try again."
 
     /** The signed request: the file's id and its conversation, on the message route. */
+    fun preview(fileId: String, threadId: String) = path(fileId, threadId) + "&preview=1"
+
     fun path(fileId: String, threadId: String): String =
         "/api/messages?kind=file&file_id=" + Signing.encodeURIComponent(fileId) + "&thread_id=" + Signing.encodeURIComponent(threadId)
 

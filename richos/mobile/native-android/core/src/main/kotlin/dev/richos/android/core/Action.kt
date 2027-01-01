@@ -13,6 +13,18 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 sealed interface Action {
+    @Serializable @SerialName("answer-okay")
+    data class AnswerOkay(val id: String, val answer: String, val length: Int? = null, val unit: String? = null) : Action
+    @Serializable @SerialName("job-stop")
+    data class StopJob(val id: String) : Action
+    @Serializable @SerialName("chats")
+    data object ShowChats : Action
+    @Serializable @SerialName("new-chat")
+    data class NewChat(val companyId: String? = null) : Action
+    @Serializable @SerialName("choose-company")
+    data class ChooseCompany(val id: String) : Action
+    @Serializable @SerialName("seen-reply")
+    data class SeenReply(val threadId: String, val id: String) : Action
     @Serializable @SerialName("play-kept")
     data object PlayKept : Action
     @Serializable @SerialName("playback-ended")
@@ -24,6 +36,8 @@ sealed interface Action {
     @Serializable @SerialName("reply-stop")
     data class StopReply(val id: String) : Action
     /** A tap on a file Rich attached ([RichFile.id]): it comes over from the Mac, then opens. */
+    @Serializable @SerialName("file-preview")
+    data class Preview(val id: String, val thread: String) : Action
     @Serializable @SerialName("file-open")
     data class OpenRichFile(val id: String, val at: Long? = null) : Action
     /** The × on a file coming over: it stops, and nothing half-written is kept. */
@@ -290,10 +304,11 @@ sealed interface Action {
     /**
      * Share to Rich from another app (CEO §75): words and/or staged files, sent as one message
      * WITHOUT touching the composer's draft or its pending attachments. [clientId] is chosen by
-     * the caller so it can watch that message until the Mac accepts it.
+     * the caller so it can watch that message until the Mac accepts it. [threadId] is the chat shown on the sheet.
      */
     @Serializable @SerialName("share")
-    data class Share(val clientId: String, val text: String = "", val files: List<Attachment> = emptyList()) : Action
+    data class Share(val clientId: String, val threadId: String, val text: String = "",
+        val files: List<Attachment> = emptyList(), val companyId: String? = null) : Action
 
     /** Photos and files to Rich (CEO §75), already staged and hashed by the platform. */
     @Serializable @SerialName("send-attachments")

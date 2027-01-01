@@ -126,7 +126,10 @@ data class KeptRecording(
     val levels: List<Double> = emptyList(),
     val reason: KeptReason,
     val recordedAt: Long,
-)
+    val threadId: String? = null,
+) {
+    fun belongsTo(thread: String?) = threadId == null || threadId == thread
+}
 
 /** A one-line, short-lived message above the composer. */
 @Serializable
@@ -163,6 +166,7 @@ data class VoiceWorld(
     val microphoneCard: Boolean = false,
     /** While denied: the system would still show its question if asked again. */
     val microphoneCanAsk: Boolean = false,
+    val threadId: String? = null,
 )
 
 /** The machine itself: pure, `(world, action) → (world, effects)`. The iOS core's `VoiceReducer`. */
@@ -295,7 +299,7 @@ object VoiceMachine {
         Action.DismissMicrophoneCard -> w.copy(microphoneCard = false)
         Action.Tick -> tick(w, now, fx)
         is Action.SendKept -> {
-            val kept = w.kept.firstOrNull { it.id == action.id }
+            val kept = w.kept.firstOrNull { it.id == action.id && it.belongsTo(w.threadId) }
             if (kept == null || !w.canRecord) {
                 w
             } else {
@@ -346,7 +350,7 @@ object VoiceMachine {
 
     private fun keep(w: VoiceWorld, reason: KeptReason, fx: MutableList<VoiceEffect>): VoiceWorld {
         val v = w.voice ?: return w
-        val kept = w.kept + KeptRecording(v.id, v.elapsedMs, v.levels, reason, v.recordingStartedAtMs ?: v.startedAtMs)
+        val kept = w.kept + KeptRecording(v.id, v.elapsedMs, v.levels, reason, v.recordingStartedAtMs ?: v.startedAtMs, w.threadId)
         fx += VoiceEffect.StopRecording(v.id, keep = true)
         return if (reason == KeptReason.CEILING) {
             w.copy(kept = kept, voice = v.copy(phase = VoicePhase.ENDING, ending = VoiceEnding.CEILING), toast = null)

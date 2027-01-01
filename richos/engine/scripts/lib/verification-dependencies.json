@@ -15577,7 +15577,7 @@
         {
           "root": "repository",
           "path": "richos/mobile/native-android/bin/randroid",
-          "sha256": "c8451af8a82346b54ed3693ed15ff4ea43b7495c0113fd0f64aa45793559fb3c",
+          "sha256": "f04d350817def7a63febc78197b9baf97fe8b24ed588d4ddb4d92c5848fa63ce",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
@@ -17247,13 +17247,6 @@
       "keys": [],
       "edges": []
     },
-    "scripts/lib/old_engines.py": {
-      "source": "scripts/lib/old_engines.py",
-      "sha256": "e10371ec4cb775ca0e3a475866202d16182b456775c4b1b709a3b2b008509c81",
-      "evidence": "Reviewed 2026-12-31: the whole module. Reads only the engine folder the reaper passes and the engine.previous.<uuid4> folders beside it: listings, lstat times, link targets and the bytes of files whose time is not the delivery's. Moves the user's files into one folder beside the engine and removes a copy through os and shutil. Reads no config key, environment variable or settings file, and starts no program.",
-      "keys": [],
-      "edges": []
-    },
     "scripts/hooks/dialect-guard.sh": {
       "source": "scripts/hooks/dialect-guard.sh",
       "sha256": "1f11608bc4ee85f825a44997bec5b2ac261189e5e8448eceb26ef0afbee4a67a",
@@ -17926,6 +17919,13 @@
       "source": "scripts/lib/terminal_keep_alive.py",
       "sha256": "56ed1bbfa312eff5f4abc6ef92d5839045507f61ec6a28b706190c11cfc52b95",
       "evidence": "Standard-library imports. The terminal stall monitor passes its own session transcript, clock and state. The hook classifier reads the pending marker and a bounded tail of Claude Code's session transcript named in the native hook payload. Diagnostic rendering reads only bounded monitor state. No orchestration key or subprocess.",
+      "keys": [],
+      "edges": []
+    },
+    "scripts/lib/old_engines.py": {
+      "source": "scripts/lib/old_engines.py",
+      "sha256": "e10371ec4cb775ca0e3a475866202d16182b456775c4b1b709a3b2b008509c81",
+      "evidence": "Reviewed 2026-12-31: the whole module. Reads only the engine folder the reaper passes and the engine.previous.<uuid4> folders beside it: listings, lstat times, link targets and the bytes of files whose time is not the delivery's. Moves the user's files into one folder beside the engine and removes a copy through os and shutil. Reads no config key, environment variable or settings file, and starts no program.",
       "keys": [],
       "edges": []
     }

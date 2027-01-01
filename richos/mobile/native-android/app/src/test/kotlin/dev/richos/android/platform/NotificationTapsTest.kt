@@ -83,6 +83,8 @@ class NotificationTapsTest {
         val target = NotificationTarget(null, ref(t2), ref("r2"))
         assertEquals(NotificationTaps.Step.Wait, NotificationTaps.step(AppState.of(Session(), emptyList(), null, null), target, 0))
         assertEquals(NotificationTaps.Step.Select(t2), NotificationTaps.step(state(t1, mapOf(t1 to listOf(rich("r1", t1)))), target, 0))
+        val list = state(t2, emptyMap()).copy(chats = dev.richos.android.core.Chats(enabled = true, list = true))
+        assertEquals(NotificationTaps.Step.Select(t2), NotificationTaps.step(list, target, 0))
         assertEquals(NotificationTaps.Step.Wait, NotificationTaps.step(state(t2, emptyMap(), live = false), target, 0))
         assertEquals(NotificationTaps.Step.Open("r2", t2), NotificationTaps.step(state(t2, mapOf(t2 to listOf(me("m1", t2), rich("r2", t2)))), target, 0))
     }

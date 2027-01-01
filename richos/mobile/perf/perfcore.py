@@ -78,6 +78,12 @@ class LimitNotSet(Exception):
     """A standard's limit is still a placeholder: the judgment refuses instead of guessing."""
 
 
+def phone_start_budget(cold, warm):
+    """A physical start spends one attempt even if its timing is lost."""
+    if not (0 <= cold <= COLD_STARTS and 0 <= warm <= COLD_STARTS):
+        raise Refused(f"A phone run allows at most {COLD_STARTS} cold starts and {COLD_STARTS} warm returns, including untimed attempts.")
+
+
 def cold_verdict(platform, starts_ms, total=COLD_STARTS):
     return series_verdict("cold", platform, starts_ms, total)
 
@@ -148,6 +154,13 @@ def standard_line(label, v):
     return f"{label} {v['verdict']}: {v['why']} (starts, ms: {times})"
 
 
+def note_missing_blank_check(record):
+    if "coldBlank" not in record["metrics"]:
+        why = "The blank-screen check was not done on the phone."
+        record["phases"]["cold-blank"] = why
+        record["notMeasured"].append({"what": "coldBlank", "why": why})
+
+
 def standard_report(platform, record_data):
     """The two §104 verdict lines every perf run prints: PASS, FAIL, or no verdict with the exact reason."""
     lines = []
@@ -159,6 +172,9 @@ def standard_report(platform, record_data):
             lines.append(f"§104 {label}: no verdict: {e}")
         else:
             lines.append("§104 " + standard_line(label, v))
+    for gap in record_data.get("notMeasured", []):
+        if gap.get("what") == "coldBlank":
+            lines.append(gap["why"])
     return lines
 
 

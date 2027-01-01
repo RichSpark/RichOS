@@ -122,7 +122,10 @@ object NotificationTaps {
 
     fun step(state: AppState, target: NotificationTarget, olderAsked: Int, previewShown: Boolean = false): Step {
         val threadId = target.threadId(state) ?: return Step.Wait
-        if (state.selectedThreadId != threadId) return Step.Select(threadId)
+        if (state.chats.list || state.selectedThreadId != threadId) return Step.Select(threadId)
+        state.chats.job?.takeIf { it.threadId == threadId }?.okay?.let {
+            if (NotificationTarget.reference(it.id) == target.event) return Step.Open("okay:" + it.id, threadId)
+        }
         target.messageId(state)?.let { return Step.Open(it, threadId) }
         if (target.text != null && !previewShown) return Step.ShowPreview(threadId, target.event, target.text)
         // Only once the live stream has delivered the newest rows is "not loaded" a reason to look back.

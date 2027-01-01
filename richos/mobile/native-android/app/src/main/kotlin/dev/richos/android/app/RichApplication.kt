@@ -17,6 +17,7 @@ import dev.richos.android.platform.PreviewKeys
 import dev.richos.android.platform.Replies
 import java.lang.ref.WeakReference
 import dev.richos.android.core.RichCore
+import dev.richos.android.core.Ports
 import dev.richos.android.core.CoreError
 import dev.richos.android.core.UpdateChecker
 import dev.richos.android.core.UpdateClient
@@ -25,13 +26,14 @@ import dev.richos.android.BuildConfig
 import android.os.Build
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import dev.richos.android.platform.HttpsMac
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -42,6 +44,7 @@ import kotlinx.coroutines.launch
  */
 class RichApplication : Application() {
     private val scope = MainScope()
+    private val firstScreen = CompletableDeferred<Unit>()
 
     /** The process's scope, for work that outlives an activity (a share finishing after it closed). */
     val appScope: kotlinx.coroutines.CoroutineScope get() = scope
@@ -70,7 +73,7 @@ class RichApplication : Application() {
      */
     private var started = 0
 
-    /** The live connection's owner; null until the production core has opened, and in a dev world. */
+    /** The live connection's owner; null until the first screen, and in a dev world. */
     @Volatile
     var owner: ConnectionOwner? = null
         private set
@@ -83,7 +86,7 @@ class RichApplication : Application() {
     @Volatile
     private var microphone: MicRecorder? = null
 
-    /** The hosted update notice (core `UpdateChecker`); null until the core has opened, and in a development world. */
+    /** The hosted update notice (core `UpdateChecker`); null until the first screen, and in a development world. */
     private var updates: UpdateChecker? = null
 
     /** Its checks while the app is on screen: at once, then every minute. Never while nothing is on screen. */
@@ -98,6 +101,46 @@ class RichApplication : Application() {
     private fun stopUpdateChecks() {
         updateChecks?.cancel()
         updateChecks = null
+    }
+
+    private suspend fun startServices(core: RichCore, ports: Ports, wire: HttpsMac, platform: FcmPlatform) {
+        // A process a push started has nothing on screen: no stream until an activity starts.
+        val connection = ConnectionOwner(core, MacApi(ports.http, ports.keys), wire, foreground = started > 0,
+            onStorageFailure = { store.reportStorageFailure() })
+        owner = connection
+        scope.launch { connection.run() }
+        scope.launch { platform.reconcileOnConnection(core.states) { started > 0 } }
+        // The network came back: reconnect now, not at the end of a back-off.
+        // And whether Tailscale's tunnel is up, from the same OS callback (D05). And a
+        // new default network with the old one never reported lost: reopen the stream.
+        NetworkWake.register(this, changed = { connection.networkChanged(it) }, tunnel = { connection.tunnelChanged(it) },
+            switched = { connection.networkSwitched() })
+        // The update notice (richos/mobile/service/README.md "Targets"): the saved policy
+        // shows at once, before any network; the service is asked while the app is on
+        // screen. Only a change reaches the core. Release builds only (the Play app and
+        // its test copy): a development build is no Play release, and its unit tests
+        // must never reach the public service.
+        if (!BuildConfig.DEBUG) {
+            val checker = UpdateChecker(
+                http = wire,
+                cache = UpdateCacheFile(File(filesDir, "core/update-policy.json")),
+                clock = { System.currentTimeMillis() },
+                client = UpdateClient(packageName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toString(), Build.VERSION.SDK_INT),
+            ) { policy ->
+                val now = core.state
+                if (now.update != policy.notice || now.voicePaused != policy.voicePaused) {
+                    try { core.dispatch(policy) } catch (_: CoreError) { } catch (_: IOException) { store.reportStorageFailure() }
+                }
+            }
+            updates = checker
+            store.updates = checker
+            scope.launch { checker.open() }
+            // A recording in progress holds a notice that does not block.
+            scope.launch { core.states.map { it.voice != null }.distinctUntilChanged().collect { checker.setBusy(it) } }
+            startUpdateChecks()
+        }
+        val notifications = core.state.notifications
+        platform.reconcile(notifications.status, notifications.previews) { started > 0 }
     }
 
     override fun onCreate() {
@@ -130,57 +173,24 @@ class RichApplication : Application() {
             }
             val ports = AppPorts.create(this, wire, recorder, platform, picker)
             store.open {
-                RichCore.open(ports).also { core ->
+                // Read the outbox, session and history in one trip off the UI thread.
+                // The core has no observers until AppStore publishes it back on Main.
+                withContext(Dispatchers.IO) { RichCore.open(ports) }.also { core ->
                     // The core mirrors the OS's microphone answer; a revoke in Settings is seen here.
-                    // No activity yet, so whether Android would ask again is read when one starts.
+                    // Whether Android would ask again is checked by the activity.
                     mirrored(recorder.granted(), canAsk = false, core.state.microphone, core.state.microphoneCanAsk)?.let { (p, ask) ->
                         core.dispatch(Action.MicrophonePermission(p, ask))
                     }
-                    // A process a push started has nothing on screen: no stream until an activity starts.
-                    val connection = ConnectionOwner(core, MacApi(ports.http, ports.keys), wire, foreground = started > 0,
-                        onStorageFailure = { store.reportStorageFailure() })
-                    owner = connection
-                    scope.launch { connection.run() }
-                    scope.launch { platform.reconcileOnConnection(core.states) { started > 0 } }
-                    // The network came back: reconnect now, not at the end of a back-off.
-                    // And whether Tailscale's tunnel is up, from the same OS callback (D05). And a
-                    // new default network with the old one never reported lost: reopen the stream.
-                    NetworkWake.register(this, changed = { connection.networkChanged(it) }, tunnel = { connection.tunnelChanged(it) },
-                        switched = { connection.networkSwitched() })
-                    // The update notice (richos/mobile/service/README.md "Targets"): the saved policy
-                    // shows at once, before any network; the service is asked while the app is on
-                    // screen. Only a change reaches the core. Release builds only (the Play app and
-                    // its test copy): a development build is no Play release, and its unit tests
-                    // must never reach the public service.
-                    if (!BuildConfig.DEBUG) {
-                        val checker = UpdateChecker(
-                            http = wire,
-                            cache = UpdateCacheFile(File(filesDir, "core/update-policy.json")),
-                            clock = { System.currentTimeMillis() },
-                            client = UpdateClient(packageName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toString(), Build.VERSION.SDK_INT),
-                        ) { policy ->
-                            val now = core.state
-                            if (now.update != policy.notice || now.voicePaused != policy.voicePaused) {
-                                try { core.dispatch(policy) } catch (_: CoreError) { } catch (_: IOException) { store.reportStorageFailure() }
-                            }
-                        }
-                        updates = checker
-                        store.updates = checker
-                        scope.launch { checker.open() }
-                        // A recording in progress holds a notice that does not block.
-                        scope.launch { core.states.map { it.voice != null }.distinctUntilChanged().collect { checker.setBusy(it) } }
-                        startUpdateChecks()
+                    scope.launch(Dispatchers.Main) {
+                        // Let the saved screen draw before starting the stream, push and update checks.
+                        // A push alone needs no stream. Its token handover uses the local core.
+                        firstScreen.await()
+                        push = platform
+                        startServices(core, ports, wire, platform)
                     }
                 }
             }
-            push = platform
             microphone = recorder
-            // A push token that changed while nothing was listening is handed to the Mac now, and
-            // the OS's notification answer is mirrored (platform/Notifications.kt, reconcile).
-            scope.launch {
-                val opened = store.states.filterNotNull().first()
-                platform.reconcile(opened.notifications.status, opened.notifications.previews) { started > 0 }
-            }
         }
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
@@ -189,6 +199,8 @@ class RichApplication : Application() {
                 // meanwhile (the microphone-off card goes once it is allowed, D03).
                 override fun onActivityStarted(activity: Activity) {
                     started++
+                    // A share has its own activity and does not report the chat screen's draw.
+                    if (activity !is MainActivity) firstScreen.complete(Unit)
                     owner?.foregrounded()
                     startUpdateChecks()
                     val now = store.states.value ?: return
@@ -205,10 +217,16 @@ class RichApplication : Application() {
                     if (foreground?.get() === activity) foreground = null
                 }
 
-                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    if (activity is MainActivity && !firstScreen.isCompleted) {
+                        activity.fullyDrawnReporter.addOnReportDrawnListener { firstScreen.complete(Unit) }
+                    }
+                }
                 // The last activity left the screen: close the stream and stop retrying. A rotation
                 // stops and restarts the activity at once; that is not leaving.
                 override fun onActivityStopped(activity: Activity) {
+                    // Leaving before the first draw must not strand initialization.
+                    if (activity is MainActivity) firstScreen.complete(Unit)
                     started = (started - 1).coerceAtLeast(0)
                     if (started == 0 && !activity.isChangingConfigurations) {
                         owner?.backgrounded()

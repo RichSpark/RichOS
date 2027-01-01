@@ -475,10 +475,15 @@ object Replies {
         // The words ride on the tap only when they are the reply's (not the generic line), so it can open on them.
         val open = openIntent(context, target?.copy(text = text.takeIf { it != NotificationPreview.GENERIC }))
         val tap = open?.let { PendingIntent.getActivity(context, id, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
+        val state = (context.applicationContext as? RichApplication)?.store?.states?.value
+        val company = if (state != null && state.notifications.previews && text != NotificationPreview.GENERIC) {
+            val chat = target?.threadId(state)
+            state.threads.find { it.id == chat }?.company
+        } else null
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(SMALL_ICON)
             .setColor(ACCENT)
-            .setContentTitle("Rich")
+            .setContentTitle(company?.let { "Rich · $it" } ?: "Rich")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

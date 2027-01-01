@@ -75,7 +75,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
     }
 
     /** Ordered by when the user pressed send — the only order that means anything on the phone. */
-    fun all(): List<OutboxItem> = items.sortedBy { it.queuedAt }
+    fun all(): List<OutboxItem> = items.sortedWith(compareByDescending<OutboxItem> { it.kind == "job_stop" }.thenBy { it.queuedAt }.thenByDescending { it.startCompany != null })
 
     fun isEmpty(): Boolean = items.isEmpty()
 
@@ -141,6 +141,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
                 try {
                     fun admit(item: OutboxItem): Boolean =
                         if (visible.value) true
+                        else if (item.jobId != null) false
                         else if (!reserved.allowed || expired || backgroundRequests >= COMPLETION_MESSAGES ||
                             completionBytes(item) > COMPLETION_BYTES - backgroundBytes) false
                         else {
@@ -162,7 +163,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
                      */
                     suspend fun goesAgain(failed: OutboxItem, failure: TransportFailure): Boolean {
                         if (visible.value || failure.reason in DEFERRALS) return false
-                        if (failed.kind == "answer" || failed.kind == "question_seen") return false
+                        if (failed.jobId != null || failed.kind == "answer" || failed.kind == "question_seen") return false
                         // The bound is opened by [deadline] on the hiding it is about to be handed;
                         // let it run once rather than read a bound that has not been set yet. If it
                         // still has not, the message waits as before: never a retry without a bound.

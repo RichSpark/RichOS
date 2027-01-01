@@ -90,6 +90,13 @@ import dev.richos.android.ui.model.Waves
  */
 @Composable
 fun MessageRow(message: Message, tail: Boolean, onEvent: (UiEvent) -> Unit, modifier: Modifier = Modifier) {
+    if (message.okay != null || message.answered != null) {
+        Box(modifier.fillMaxWidth(.92f).padding(vertical = 4.dp)) {
+            message.okay?.let { OkayCard(it, message.preview, message.pendingOkay, onEvent) }
+            message.answered?.let { AnswerRow(it, message.answeredTitle) }
+        }
+        return
+    }
     val mine = message.speaker == Speaker.ME
     val body = message.body
     val full = body is Body.Question || body is Body.Voice || body is Body.Album || body is Body.File || message.files.isNotEmpty()
@@ -192,7 +199,8 @@ private fun TextBubble(message: Message, body: Body.Text, modifier: Modifier, on
                     .semantics { contentDescription = "Rich is replying" },
                 verticalAlignment = Alignment.CenterVertically,
             ) { ThinkingDots() }
-            message.streaming -> StreamingText(body.text, style)
+            !mine && body.text.isNotEmpty() -> RichWords(body.text, style, message.streaming, message.unfinished)
+            message.streaming -> StreamingText(androidx.compose.ui.text.AnnotatedString(body.text), style)
             // Still, and plainly unfinished: the ellipsis stands where the caret was. No time, which
             // belongs to a finished message; the Mac's row replaces this once the stream is back.
             message.unfinished -> BasicText(body.text.trimEnd() + "…", style = style)
@@ -207,7 +215,7 @@ private fun TextBubble(message: Message, body: Body.Text, modifier: Modifier, on
 
 /** Words land as they come, with a gold caret at the end that blinks once a second. */
 @Composable
-private fun StreamingText(text: String, style: androidx.compose.ui.text.TextStyle) {
+internal fun StreamingText(text: androidx.compose.ui.text.AnnotatedString, style: androidx.compose.ui.text.TextStyle) {
     val signal = Rich.colors.signal
     val blink by rememberInfiniteTransition(label = "caret").animateFloat(
         1f, 0f,

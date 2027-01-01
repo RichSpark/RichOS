@@ -1,5 +1,10 @@
 package dev.richos.android.ui.model
 
+import dev.richos.android.core.Okay
+import dev.richos.android.core.Answered
+import dev.richos.android.core.chatJob
+import dev.richos.android.core.missingHistory
+
 import androidx.compose.runtime.Immutable
 import dev.richos.android.core.AppState
 import dev.richos.android.core.AttachNotice as CoreAttachNotice
@@ -115,7 +120,7 @@ data class ScreenModel(
 ) {
     val historyEdge: HistoryEdge get() = history ?: when {
         app.loadingOlder -> HistoryEdge.LOADING_OLDER
-        app.olderAvailable -> HistoryEdge.MORE_AVAILABLE
+        app.olderAvailable || app.missingHistory -> HistoryEdge.MORE_AVAILABLE
         else -> HistoryEdge.BEGINNING
     }
     /** The reply opened from a notification (core `focusMessageId`), which glows once. */
@@ -295,16 +300,15 @@ data class ScreenModel(
             else -> ConnectionNotice.NONE
         }
 
-    /**
-     * The "Waiting to send" card: core's last send pass left messages waiting for a retryable
-     * reason (the Mac out of reach, a fault, too many requests). Its count is core's; the card
-     * offers Try now, which is core's `retry`.
-     */
+    /** An offline chat can have queued messages before the first send attempt. */
     val waitingToSend: Int?
         get() {
-            val report = app.lastSend ?: return null
-            val waiting = app.outbox.count { it.state == OutboxState.WAITING }
-            return if (report.reason != null && report.reason in RETRYABLE && waiting > 0) waiting else null
+            val away = app.chats.enabled && !app.online
+            if (!away && app.lastSend?.reason !in RETRYABLE) return null
+            return app.outbox.count {
+                it.threadId == app.selectedThreadId && it.state == OutboxState.WAITING &&
+                    (it.kind == "text" || it.kind == "attachments" || it.kind == "voice")
+            }.takeIf { it > 0 }
         }
 
     /** Why the composer takes nothing, or null. Derived from the notice, never decided here. */
@@ -324,7 +328,10 @@ data class ScreenModel(
     val thread: List<Message>
         get() {
             val lines = app.transcript
+            val job = app.chatJob
             val rows = lines.filterIsInstance<Line.Mac>().flatMap { bubbles(it.row, it.clientId, it.echo) }
+                .filterNot { "jobs" in app.capabilities && it.speaker == Speaker.RICH &&
+                    (it.body as? Body.Text)?.text == "Started. Your Mac may ask you to approve it first." }
             val mine = lines.flatMap { line ->
                 when (line) {
                     is Line.Accepted -> acceptedBubbles(line.message)
@@ -332,7 +339,20 @@ data class ScreenModel(
                     is Line.Mac -> emptyList()
                 }
             }
-            val folded = withFilesUnderWords(rows)
+            val folded = withFilesUnderWords(rows).toMutableList()
+            job?.answered?.let { answer ->
+                val next = app.messages.firstOrNull { it.createdAt.orEmpty() > answer.at }
+                val index = folded.indexOfFirst { it.id == next?.id }.takeIf { it >= 0 } ?: folded.size
+                folded.add(index, Message("answer:" + answer.id, Speaker.RICH, Body.Text(""), "", answered = answer, answeredTitle = app.chats.answeredTitle))
+            }
+            job?.okay?.let { card ->
+                folded += Message("okay:" + card.id, Speaker.RICH, Body.Text(""), "", okay = card,
+                    pendingOkay = app.outbox.any { it.okayId == card.id }, preview = app.previews["okay_" + card.id])
+            }
+            job?.question?.takeIf { job.state == "question" }?.let { question ->
+                if (rows.none { (it.body as? Body.Question)?.card?.state == "open" || (it.body as? Body.Text)?.text == question })
+                    folded += Message("question:" + job.id, Speaker.RICH, Body.Text(question), "")
+            }
             if (extra.isEmpty()) return folded + mine
             val at = extraAfter?.let { id -> folded.indexOfFirst { it.id == id } + 1 }?.takeIf { it > 0 } ?: folded.size
             return folded.take(at) + extra + folded.drop(at) + mine
@@ -411,7 +431,7 @@ data class ScreenModel(
                 speaker = Speaker.RICH,
                 body = Body.Text(""),
                 time = TimeLabels.row(row.createdAt, nowMs, zone),
-                files = listOf(RichFileCard(file, app.fileFetches[file.id])),
+                files = listOf(RichFileCard(file, app.fileFetches[file.id], app.previews[file.id])),
             )
         }
         val question = row.question?.takeIf { "questions" in app.capabilities }
@@ -574,11 +594,16 @@ data class Message(
     val refusal: String? = null,
     /** The files Rich attached, drawn under his words in this bubble (round 36 screen 3). */
     val files: List<RichFileCard> = emptyList(),
+    val okay: Okay? = null,
+    val answered: Answered? = null,
+    val answeredTitle: String? = null,
+    val preview: String? = null,
+    val pendingOkay: Boolean = false,
 )
 
 /** One file Rich attached, and where it stands on this phone (core `fileFetches`), or null if never tapped. */
 @Immutable
-data class RichFileCard(val file: RichFile, val fetch: FileFetch?)
+data class RichFileCard(val file: RichFile, val fetch: FileFetch?, val preview: String? = null)
 
 enum class HistoryEdge { MORE_AVAILABLE, LOADING_OLDER, BEGINNING }
 
@@ -697,6 +722,7 @@ data class ShadeNotification(val preview: String?)
 /** Presentation formatting of times; no clock decides anything here. */
 object TimeLabels {
     private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val DAY = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
     /** A pending message: "Now" for its first minute, then its time. */
     fun pending(queuedAtIso: String, nowMs: Long?, zone: ZoneId = ZoneId.systemDefault()): String {
@@ -705,17 +731,14 @@ object TimeLabels {
         return Instant.ofEpochMilli(at).atZone(zone).toLocalTime().format(CLOCK)
     }
 
-    /** A row's time: "8:02 AM" today, "Yesterday 6:10 PM", else "Sep 20 6:10 PM" (round 12's forms). */
-    fun row(createdAtIso: String?, nowMs: Long?, zone: ZoneId = ZoneId.systemDefault()): String {
+    /** A row's time: "8:02 AM" today, "Yesterday 6:10 PM", else "Sep 20 6:10 PM". Chats omits the clock on past days. */
+    fun row(createdAtIso: String?, nowMs: Long?, zone: ZoneId = ZoneId.systemDefault(), compact: Boolean = false): String {
         val at = createdAtIso?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return ""
         val local = at.atZone(zone)
-        val clock = local.toLocalTime().format(CLOCK)
-        val today = Instant.ofEpochMilli(nowMs ?: return clock).atZone(zone).toLocalDate()
-        return when (local.toLocalDate()) {
-            today -> clock
-            today.minusDays(1) -> "Yesterday $clock"
-            else -> local.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) + " " + clock
-        }
+        val today = nowMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        if (today == null || local.toLocalDate() == today) return local.format(CLOCK)
+        val day = if (local.toLocalDate() == today.minusDays(1)) "Yesterday" else local.format(DAY)
+        return if (compact) day else "$day ${local.format(CLOCK)}"
     }
 
     /** `M:SS.t`, tenths ticking (round 12 `fmtTimer`). */

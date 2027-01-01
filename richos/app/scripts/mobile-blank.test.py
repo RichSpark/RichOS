@@ -370,10 +370,12 @@ def _():
     assert m["verdict"] == "FAIL" and m["recordingsKept"] is False and m["overLimit"][0]["worstMs"] == 600.0, m
 
 
-@case("perf.py android: --blank-starts defaults to a series, a cold run includes the blank check, 0 skips it")
+@case("perf.py android: blank launches default to ten on emulators and zero on phones")
 def _():
     base = ["android", "--adb", "/fake/adb", "--serial", "P", "--kind", "physical"]
-    assert perf.parse_args(base).blank_starts == 10
+    assert perf.parse_args(base).blank_starts == 0
+    assert perf.parse_args(base[:-1] + ["emulator"]).blank_starts == 10
+    assert perf.parse_args(base + ["--blank-starts", "3"]).blank_starts == 3
     assert perf.parse_args(base + ["--blank-starts", "0"]).blank_starts == 0
     with open(os.path.join(PERF, "perf.py")) as f:
         text = f.read()

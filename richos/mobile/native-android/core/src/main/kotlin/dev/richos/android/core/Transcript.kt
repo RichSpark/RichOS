@@ -46,7 +46,7 @@ object Transcript {
         val settled = accepted + state.echoes.map { it.clientId }
         // A message the Mac accepted is never drawn twice, even when its outbox item survived a
         // crash between the acceptance being recorded and the item's removal.
-        val pending = state.outbox.filter { (thread == null || it.threadId == thread) && it.clientId !in settled }
+        val pending = state.outbox.filter { it.jobId == null && (thread == null || it.threadId == thread) && it.clientId !in settled }
         val early = Echoes.provisional(state.messages, echoes.keys, pending)
         return state.messages.map { row -> Line.Mac(row, echoes[row.id]?.clientId ?: early[row.id], echoes[row.id]) } +
             state.sent.map { Line.Accepted(it) } +
