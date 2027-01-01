@@ -35,7 +35,12 @@ extension ChatWindow {
                if index < overlap && keep.contains(row.id) { return false }
                // A live ID is never a position. The live span must fit exactly
                // between a known page start and this shared row on the new page.
-               if row.isPage == false { return messages[0].pageCursor == cursor - overlap }
+               if row.isPage == false {
+                   // The Mac puts a file below its reply even if it arrived first.
+                   // Only the page can place that card, never the live order.
+                   if row.author == .rich && (row.richFile != nil || row.text.isEmpty) { return false }
+                   return messages[0].pageCursor == cursor - overlap
+               }
                return row.cursor == cursor - overlap + index
            }) {
             for index in 0..<overlap {
@@ -109,8 +114,11 @@ extension ConversationReducer {
                 if rows.isEmpty { return }
             }
             var window = s.book?.windows[id] ?? ChatWindow()
+            // Even if the shared row cannot prove the order, the reader can
+            // find their place again through the normal backfill on opening.
+            let overlaps = window.anchor != nil && recent.more && window.messages.contains { $0.id == rows.first?.id }
             window.prepareForPage(rows, more: recent.more)
-            if let anchor = window.anchor, !window.messages.contains(where: { $0.lineID == anchor.messageID }) {
+            if !overlaps, let anchor = window.anchor, !window.messages.contains(where: { $0.lineID == anchor.messageID }) {
                 window.anchor = nil
                 window.following = true
             }
@@ -191,10 +199,10 @@ extension ConversationReducer {
             if s.reply != nil { s.book?.loaded.remove(old) }
             var held = s.window
             if held.following {
-                // A local draft keeps the same stream. On return there is no new hello
-                // to supply a page boundary if all 30 newest rows arrived live.
+                // A local draft keeps this stream. Offline switches can also
+                // resume it with just the tail, without a new page boundary.
                 var start = max(0, held.messages.count - 30)
-                if local, old == s.mac?.threadID {
+                if old == s.mac?.threadID, local || s.connectionNotice == .phoneOffline {
                     while start > 0 && held.messages[start].pageCursor == nil { start -= 1 }
                 }
                 let tail = Set(held.messages[start...].map(\.id))
