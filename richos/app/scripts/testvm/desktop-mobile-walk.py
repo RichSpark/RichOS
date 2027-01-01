@@ -173,9 +173,13 @@ class Walk(adopt.Walk):
 
     @staticmethod
     def same_six(words, text):
-        """All six words, in order, in the text the Mac draws."""
-        positions = [text.find(w) for w in words]
-        return len(words) == 6 and all(p >= 0 for p in positions) and positions == sorted(positions)
+        """All six words, in order, in the text the Mac draws. A word can come twice, so each is looked for after the one before."""
+        at = 0
+        for w in words:
+            at = text.find(w, at) + len(w) if text.find(w, at) >= 0 else -1
+            if at < 0:
+                return False
+        return len(words) == 6
 
     def press_mac(self, title):
         end = time.monotonic() + 40

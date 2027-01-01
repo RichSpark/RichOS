@@ -2275,6 +2275,10 @@ t "connect-folder: no walk presses the Connected folders row as a menu item or k
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/connect-folder.test.py" >"$TMP/connect-folder.log" 2>&1; ok $? "$(cat "$TMP/connect-folder.log")"
 t_done
 
+t "desktop-mobile-walk: six pairing words with one that comes twice match, another order does not"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/desktop-mobile-walk.test.py" >"$TMP/desktop-mobile-walk.log" 2>&1; ok $? "$(cat "$TMP/desktop-mobile-walk.log")"
+t_done
+
 t "start-freeze-walk: one frozen start fails the walk, and a walk whose starts showed no opening is no pass"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/start-freeze-walk.test.py" >"$TMP/start-freeze-walk.log" 2>&1; ok $? "$(cat "$TMP/start-freeze-walk.log")"
 t_done
