@@ -3106,8 +3106,11 @@ impl WorkHost {
 
     /// **He chose "Quit and stop the work"** (§7.4a): every open job records his Stop, exactly
     /// as the Stop button records it ([`Self::stop_assignment_and_front_desk`]): his Stop on
-    /// the record, its questions closed, its answers discarded and Stu told. This is what he
-    /// did, not host inference, so it stands with 2002ec31b. The commands are not stopped here:
+    /// the record, its questions closed and its answers discarded. Stu is sent nothing: the quit
+    /// ends his session and all he runs, so the message could only reach him at the next launch.
+    /// There it cost him a turn, and his report "stopped" came into the very message with which
+    /// the user asked to go on. This is what he did, not host inference, so it stands with
+    /// 2002ec31b. The commands are not stopped here:
     /// the quit path ends every lease and its commands right after. Called only on his
     /// confirmed quit; an ordinary quit and a crash record nothing, and the job resumes.
     /// Returns how many jobs it stopped and why any could not be.
@@ -3149,19 +3152,7 @@ impl WorkHost {
             "The user stopped this assignment",
             false,
         )?;
-        crate::question_work::discard(&self.state, entity, thread, &record.obligation_id)?;
-        let scope = crate::status_tools::StatusToolScope {
-            version: 1,
-            state_root: self.state.clone(),
-            entity_id: entity.into(),
-            thread_id: thread.into(),
-        };
-        crate::session_tools::observe_user_stop(
-            &scope,
-            &record.id,
-            &record.obligation_id,
-            stopped.user_stop_requested_at_ms.unwrap(),
-        )
+        crate::question_work::discard(&self.state, entity, thread, &record.obligation_id)
     }
 
     /// Release old-engine work sessions while idle. The next queued message
