@@ -3939,6 +3939,7 @@ impl NativeClient {
             operation_cancel: Arc::clone(&self.operation_cancel),
             action_grants: self.action_grants.clone(),
             process_fence: self.child.fence(),
+            session_id: self.session_id.clone(),
             settle_workers_on_stop: self.settle_workers_on_stop,
             next_id: self.next_id.clone(),
             pending: Arc::clone(&self.pending),
@@ -4027,6 +4028,7 @@ impl NativeClient {
                 let lead=self.reader_state.lock().unwrap().lead.clone();
                 if let Some(lead)=lead {lead.began();}
             }
+            crate::lease_commands::LiveLeases::process().given_input(&self.session_id);
             if let Err(error) = Self::write_line(&self.stdin, &msg) {
                 self.current_prompt.lock().unwrap().retain(|pending| pending.command_uuid != command_uuid);
                 return Err(error);
@@ -4271,6 +4273,7 @@ pub struct NativeCancelHandle {
     operation_cancel: Arc<Mutex<OperationCancellation>>,
     action_grants: Vec<ActionGrant>,
     process_fence: crate::owned_process::ProcessFence,
+    session_id: String,
     settle_workers_on_stop: bool,
     next_id: Arc<AtomicI64>,
     /// The client's control-reply table, so a `stop_task` is answered the way every other
@@ -4357,6 +4360,7 @@ impl TurnCancel for NativeCancelHandle {
         }
         let message = json!({"type":"user", "uuid":id,
             "message":{"role":"user", "content":[{"type":"text", "text":text}]}});
+        crate::lease_commands::LiveLeases::process().given_input(&self.session_id);
         if let Err(error) = NativeClient::write_line(&self.stdin, &message) {
             self.current_prompt.lock().unwrap().retain(|pending| pending.command_uuid != id);
             return Err(error.to_string());
@@ -5728,6 +5732,26 @@ impl Cognition for NativeCognition {
 #[cfg(test)]
 pub(crate) mod native_driver_tests {
     use super::*;
+
+    /// Both ways a message reaches a lease make its commands count (`LiveLeases`).
+    #[test]
+    fn a_lease_counts_its_commands_from_the_first_message_it_is_given() {
+        let leases = crate::lease_commands::LiveLeases::process();
+        let script = write_script("counts-from-first-message", SILENT_AFTER_HANDSHAKE);
+        let client = NativeClient::spawn(&script, fixture_root(), &doctrine_fixture(), &skills_fixture()).unwrap();
+        let state = script.with_extension("lease.json");
+        for live in [false, true] {
+            leases.register(&client.session_id, &state);
+            assert!(!leases.counts(&client.session_id));
+            if live {
+                assert!(client.cancel_handle().send_input("live-input", "Carry on", Box::new(|_| {})).unwrap());
+            } else {
+                drop(client.enqueue_prompt("Hello", None).unwrap());
+            }
+            assert!(leases.counts(&client.session_id), "live: {live}");
+        }
+        leases.retire(&client.session_id);
+    }
 
     #[test]
     fn only_a_consumed_cancellation_can_replace_a_late_wake() {
