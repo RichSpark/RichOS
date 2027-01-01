@@ -73,7 +73,7 @@ public struct ChatBook: Codable, Equatable, Sendable {
         if let filter, !companies.contains(where: { $0.id == filter }) { self.filter = nil }
         if replacing { loaded.formIntersection(changed) }
         loaded.subtract(gone)
-        return due.intersection(frame.chats.filter { $0.state != "working" }.map(\.id)).intersection(newest)
+        return due.isEmpty ? [] : due.intersection(newest)
     }
 
     mutating func trim() {

@@ -629,7 +629,7 @@ extension PhoneChatsTests {
         var frame = try changed(s, minute: 33)
         frame.chats[0].state = "working"
         let started = Reducer.reduce(s, .chat(.changes(frame)))
-        #expect(!started.effects.contains(.loadRecent(id)))
+        #expect(started.effects.contains(.loadRecent(id)))
         var reply = StreamRow(id: "final", threadID: id, cursor: 13, role: "rich", text: "The own",
                               createdAt: frame.chats[0].last_at, complete: false)
         func page() -> Action { .chat(.recent(RecentChat(thread_id: id, messages: [reply], more: true))) }
@@ -701,7 +701,7 @@ extension PhoneChatsTests {
         act(.chat(.open("thr_lease")))
         act(.connected(at: 4))
         let hello = Reducer.reduce(s, .chat(.snapshot(["chats"], frame, "thr_lease", nil)))
-        #expect(!hello.effects.contains(.loadRecent(id)))
+        #expect(hello.effects.contains(.loadRecent(id)))
         s = hello.state
         var partial = page(id, through: 6)
         partial.messages[4].complete = false
@@ -817,5 +817,26 @@ extension PhoneChatsTests {
         #expect(!resumed.effects.contains(.loadRecent("thr_lease")))
         let current = Reducer.reduce(s, .connected(at: 3))
         #expect(!current.effects.contains(.loadRecent("thr_catalog")))
+    }
+}
+
+extension PhoneChatsTests {
+    @Test @MainActor func jobEndingWakesTheWaitingPageReader() async throws {
+        let s = try cached()
+        let mac = PageMac()
+        let identities = MemoryIdentityStore()
+        _ = await identities.signer(for: try #require(s.mac?.origin))
+        let network = NetworkEffects(transport: mac, stream: ScriptedStream([]), identities: identities)
+        let store = AppStore(state: s, runner: EffectRunner(storage: MemoryStorage(), handler: network))
+        var frame = try changed(s, minute: 43)
+        frame.chats[0].state = "working"
+        await store.apply(.chat(.changes(frame))).value
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(await mac.requests.isEmpty)
+        frame.chats[0].state = "new"
+        await store.apply(.chat(.changes(frame))).value
+        for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(await mac.requests.count == 1)
+        #expect(!store.state.needsRecent)
     }
 }

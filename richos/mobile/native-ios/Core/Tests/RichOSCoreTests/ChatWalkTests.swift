@@ -48,6 +48,7 @@ private final class ChatWalk {
     var reads = [String: Int](), budget = [String: Int]()
     var flight: (end: ContinuousClock.Instant, read: RecentPages.Read, lastAt: String?, result: Action)?
     var liveIssue: String?
+    var teamJob: String?
     var fail = false, trace = [String](), dropped: String?
     var random: WalkRandom
     let seed: Int, target: String, other: String, anchor: ReadingAnchor
@@ -69,7 +70,7 @@ private final class ChatWalk {
         phone = result.state
         if !phone.linkOpen { pages = RecentPages(); flight = nil }
         for effect in result.effects {
-            if case .loadRecent(let id) = effect, phone.linkOpen { pages.request(id, at: now) }
+            if case .loadRecent(let id) = effect, phone.linkOpen { pages.request(id, in: phone, at: now) }
         }
     }
     // The fake Mac drops at most one read and answers the others after 100 ms.
@@ -114,7 +115,7 @@ private final class ChatWalk {
         let last = mac[id]!.last { $0.kind == "text" }!
         return Chat(
             id: id, title: id, company_id: "north", last_at: Self.at(last.cursor),
-            state: last.complete ? "new" : "working", last_words: last.text)
+            state: last.complete && id != teamJob ? "new" : "working", last_words: last.text)
     }
     func card(_ id: String, _ n: Int, _ kind: Int) -> StreamRow {
         var item = Self.row(id, n)
@@ -233,6 +234,52 @@ private final class ChatWalk {
         return true
     }
 
+    // The job keeps the same badge across multiple answers. The phone loses
+    // its connection in the middle and must already have the finished words.
+    func longJob() throws -> Bool {
+        select(target)
+        advance(1_000)
+        fail = false
+        let id = other
+        teamJob = id
+        let before = reads[id, default: 0]
+        func append(complete: Bool) {
+            var row = Self.row(id, mac[id]!.count + 1)
+            row.complete = complete
+            mac[id]!.append(row)
+            message(row)
+            directory()
+        }
+        append(complete: true)
+        advance(20_000)
+        append(complete: true)
+        advance(20_000)
+        append(complete: false)
+        advance(19_999)
+        guard reads[id, default: 0] == before else { return false }
+        advance(201)
+        let unfinished = mac[id]!.count - 1
+        guard reads[id] == before + 1, phone.book?.loaded.contains(id) == false,
+              phone.book?.windows[id]?.messages.map(\.id) == mac[id]!.dropLast().map(\.id) else { return false }
+        mac[id]![unfinished].complete = true
+        message(mac[id]![unfinished])
+        advance(60_200)
+        guard phone.book?.loaded.contains(id) == true else { return false }
+        append(complete: true)
+        advance(61_000)
+        act(.connectionLost(at: 2))
+        let saved = try AppState(restoring: phone.persisted)
+        guard saved.book?.windows[id]?.messages.map(\.text) == mac[id]!.map(\.text),
+              reads[id] == before + 3 else { return false }
+        act(.connected(at: 3))
+        append(complete: true)
+        advance(500)
+        teamJob = nil
+        directory()
+        advance(500)
+        return reads[id] == before + 4 && phone.book?.windows[id]?.messages.last?.id == mac[id]!.last?.id
+    }
+
     func run() throws -> [String] {
         select(target)
         act(.compose(text: "draft \(seed)"))
@@ -334,6 +381,7 @@ private final class ChatWalk {
                 issues.append("share")
             }
         }
+        if seed.isMultiple(of: 16), try !longJob() { issues.append("long job") }
         if seed % 32 < 2 && !answerHeldCalls() { issues.append("held calls") }
         return issues
     }

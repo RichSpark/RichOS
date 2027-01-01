@@ -52,6 +52,9 @@ extension ConversationReducer {
             let rows = recent.messages.suffix(30).filter(\.complete).map(\.message)
             if !complete {
                 s.book?.loaded.remove(id)
+                if s.book?.entry(id)?.state == "working", s.book?.newest.contains(id) == true {
+                    refreshPages(s, [id], &effects)
+                }
                 if rows.isEmpty { return }
             }
             // A reader's older rows can stay only if the two pages meet. Otherwise

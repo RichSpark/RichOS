@@ -57,6 +57,7 @@ public final class AppStore {
     /// The delivery given up because the stream to the Mac was lost (`connectionLost`).
     @ObservationIgnored private var linkLostDelivery: String?
     @ObservationIgnored private var recentTask: Task<Void, Never>?
+    @ObservationIgnored private var pageWake: ContinuousClock.Instant?
     @ObservationIgnored private var pendingPages = RecentPages()
     @ObservationIgnored private var historyTask: Task<[Action], Never>?
     @ObservationIgnored private var historyGeneration = 0
@@ -383,6 +384,7 @@ public final class AppStore {
     }
 
     private func cancelPages() {
+        pageWake = nil
         pendingPages = RecentPages()
         recentTask?.cancel()
         recentTask = nil
@@ -391,13 +393,22 @@ public final class AppStore {
     /// One foreground read at a time. After one retry, wait for hello or opening the chat.
     private func requestPage(_ id: String) {
         guard foreground, state.linkOpen else { return }
-        pendingPages.request(id, at: .now)
+        pendingPages.request(id, in: state, at: .now)
+        // A job ending or another chat can come due before the sleeper wakes.
+        // Never interrupt a request that has already reached the Mac.
+        if let wake = pageWake, let next = pendingPages.next, next.deadline < wake {
+            recentTask?.cancel()
+            recentTask = nil
+            pageWake = nil
+        }
         guard recentTask == nil else { return }
         recentTask = Task { [self] in
             defer { if !Task.isCancelled { recentTask = nil } }
             while let read = pendingPages.next {
+                pageWake = read.deadline
                 do { try await Task.sleep(until: read.deadline, clock: .continuous) } catch { return }
                 guard foreground, state.linkOpen, !Task.isCancelled else { return }
+                pageWake = nil
                 guard pendingPages.begin(read, in: state) else { continue }
                 let lastAt = state.book?.entry(read.id)?.last_at
                 let actions = try? await runner.run([.loadRecent(read.id)], state: state)
@@ -731,20 +742,24 @@ public final class AppStore {
 
 }
 
-/// One pending read per chat. A burst replaces the deadline and a changed
-/// chat supersedes any retry. Both the store and the core walk supply time.
+/// One pending read per chat. Coalesce ordinary bursts. During a job keep
+/// the first deadline so that more words never postpone a read indefinitely.
 struct RecentPages {
     struct Read: Equatable {
         let id: String
         let deadline: ContinuousClock.Instant
         let retry: Bool
+        let working: Bool
     }
 
     private var pending: [String: Read] = [:]
     var next: Read? { pending.values.min { $0.deadline < $1.deadline } }
 
-    mutating func request(_ id: String, at now: ContinuousClock.Instant) {
-        pending[id] = Read(id: id, deadline: now + .milliseconds(250), retry: false)
+    mutating func request(_ id: String, in state: AppState, at now: ContinuousClock.Instant) {
+        let working = state.book?.entry(id)?.state == "working"
+        if working, pending[id]?.working == true { return }
+        let delay: Duration = working ? .seconds(60) : .milliseconds(250)
+        pending[id] = Read(id: id, deadline: now + delay, retry: false, working: working)
     }
 
     mutating func begin(_ read: Read, in state: AppState) -> Bool {
@@ -752,7 +767,7 @@ struct RecentPages {
         guard pending[id] == read else { return false }
         pending[id] = nil
         guard state.linkOpen, let book = state.book, book.canCreate, id != state.mac?.threadID,
-              !book.loaded.contains(id), book.entry(id)?.state != "working" else { return false }
+              !book.loaded.contains(id) else { return false }
         return book.newest.contains(id)
     }
 
@@ -763,7 +778,8 @@ struct RecentPages {
               state.book?.loaded.contains(id) == false else { return [] }
         guard case .chat(.retryRecent(let delay)) = actions.first else { return actions }
         if !read.retry, pending[id] == nil {
-            pending[id] = Read(id: id, deadline: now + .milliseconds(delay), retry: true)
+            let wait: Duration = read.working ? .seconds(60) : .milliseconds(delay)
+            pending[id] = Read(id: id, deadline: now + wait, retry: true, working: read.working)
         }
         return []
     }
