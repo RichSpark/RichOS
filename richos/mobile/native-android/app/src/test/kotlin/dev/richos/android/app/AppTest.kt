@@ -1,6 +1,8 @@
 package dev.richos.android.app
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ApplicationProvider
 import dev.richos.android.core.Action
@@ -119,5 +121,38 @@ class AppTest {
             assertEquals("a", outbox.read().single().clientId)
         }
         assertTrue(dir.deleteRecursively())
+    }
+}
+
+/** Stop the local read until the activity has tried to draw, then let it succeed or fail. */
+@RunWith(RobolectricTestRunner::class)
+class LaunchWindowTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun `the system icon stays until the local screen is ready`() = checkLaunch(failed = false)
+
+    @Test fun `a read error also releases the system launch window`() = checkLaunch(failed = true)
+
+    private fun checkLaunch(failed: Boolean) {
+        val app = ApplicationProvider.getApplicationContext<RichApplication>()
+        val store = AppStore(app.appScope)
+        org.robolectric.util.ReflectionHelpers.setField(app, "store\$delegate", lazyOf(store))
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val view = controller.get().window.decorView
+            compose.waitForIdle()
+            // dispatchOnPreDraw returns true when the framework must cancel drawing this frame.
+            assertTrue("Android must keep its own splash during the read", view.viewTreeObserver.dispatchOnPreDraw())
+            if (failed) {
+                store.open { throw java.io.IOException("Could not read saved chats") }
+            } else {
+                store.install(runBlocking { RichCore.open(AppPorts.create(app)) })
+            }
+            if (failed) compose.onNodeWithText("Could not read saved chats").assertExists()
+            else compose.onNodeWithTag("app").assertExists()
+            assertEquals(false, view.viewTreeObserver.dispatchOnPreDraw())
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 }

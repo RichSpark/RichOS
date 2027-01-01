@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewTreeObserver
 import dev.richos.android.design.FieldStore
 import dev.richos.android.design.Speckle
 import androidx.activity.compose.BackHandler
@@ -13,6 +14,7 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -203,11 +205,20 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 }
+            } else if (refusal != null) {
+                AppRoot(null, theme, problem = refusal)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Keep Android's own splash and icon mask until the local screen or read error
+                // replaces this branch. The connection starts only after the first draw.
+                DisposableEffect(Unit) {
+                    val view = window.decorView
+                    val hold = ViewTreeObserver.OnPreDrawListener { false }
+                    view.viewTreeObserver.addOnPreDrawListener(hold)
+                    onDispose { view.viewTreeObserver.removeOnPreDrawListener(hold) }
+                }
             } else {
-                // Keep the launch mark until local state is ready. No network or login gate.
-                if (refusal != null) AppRoot(null, theme, problem = refusal)
-                else dev.richos.android.design.RichTheme(theme) {
-                    // Match Android's 160 dp masked launcher icon, including its contrasting ground.
+                // Android 10 and 11 only supply the window background.
+                dev.richos.android.design.RichTheme(theme) {
                     val icon = remember { getDrawable(applicationInfo.icon)!! }
                     Box(Modifier.fillMaxSize().background(dev.richos.android.design.Rich.colors.ground),
                         contentAlignment = Alignment.Center) {
