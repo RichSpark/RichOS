@@ -20,8 +20,8 @@
 //! unaffected by it.
 
 use super::rows::{event_from_live, opens_a_row};
-use richos_core::live::{LiveEvent, LiveObserver, EVENT_CEO_MESSAGE};
-use std::collections::VecDeque;
+use richos_core::live::{LiveEvent, LiveObserver, TurnStatus, EVENT_CEO_MESSAGE};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -86,13 +86,15 @@ struct HubState {
     /// `recent.len()` of them, so this number names a position in the stream that stays true after
     /// the buffer rolls: the first retained frame is number `published - recent.len()`.
     published: u64,
+    /// The texts already closed in turns still running ([`PhoneHub::finished_texts`]).
+    finished: HashSet<String>,
 }
 
 impl PhoneHub {
     pub fn new() -> Arc<Self> {
         let (tx, _rx) = broadcast::channel(BROADCAST_DEPTH);
         Arc::new(PhoneHub {
-            state: Mutex::new(HubState { cursor: 0, recent: VecDeque::new(), live: false, published: 0 }),
+            state: Mutex::new(HubState { cursor: 0, recent: VecDeque::new(), live: false, published: 0, finished: HashSet::new() }),
             tx,
         })
     }
@@ -124,6 +126,14 @@ impl PhoneHub {
         if rows > state.cursor {
             state.cursor = rows;
         }
+    }
+
+    /// The texts of running turns whose completion has gone out, or is about to. The projection
+    /// cannot tell them from the text still being written. A page reads this BEFORE the
+    /// conversation ([`super::rows::page_rows`]): a text it does not find here gets its
+    /// completion later, on the stream that follows the page.
+    pub fn finished_texts(&self) -> HashSet<String> {
+        self.state.lock().unwrap().finished.clone()
     }
 
     pub fn cursor_now(&self) -> u64 {
@@ -370,6 +380,18 @@ impl PhoneLiveEmitter {
 
 impl LiveObserver for PhoneLiveEmitter {
     fn on_live_event(&self, event: &LiveEvent) {
+        // Kept whether or not a phone is connected: one can connect in the middle of a turn.
+        match event {
+            LiveEvent::MessageCompleted { message_id, .. } => {
+                self.hub.state.lock().unwrap().finished.insert(message_id.clone());
+            }
+            // The turn is over in the ledger by now, and every text of it is finished.
+            LiveEvent::TurnStatus { fence, status, .. } if !matches!(status, TurnStatus::Queued | TurnStatus::Working) => {
+                let of_turn = format!("{}:", fence.turn_id());
+                self.hub.state.lock().unwrap().finished.retain(|id| !id.starts_with(&of_turn));
+            }
+            _ => {}
+        }
         let name = event.event_name();
         let cursor = if opens_a_row(name) {
             let next = self.hub.next_cursor();

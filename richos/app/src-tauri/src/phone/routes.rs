@@ -35,7 +35,7 @@
 use super::api_base::ApiBaseDesk;
 use super::device::{parse_authorization, platform_of_name, DeviceDesk, Platform, Presented, Refusal};
 use super::push::Subscription;
-use super::rows::rows_from_payload;
+use super::rows::page_rows;
 use super::stream::{Frame, PhoneHub, Replay};
 use super::MAX_BODY_BYTES;
 use serde_json::{json, Value};
@@ -1091,8 +1091,7 @@ fn events(channel: &Channel, request: &Incoming) -> Outcome {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(40)
             .clamp(1, 200);
-        let Ok(payload) = channel.bridge.snapshot(Some(&thread_id)) else { return Outcome::NotFound };
-        let all = rows_from_payload(&payload);
+        let Ok(all) = page(channel, &thread_id) else { return Outcome::NotFound };
         // **RE-SEEDED HERE TOO, AND NOT ONLY IN `hello`.** The hub takes one cursor per streamed
         // reply; the projection counts one per MESSAGE. A turn the CEO starts at the Mac moves the
         // projection by two rows and the hub by one, because no live event in this build carries a
@@ -1145,6 +1144,13 @@ fn events(channel: &Channel, request: &Incoming) -> Outcome {
     Outcome::Stream { opening, since, mark, device: device.id }
 }
 
+/// One conversation's rows as every page sends them. The finished texts are read first, for the
+/// reason [`super::stream::PhoneHub::finished_texts`] gives.
+fn page(channel: &Channel, thread: &str) -> Result<Vec<Value>, String> {
+    let finished = channel.hub.finished_texts();
+    Ok(page_rows(&channel.bridge.snapshot(Some(thread))?, &finished))
+}
+
 /// The most chats `recent=` answers for and the most messages of each.
 pub const RECENT_CHATS: usize = 20;
 pub const RECENT_MESSAGES: usize = 30;
@@ -1160,7 +1166,7 @@ pub(super) fn recent_threads<'a>(list: &'a Value, opened: &str, count: usize) ->
 
 fn recent_frames(channel: &Channel, list: &Value, opened: &str, count: usize) -> Vec<Frame> {
     recent_threads(list, opened, count).into_iter().filter_map(|thread| {
-        let mut rows = rows_from_payload(&channel.bridge.snapshot(Some(thread)).ok()?);
+        let mut rows = page(channel, thread).ok()?;
         let start = rows.len().saturating_sub(RECENT_MESSAGES);
         annotate_voice_notes(channel, &mut rows[start..]);
         Some(Frame { cursor: channel.hub.cursor_now(), kind: "recent",
@@ -1177,10 +1183,9 @@ fn annotate_voice_notes(channel: &Channel, rows: &mut [Value]) {
 /// The `hello` the phone opens on: the challenge, the API base, the thread list and everything
 /// that is already true. Built from the gated projection and nothing else.
 fn hello_frame(channel: &Channel, thread_id: &str, list: Option<&Value>) -> Result<Frame, ()> {
-    let payload = channel.bridge.snapshot(Some(thread_id)).map_err(|e| {
+    let mut rows = page(channel, thread_id).map_err(|e| {
         eprintln!("[richos] the phone channel could not read the thread: {e}");
     })?;
-    let mut rows = rows_from_payload(&payload);
     annotate_voice_notes(channel, &mut rows);
     // Seed the live cursor from the projection, so a live row continues the conversation's own
     // numbering rather than starting a second sequence.
@@ -3101,6 +3106,202 @@ mod tests {
         let cursor = f.channel.hub.cursor_now();
         let Outcome::Stream { opening, .. } = dispatch(&f.channel, &signed_stream(&f, &format!("thread_id=thr_5c1e&since={cursor}&recent=20"))) else { panic!() };
         assert!(opening.is_empty());
+    }
+
+    // --- the answer still being written, in a page --------------------------------------------
+
+    /// What the lease does next, decided by the test.
+    enum Beat { Text(&'static str), Tool, End(Result<String, richos_core::cognition::CognitionError>) }
+    /// A lease that writes only what the test tells it to, and says when each piece is through.
+    struct Dictated { beats: Option<std::sync::mpsc::Receiver<Beat>>, done: std::sync::mpsc::Sender<()> }
+    impl richos_core::cognition::Cognition for Dictated {
+        fn session_id(&self) -> &str { "dictated" }
+        fn prompt(&mut self, _: &str, _: &mut dyn FnMut(richos_core::cognition::TurnItem)) -> Result<String, richos_core::cognition::CognitionError> { unreachable!() }
+        fn enqueue_prompt(&mut self, _: &str, started: Box<dyn FnOnce() -> Result<(), String> + Send>) -> Result<richos_core::cognition::PendingReply, richos_core::cognition::CognitionError> {
+            use richos_core::cognition::{PendingReply, TurnItem};
+            started().unwrap();
+            let (beats, done) = (self.beats.take().unwrap(), self.done.clone());
+            Ok(PendingReply::new(move |on_item| {
+                let mut seq = 0;
+                loop {
+                    match beats.recv_timeout(std::time::Duration::from_secs(60)).expect("hang guard: the test said nothing more") {
+                        Beat::Text(text) => { on_item(TurnItem::Text { seq, text }); seq += 1; }
+                        Beat::Tool => {
+                            let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "/fixture/lease.txt"}}]}});
+                            let records = richos_core::machinery::MachineryRecord::from_native_event(&call, "dictated", seq);
+                            assert!(!records.is_empty(), "the tool call reached nobody");
+                            for record in records { seq += 1; on_item(TurnItem::Machinery(record)); }
+                        }
+                        Beat::End(how) => return how,
+                    }
+                    done.send(()).unwrap();
+                }
+            }))
+        }
+    }
+
+    /// The published view a real Mac answers from (`question_host::payload`), and two chats.
+    struct WritingBridge { reader: Mutex<richos_core::read_view::SpineReader>, chat: String, other: String }
+    impl Bridge for WritingBridge {
+        fn submit_text(&self, _: Option<&str>, _: &str, _: &str) -> Result<Accepted, String> { Err("not here".into()) }
+        fn snapshot(&self, thread_id: Option<&str>) -> Result<Value, String> {
+            let view = self.reader.lock().unwrap().snapshot();
+            crate::timeline_view::timeline_payload(&*view, thread_id.unwrap_or(&self.chat))
+        }
+        fn current_thread(&self) -> Option<(String, String)> { Some((self.chat.clone(), "Lease".into())) }
+        fn threads(&self) -> Vec<PhoneThread> { Vec::new() }
+        fn chats_available(&self) -> bool { true }
+        fn chat_list(&self) -> Option<Value> {
+            let entry = |id: &str| json!({"id": id, "title": "Lease", "last_at": "2026-12-29T15:10:00.000Z", "archived": false, "later_until": null});
+            Some(json!({"companies": [], "chats": [entry(&self.chat), entry(&self.other)]}))
+        }
+    }
+
+    struct Writing {
+        f: Fixture,
+        bridge: Arc<WritingBridge>,
+        beats: std::sync::mpsc::Sender<Beat>,
+        done: std::sync::mpsc::Receiver<()>,
+        turn: std::thread::JoinHandle<richos_core::spine::Spine>,
+        control: richos_core::steering::ConversationControl,
+    }
+    fn spine_at(path: &std::path::Path) -> richos_core::spine::Spine {
+        let mut spine = richos_core::spine::Spine::new(richos_core::ledger::Ledger::open(path).unwrap());
+        spine.set_entity_registry(richos_core::entity::EntityRegistry::new(vec![
+            richos_core::entity::Entity::new("north", "Northwind", &["/fixture/north"]).unwrap()]).unwrap());
+        spine
+    }
+    /// A Mac whose real spine is answering "Did the owner sign?", with a phone beside it.
+    fn writing(tag: &str) -> Writing {
+        let mut f = fixture(tag);
+        let mut spine = spine_at(&f.dir.0.join("ledger.jsonl"));
+        let entity = richos_core::entity::EntityId::parse("north").unwrap();
+        let other = spine.create_thread("Other", &entity).unwrap();
+        let chat = spine.create_thread("Lease", &entity).unwrap();
+        spine.switch_thread(&chat).unwrap();
+        let (beats, heard) = std::sync::mpsc::channel();
+        let (said, done) = std::sync::mpsc::channel();
+        spine.attach_lease(Box::new(Dictated { beats: Some(heard), done: said }));
+        let control = richos_core::steering::TurnControl::open(f.dir.0.join("intake.jsonl")).unwrap().for_thread(&chat);
+        spine.set_turn_control(control.clone());
+        spine.set_live_observer(Box::new(super::super::stream::PhoneLiveEmitter::new(Arc::clone(&f.channel.hub))));
+        let bridge = Arc::new(WritingBridge { reader: Mutex::new(spine.reader()), chat, other });
+        f.channel.bridge = bridge.clone();
+        let turn = std::thread::spawn(move || {
+            spine.submit_prompt("Did the owner sign?", richos_core::ledger::Source::Text).ok();
+            spine
+        });
+        Writing { f, bridge, beats, done, turn, control }
+    }
+    impl Writing {
+        fn say(&self, beat: Beat) {
+            self.beats.send(beat).unwrap();
+            self.done.recv_timeout(std::time::Duration::from_secs(60)).expect("hang guard: the piece never went through");
+        }
+        /// Rich's rows, (text, complete, state), in each page that carries this chat; the three agree.
+        fn pages(&self) -> Vec<(String, bool, String)> { pages(&self.f, &self.bridge) }
+        fn end(self, how: Result<String, richos_core::cognition::CognitionError>) -> (Fixture, Arc<WritingBridge>, richos_core::spine::Spine) {
+            self.beats.send(Beat::End(how)).unwrap();
+            (self.f, self.bridge, self.turn.join().unwrap())
+        }
+    }
+    fn pages(f: &Fixture, bridge: &WritingBridge) -> Vec<(String, bool, String)> {
+        let rich = |messages: &Value| -> Vec<(String, bool, String)> {
+            messages.as_array().unwrap().iter().filter(|row| row["role"] == "rich")
+                .map(|row| (row["text"].as_str().unwrap().into(), row["complete"].as_bool().unwrap(), row["state"].as_str().unwrap().into())).collect()
+        };
+        let hello = frames(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}", bridge.chat))));
+        let behind = frames(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}&recent=20", bridge.other))));
+        let recent = behind.iter().find(|(event, data)| event == "recent" && data["thread_id"] == bridge.chat.as_str()).expect("no recent page for the chat");
+        let (status, before) = json_of(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}&before=1000&limit=30", bridge.chat))));
+        assert_eq!(status, 200);
+        let (hello, recent, before) = (rich(&hello[0].1["messages"]), rich(&recent.1["messages"]), rich(&before["messages"]));
+        assert_eq!(hello, recent, "hello and recent disagree");
+        assert_eq!(hello, before, "hello and before= disagree");
+        hello
+    }
+    fn row(text: &str, complete: bool) -> (String, bool, String) {
+        (text.into(), complete, if complete { "complete" } else { "streaming" }.into())
+    }
+
+    /// Review rv-20270101T014544Z-7644816a-151c: a chat left while Rich was answering was kept on
+    /// the phone as half an answer that looked finished, because every page said `complete:true`.
+    #[test]
+    fn a_page_in_the_middle_of_an_answer_says_it_is_not_finished_and_every_end_says_it_is() {
+        use richos_core::cognition::CognitionError;
+        let whole = || vec![row("Let me look.", true), row("The owner signed today", true)];
+        for end in ["finished", "stopped", "failed"] {
+            let mac = writing(&format!("page-{end}"));
+            mac.say(Beat::Text("Let me "));
+            assert_eq!(mac.pages(), [row("Let me ", false)], "{end}");
+            mac.say(Beat::Text("look."));
+            // A tool call closes the words before it: the stream has nothing more to say about them.
+            mac.say(Beat::Tool);
+            assert_eq!(mac.pages(), [row("Let me look.", true)], "{end}: a finished text of a running turn");
+            mac.say(Beat::Text("The owner "));
+            assert_eq!(mac.pages(), [row("Let me look.", true), row("The owner ", false)], "{end}");
+            mac.say(Beat::Text("signed today"));
+            let how = match end {
+                "finished" => Ok("end_turn".to_string()),
+                "stopped" => { mac.control.request_stop().unwrap(); Ok(richos_core::native::STOP_REASON_CANCELLED.to_string()) }
+                _ => Err(CognitionError::Io("the connection closed".into())),
+            };
+            let (f, bridge, spine) = mac.end(how);
+            use richos_core::ledger::TurnState;
+            let state = spine.ledger().turns().iter().find(|turn| turn.thread_id == bridge.chat).unwrap().state;
+            assert_eq!(state, match end { "finished" => TurnState::Completed, "stopped" => TurnState::Stopped, _ => TurnState::Interrupted });
+            assert_eq!(pages(&f, &bridge), whole(), "{end}");
+            assert!(f.channel.hub.finished_texts().is_empty(), "{end}: kept after the turn");
+        }
+
+        // The app itself ended in the middle of the answer. Opened again, it says so.
+        let mac = writing("page-app-ended");
+        mac.say(Beat::Text("The owner "));
+        let left = mac.f.dir.0.join("left.jsonl");
+        std::fs::copy(mac.f.dir.0.join("ledger.jsonl"), &left).unwrap();
+        let mut again = spine_at(&left);
+        again.set_turn_gate(Arc::new(richos_core::turn_gate::TurnGate::at_launch(&mac.f.dir.0.join("engine-state"))));
+        again.recover_after_restart().unwrap();
+        let (f, bridge, _) = mac.end(Ok("end_turn".into()));
+        *bridge.reader.lock().unwrap() = again.reader();
+        assert_eq!(pages(&f, &bridge), [row("The owner ", true)], "the app ended");
+    }
+
+    /// The open chat coming back in the middle of an answer: the page holds the words so far and
+    /// the stream goes on from there. Nothing twice, nothing lost, nothing left as being written.
+    #[test]
+    fn the_open_chat_coming_back_in_the_middle_of_an_answer_gets_every_word_once_and_its_end() {
+        // A phone as both apps hold a chat: a row replaces by id, a delta is appended.
+        fn take(rows: &mut std::collections::BTreeMap<String, (String, bool)>, event: &str, data: &Value) {
+            match event {
+                "hello" => for row in data["messages"].as_array().unwrap() { take(rows, "message", row) },
+                "message" if data["role"] == "rich" => { rows.insert(data["id"].as_str().unwrap().into(), (data["text"].as_str().unwrap().into(), data["complete"].as_bool().unwrap())); }
+                "delta" => rows.get_mut(data["message_id"].as_str().unwrap()).expect("a piece of an unknown row").0 += data["text"].as_str().unwrap(),
+                _ => {}
+            }
+        }
+        for closed_first in [false, true] {
+            let mac = writing(&format!("open-chat-{closed_first}"));
+            mac.say(Beat::Text("The owner "));
+            if closed_first { mac.say(Beat::Tool); }
+            let out = dispatch(&mac.f.channel, &signed_stream(&mac.f, &format!("thread_id={}", mac.bridge.chat)));
+            let Outcome::Stream { mark, .. } = &out else { panic!("{out:?}") };
+            let mark = *mark;
+            let mut phone = std::collections::BTreeMap::new();
+            for (event, data) in frames(out) { take(&mut phone, &event, &data); }
+            assert_eq!(phone.values().cloned().collect::<Vec<_>>(), [("The owner ".to_string(), closed_first)], "the page");
+            // One piece lands between the page and the stream opening, and the rest after it.
+            mac.say(Beat::Text("signed "));
+            let (missed, mut live) = mac.f.channel.hub.subscribe_from(mark).unwrap();
+            mac.say(Beat::Text("today."));
+            let (_f, _bridge, _spine) = mac.end(Ok("end_turn".into()));
+            let data = |frame: &Frame| serde_json::from_str::<Value>(&frame.data).unwrap();
+            for frame in &missed { take(&mut phone, frame.kind, &data(frame)); }
+            while let Ok(frame) = live.try_recv() { take(&mut phone, frame.kind, &data(&frame)); }
+            let want: Vec<(String, bool)> = if closed_first { vec![("The owner ".into(), true), ("signed today.".into(), true)] }
+                else { vec![("The owner signed today.".into(), true)] };
+            assert_eq!(phone.into_values().collect::<Vec<_>>(), want);
+        }
     }
 
     /// Round 174, point 4: company, first message and the phone's own id in one step. The same

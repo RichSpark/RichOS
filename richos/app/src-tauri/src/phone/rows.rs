@@ -98,6 +98,30 @@ pub fn rows_from_payload(payload: &Value) -> Vec<Value> {
     out
 }
 
+/// The rows of a page (`hello`, `recent`, `before=`): [`rows_from_payload`], with the answer still
+/// being written marked as the live stream marks it, so a phone never keeps half of it as the
+/// finished one.
+///
+/// A text of a working turn is still being written unless `finished`
+/// (`PhoneHub::finished_texts`, read BEFORE the payload) names it. So a page says
+/// `complete:false` only where the stream still has that row's completion to send: one that said
+/// it about a text a tool call had already closed would leave the open chat "writing" for good.
+pub fn page_rows(payload: &Value, finished: &std::collections::HashSet<String>) -> Vec<Value> {
+    let items = payload["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let working: std::collections::HashSet<&str> = items.iter()
+        .filter(|item| item["kind"] == "work_duration" && item["state"] == "working")
+        .filter_map(|item| item["turnId"].as_str()).collect();
+    let writing: std::collections::HashSet<&str> = items.iter()
+        .filter(|item| item["kind"] == "rich_message" && item["turnId"].as_str().is_some_and(|turn| working.contains(turn)))
+        .filter_map(|item| item["id"].as_str()).filter(|id| !finished.contains(*id)).collect();
+    let mut rows = rows_from_payload(payload);
+    for row in rows.iter_mut().filter(|row| row["id"].as_str().is_some_and(|id| writing.contains(id))) {
+        row["state"] = json!("streaming");
+        row["complete"] = json!(false);
+    }
+    rows
+}
+
 fn is_media_item(item: &Value) -> bool {
     item["kind"] == richos_core::rich_files::ITEM_KIND && item["file"]["moments"].is_object()
 }
