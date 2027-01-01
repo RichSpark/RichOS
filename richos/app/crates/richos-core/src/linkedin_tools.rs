@@ -101,10 +101,12 @@ pub const MAX_POLLS: u32 = 20;
 /// 2026-11-12); a user who allows it meanwhile gets the read done in the same call, with nothing
 /// to repeat. One minute: the user is waiting for Rich's reply.
 pub const PERMISSION_POLLS: u32 = 60;
-/// The same wait on the work lease: ten minutes. Rich has told the user to get on with their day
-/// and macOS's request comes more than a minute later (81 s in the app, 2027-01-01), so a user
-/// who allows RichOS a few minutes after that must still get the profile read. Only the teammate
-/// waits. It stays under Claude Code's 30-minute limit for a silent tool call and under the
+/// The same wait on the work lease: ten minutes, counted from the moment macOS was asked. Rich has
+/// told the user to get on with their day and macOS's request comes more than a minute later (81 s
+/// in the app, 2027-01-01), so a user who allows RichOS a few minutes after that must still get the
+/// profile read. Only the teammate waits, and a later call (another teammate's try) gets what is
+/// left of the ten minutes: macOS does not tell the app about a Deny, and Rich's questions to the
+/// user come after the read. It stays under Claude Code's 30-minute limit for a silent tool call and under the
 /// 20 minutes after which `stall_watch.py` reports a teammate that writes nothing.
 pub const WORK_PERMISSION_POLLS: u32 = 600;
 /// How often, and how many times at most, a closed tab is looked for until it has left the tab
@@ -799,7 +801,7 @@ const CANCELED: &str = "The read was canceled. Nothing more was opened.";
 ///
 /// **Without the permission** a user-requested read asks macOS once (macOS decides whether to show its
 /// request), then waits for the user to allow RichOS: [`PERMISSION_POLLS`] seconds in Rich's own
-/// conversation, [`WORK_PERMISSION_POLLS`] on the work lease.
+/// conversation, on the work lease until [`WORK_PERMISSION_POLLS`] seconds after macOS was asked.
 /// Allowed, the read goes on and
 /// says so in its `note`; not allowed, it opens nothing and says the pages were NOT read, why,
 /// and the one thing that makes the same read work. Never a result that looks like a read.
@@ -868,7 +870,7 @@ fn wait_for_permission(host: &dyn BrowserHost, asked: &Cell<Option<Instant>>, in
         asked.set(Some(host.now()));
     }
     let polls = if work { WORK_PERMISSION_POLLS } else { PERMISSION_POLLS };
-    let since = host.now();
+    let since = asked.get().filter(|_| work).unwrap_or_else(|| host.now());
     while host.now().duration_since(since) < POLL * polls {
         host.sleep(POLL);
         if inbox.over() {
@@ -1597,6 +1599,21 @@ mod tests {
         fake.allowed_after = Some(180);
         let out = read_scoped(&fake, PROFILE, &Cell::new(None), &nobody_cancels(), Some(&scope)).unwrap();
         assert!(out["profile"].to_string().contains("Ada"), "{out}");
+        // Not allowed: another teammate's try gets what is left of the ten minutes counted from the
+        // request, and once they are over one look at the permission answers it.
+        let mut fake = ada(safari());
+        fake.trusted = false;
+        let asked = Cell::new(None);
+        fake.ask_for_permission();
+        asked.set(Some(fake.now()));
+        fake.slept.set(540); // nine minutes ago
+        let next_try = |fake: &Fake| read_scoped(fake, PROFILE, &asked, &nobody_cancels(), Some(&scope));
+        assert!(next_try(&fake).unwrap_err().contains("earlier read and it was not allowed within 600 seconds"));
+        assert_eq!(fake.slept.get(), 600, "a second try started ten minutes of its own");
+        next_try(&fake).unwrap_err();
+        assert_eq!((fake.asked.get(), fake.slept.get()), (1, 600), "a try after the ten minutes waited again");
+        fake.trusted = true;
+        assert!(next_try(&fake).is_ok());
         assert!(read_scoped(&ada(safari()), PROFILE, &asked, &nobody_cancels(), Some(&scope)).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
