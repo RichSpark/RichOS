@@ -52,9 +52,13 @@ export async function serve(cache) {
   };
   save(); const timer = setInterval(save, 500);
   console.log(JSON.stringify({ ok: true, mode: 'lab', state: status() }));
+  // Match the Mac's idle SSE comments so a quiet lab does not force a reconnect.
+  const keepalive = setInterval(() => {
+    for (const stream of stub.state.streams) stream.write(`: keep-alive ${Date.now()}\n\n`);
+  }, 15000);
   let finish; const finished = new Promise(resolve => { finish = resolve; });
   let stopped = false;
-  const shutdown = async () => { if (stopped) return; stopped = true; clearInterval(timer); clearTimeout(expiry); proxy.closeAllConnections(); proxy.close(); await stub.close(); finish({ stopped: true }); };
+  const shutdown = async () => { if (stopped) return; stopped = true; clearInterval(timer); clearInterval(keepalive); clearTimeout(expiry); proxy.closeAllConnections(); proxy.close(); await stub.close(); finish({ stopped: true }); };
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   const expiry = setTimeout(shutdown, 60 * 60 * 1000);
   return await finished;

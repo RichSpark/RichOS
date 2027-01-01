@@ -52,12 +52,15 @@ class Scope(unittest.TestCase):
     def test_composer_change_selects_cases_and_not_unrelated_pairing(self):
         plan = self.selection(['richos/mobile/native-ios/App/Features/Composer/ComposerView.swift'])
         self.assertIn('--only ScreenshotTests/testComposerDark', plan)
+        self.assertIn('--only ChatJourneyTests/testChats', plan)
         self.assertIn('--only InteractionTests/testComposeAndSendAddsTheMessageAndFollowsIt', plan)
         self.assertNotIn('--only PairWaitInteractionTests', plan)
 
     def test_conversation_rows_select_the_ledger_timestamp_case(self):
         plan = self.selection(['richos/mobile/native-ios/App/Features/Conversation/Rows.swift'])
         self.assertIn('--only InteractionTests/testLedgerTimestampStartsThePhoneFileFlow', plan)
+        self.assertIn('--only ChatJourneyTests/testJobs', plan)
+        self.assertIn('--only ChatJourneyTests/testShortReplyControl', plan)
         self.assertNotIn('--only PairWaitInteractionTests', plan)
 
     def test_new_app_source_is_conservative_and_test_source_selects_its_cases(self):

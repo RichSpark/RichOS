@@ -118,13 +118,14 @@ extension View {
     }
 }
 
-/// When the system is told the app's appearance. Never in a release; in Debug only for a still fixture.
+/// When the system is told the app's appearance. Never in a release; in Debug only for still fixtures and dual-theme chat captures.
 enum PinnedAppearance {
     static func scheme(for palette: Palette) -> ColorScheme? {
         #if DEBUG
         // A still fixture: `-rios-fixture` without `-rios-interactive-fixture` (`DevBridge`).
         let defaults = UserDefaults.standard
-        if defaults.string(forKey: "rios-fixture") != nil, !defaults.bool(forKey: "rios-interactive-fixture") {
+        let chatCapture = defaults.string(forKey: "rios-fixture-mac") == "chats"
+        if defaults.string(forKey: "rios-fixture") != nil, chatCapture || !defaults.bool(forKey: "rios-interactive-fixture") {
             return palette.colorScheme
         }
         #endif

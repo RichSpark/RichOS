@@ -142,6 +142,7 @@ enum ShareAttempt {
 
     static func run(_ envelope: ShareEnvelope, inbox: ShareInbox, transport: (any MacRequests)?,
                     online: Bool, waitMs: Int64 = waitMs) async -> ShareOutcome {
+        guard envelope.localChat != true else { return .saved(.cannotSendHere) }
         guard online else { return .saved(.offline) }
         guard let transport else { return .saved(.cannotSendHere) }
         // Whichever finishes first answers. Not a task group: a group waits for every child, so a

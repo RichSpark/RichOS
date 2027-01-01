@@ -54,6 +54,17 @@ let on = PreviewKeyStore.Settings(previews: true, origin: "https://c-x.richos.ce
 check("N8 previews on: the body becomes the reply", NotificationService.rewrite(content) { on }.body == expected)
 check("N9 previews on: replies group by conversation",
       NotificationService.rewrite(content) { on }.threadIdentifier == (payload["richos"] as! [String: String])["thread"])
+let references = payload["richos"] as! [String: String]
+var named = on
+named.companyHost = references["host"]
+named.companies = [references["thread"]!: "Northgate Dental"]
+check("A preview names the company of its own chat",
+      NotificationService.rewrite(content) { named }.subtitle == "Northgate Dental")
+named.previews = false
+check("With previews off the company stays private", NotificationService.rewrite(content) { named }.subtitle.isEmpty)
+named.previews = true
+named.companyHost = "other"
+check("A different Mac's companies never appear", NotificationService.rewrite(content) { named }.subtitle.isEmpty)
 var off = on
 off.previews = false
 check("N10 previews off: the generic alert is kept", NotificationService.rewrite(content) { off }.body == "Rich has replied.")

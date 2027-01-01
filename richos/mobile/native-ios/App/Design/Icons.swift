@@ -8,15 +8,18 @@ import SwiftUI
 /// in a palette color, and every icon has a fixed size inside a fixed control, so none grows with
 /// Dynamic Type and overflows its button (audit F2, F4).
 enum Icon: String, CaseIterable, Sendable {
-    case mic, send, lock, trash, play, stop, settings, close, check, ringc, clock, alert
+    case share, pause, ask, mic, send, lock, trash, play, stop, settings, close, check, ringc, clock, alert
     case chevR, chevL, arrowD, camera, bell, link, mac, phone, shield, cloud, spark, refresh, qr, down, life
     /// The attach entry point and its menu (round-12 `attach/attach.js` `AI.plus`, `AI.image`, `AI.folder`).
-    case plus, image, folder
+    case plus, image, folder, compose, find, pin
 
     /// Stroked outline, as one path.
     var stroke: String {
         switch self {
         case .mic: return rect(9, 3, 6, 11, 3) + "M5 11a7 7 0 0 0 14 0M12 18v3"
+        case .share: return "M12 14V3M8 7l4-4 4 4M7 10H5v11h14V10h-2"
+        case .pause: return "M9 6v12M15 6v12"
+        case .ask: return circle(12, 12, 8.5) + "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3L12 12.5v1"
         case .send: return "M12 19V5M6 11l6-6 6 6"
         case .lock: return Icon.lockShackle + rect(5, 11, 14, 10, 2.5)
         case .trash: return Icon.trashLid + Icon.trashBody + Icon.trashBars
@@ -41,6 +44,9 @@ enum Icon: String, CaseIterable, Sendable {
         case .refresh: return "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"
         case .qr: return rect(4, 4, 6, 6, 1) + rect(14, 4, 6, 6, 1) + rect(4, 14, 6, 6, 1) + "M14 14h2v2h-2zM18 14h2M14 18h2M18 18h2v2"
         case .down: return "M12 4v12M7 11l5 5 5-5M5 20h14"
+        case .compose: return "M12 4.5H6.5A2.5 2.5 0 0 0 4 7v10.5A2.5 2.5 0 0 0 6.5 20H17a2.5 2.5 0 0 0 2.5-2.5V12M18.2 3.3a1.9 1.9 0 0 1 2.7 2.7L13 13.9l-3.5.8.8-3.5z"
+        case .find: return circle(11, 11, 6.5) + "M16 16l4.5 4.5"
+        case .pin: return "M9 4h6l-.8 6 3.3 3.5H6.5L9.8 10zM12 13.5V20"
         case .plus: return "M12 5v14M5 12h14"
         case .image: return rect(3.5, 4.5, 17, 15, 2.5) + circle(9, 10, 1.8) + "M20.5 15.5l-4.8-4.8L6.5 19.5"
         case .folder: return "M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
@@ -54,7 +60,7 @@ enum Icon: String, CaseIterable, Sendable {
         case .play: return "M8 5.5v13a1 1 0 0 0 1.5.87l11-6.5a1 1 0 0 0 0-1.74l-11-6.5A1 1 0 0 0 8 5.5z"
         case .stop: return rect(6, 6, 12, 12, 2.5)
         case .lock: return circle(12, 16, 1.2)
-        case .alert: return circle(12, 16.2, 0.9)
+        case .alert, .ask: return circle(12, 16.2, 0.9)
         default: return ""
         }
     }

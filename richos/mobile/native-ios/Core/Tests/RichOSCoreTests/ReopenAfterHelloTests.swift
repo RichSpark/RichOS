@@ -135,3 +135,58 @@ actor HubLikeStream: EventStreamTransport {
         _ = try await host.dispatch(.backgrounded(at: 4))
     }
 }
+
+extension ReopenAfterHelloTests {
+    @Test func recentChatPagesDoNotTurnTheHelloIntoAReplayCursor() async throws {
+        let frame = #"{"thread_id":"other","messages":[],"more":false}"#
+        let stream = HubLikeStream(cursor: 0, live: ["id: 0\nevent: recent\ndata: \(frame)\n\n"])
+        let network = NetworkEffects(transport: LifecycleMac(), stream: stream, identities: PairedMemoryIdentityStore(),
+                                     clock: FixedClock(ms: 5), sleep: Waits(instant: true).sleep)
+        let host = try await host(network)
+        let data = Data(#"{"chats":[{"id":"other","title":"Second chat","company":"Acme","company_id":"acme"}]}"#.utf8)
+        let directory = try CoreJSON.decode(ChatFrame.self, from: data)
+        _ = try await host.dispatch(.chat(.snapshot(["chats"], directory, "thr_5c1e", nil)))
+        _ = try await host.dispatch(.foregrounded(at: 1))
+        #expect(await becomes { (try? await host.currentState().book?.loaded.contains("other")) == true })
+        let first = try #require(await stream.opened.first)
+        #expect(first.target.contains("recent=20"))
+        _ = try await host.dispatch(.backgrounded(at: 2))
+        _ = try await host.dispatch(.foregrounded(at: 3))
+        #expect(await becomes { await stream.opened.count == 2 })
+        let second = try #require(await stream.opened.last)
+        #expect(!second.target.contains("recent="))
+        #expect(!second.target.contains("since="))
+        #expect(await stream.heldForTheKeepAlive == 0)
+        _ = try await host.dispatch(.backgrounded(at: 4))
+    }
+}
+
+extension ReopenAfterHelloTests {
+    @Test func aReturnWithAMissingPageOrPartialReplyAsksForHello() async throws {
+        for missingPage in [true, false] {
+            let row = missingPage ? HubLikeStream.row(4) :
+                HubLikeStream.row(4).replacingOccurrences(of: "ceo", with: "rich")
+                    .replacingOccurrences(of: "true", with: "false")
+            let stream = HubLikeStream(cursor: 4, frames: [(4, row)], live: [row])
+            let network = NetworkEffects(transport: LifecycleMac(), stream: stream, identities: PairedMemoryIdentityStore(),
+                                         clock: FixedClock(ms: 5), sleep: Waits(instant: true).sleep)
+            let host = try await host(network)
+            _ = try await host.dispatch(.foregrounded(at: 1))
+            #expect(await becomes {
+                guard let state = try? await host.currentState() else { return false }
+                return missingPage ? state.messages.contains { $0.id == "turn_4:user" } : state.reply != nil
+            })
+            if missingPage {
+                let directory = ChatFrame(chats: [Chat(id: "other", title: "Another chat")])
+                _ = try await host.dispatch(.chat(.snapshot(["chats"], directory, "thr_5c1e", nil)))
+            }
+            _ = try await host.dispatch(.backgrounded(at: 2))
+            _ = try await host.dispatch(.foregrounded(at: 3))
+            #expect(await becomes { await stream.opened.count == 2 })
+            let path = try #require(await stream.opened.last?.target)
+            #expect(!path.contains("since="))
+            #expect(path.contains("recent=20") == missingPage)
+            _ = try await host.dispatch(.backgrounded(at: 4))
+        }
+    }
+}

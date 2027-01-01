@@ -101,7 +101,7 @@ public actor NetworkEffects: EffectHandler {
 
     public nonisolated func handles(_ effect: Effect) -> Bool {
         switch effect {
-        case .pair, .confirmFingerprint, .checkMacConfirmation, .forgetIdentity, .deliver, .connect, .reconnect, .disconnect, .loadOlder,
+        case .loadRecent, .seen, .preview, .pair, .confirmFingerprint, .checkMacConfirmation, .forgetIdentity, .deliver, .connect, .reconnect, .disconnect, .loadOlder,
              .requestNotifications, .unregisterNotifications, .deleteAttachments, .fetchRichFile, .findRichFile, .stopRichFile: return true
         default: return false
         }
@@ -109,6 +109,17 @@ public actor NetworkEffects: EffectHandler {
 
     public func handle(_ effect: Effect, state: AppState) async -> [Action] {
         switch effect {
+        case .seen(let thread, let message):
+            if let api = await client(for: state) {
+                _ = try? await api.signed("POST", "/api/pair", body: PairingWire.replyReceiptBody(threadID: thread, messageID: message), contentType: "application/json")
+            }
+            return []
+        case .preview(let thread, let id):
+            guard let api = await client(for: state), !Task.isCancelled else { return [] }
+            let path = RichFileRule.path(fileID: id, threadID: thread) + "&preview=1"
+            guard let result = try? await api.signed("GET", path), result.status == 200,
+                  !Task.isCancelled, result.body.count <= 1024 * 1024 else { return [] }
+            return [.chat(.preview(id: id, thread: thread, data: result.body))]
         case .pair(let link):
             do {
                 let signer = try await identities.signer(for: link.origin)
@@ -121,6 +132,9 @@ public actor NetworkEffects: EffectHandler {
                                                                          threadID: paired.answer.threadID, devicePoint: Base64URL.encode(point),
                                                                          confirmWithinSeconds: paired.answer.confirmWithinSeconds,
                                                                          offersPairWait: paired.answer.offersPairWait))]
+                    if let threads = paired.answer.threads {
+                        actions.append(.chat(.snapshot(paired.answer.capabilities ?? [], ChatFrame(chats: threads), paired.answer.threadID, nil)))
+                    }
                     if let capabilities = paired.answer.capabilities, !capabilities.isEmpty {
                         actions.append(.macCapabilities(text: capabilities.contains("text"), voice: capabilities.contains("voice")))
                 actions.append(.macQuestionCapability(capabilities.contains("questions")))
@@ -231,13 +245,24 @@ public actor NetworkEffects: EffectHandler {
         case .disconnect:
             await stopLive()
             return []
+        case .loadRecent(let id):
+            let asked = lifecycle
+            let path = "/api/events?\(Delivery.eventsThread(id))&before=\(Int64.max)&limit=30"
+            guard state.linkOpen, let api = await client(for: state), asked == lifecycle, !Task.isCancelled else { return [] }
+            let response = try? await api.signed("GET", path, credential: .query)
+            guard asked == lifecycle, !Task.isCancelled else { return [] }
+            let outcome = response.map { ClientAction.classify($0, attempt: 1) } ?? .transportFailed(attempt: 1)
+            if case .retrySameBytes(let delay) = outcome { return [.chat(.retryRecent(afterMs: delay))] }
+            guard let response, response.status == 200,
+                  let page = try? CoreJSON.decode(OlderPage.self, from: response.body), !page.messages.isEmpty else { return [] }
+            return [.chat(.recent(RecentChat(thread_id: id, messages: page.messages, more: page.more)))]
         case .loadOlder:
             let asked = lifecycle
             guard let api = await client(for: state), let oldest = await live?.oldestCursor(), oldest > 0 else {
                 return [.olderLoaded([], reachedBeginning: live != nil)]
             }
             var path = "/api/events?"
-            if let thread = state.mac?.threadID { path += "thread_id=\(Delivery.formEncode(thread))&" }
+            if let thread = state.mac?.threadID { path += "\(Delivery.eventsThread(thread))&" }
             path += "before=\(oldest)&limit=50"
             guard asked == lifecycle, !Task.isCancelled else { return [] }
             guard let response = try? await api.signed("GET", path, credential: .query), response.status == 200,
@@ -363,6 +388,8 @@ public actor NetworkEffects: EffectHandler {
     /// A delivery's answer, restamped with the time it arrived.
     static func answered(_ action: Action, at: Int64) -> Action {
         switch action {
+        case .chat(.created(let client, let thread, let hash, _)): return .chat(.created(client: client, thread: thread, hash: hash, at: at))
+        case .chat(.receipt(let client, let result, _)): return .chat(.receipt(client: client, result: result, at: at))
         case .deliveryFailed(let clientID, let failure, _): return .deliveryFailed(clientID: clientID, failure: failure, at: at)
         case .deliveryAccepted(let clientID, _, let hash): return .deliveryAccepted(clientID: clientID, at: at, textSHA256: hash)
         default: return action
@@ -410,7 +437,7 @@ public actor NetworkEffects: EffectHandler {
         let checkpoint = replayIdentity == identity ? await replay?.value : nil
         guard mine == lifecycle, live == nil else { return }
         let connection = LiveConnection(api: api, stream: stream, threadID: state.mac?.threadID, clock: clock, sleep: sleep,
-                                        silence: silence, sink: sink)
+                                        silence: silence, recent: state.needsRecent, scoped: true, sink: sink)
         // Record ownership before actor hops; a later disconnect still wins over start.
         live = connection
         replayIdentity = identity

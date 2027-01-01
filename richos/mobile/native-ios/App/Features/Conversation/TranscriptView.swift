@@ -22,6 +22,8 @@ struct TranscriptView: UIViewRepresentable {
     let jumpToken: Int
     var questionJumpToken: Int = 0
     var questionJumpID: String? = nil
+    var jobPrompt: String? = nil
+    var visiblePrompt: ((String?) -> Void)? = nil
     let send: (Intent) -> Void
     let onShowsLatest: (Bool) -> Void
 
@@ -60,6 +62,9 @@ struct TranscriptView: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         view.onShowsLatest = onShowsLatest
+        if jobPrompt != nil {
+            DispatchQueue.main.async { [weak view] in if let view { c.reportCard(view) } }
+        }
         let insets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
         view.setViewportInsets(insets)
         c.apply(TranscriptItem.build(transcript, calendar: calendar, now: now), to: view,
@@ -251,7 +256,22 @@ struct TranscriptView: UIViewRepresentable {
             updateBottomAnchor(for: scrollView)
         }
 
+        func reportCard(_ view: UICollectionView) {
+            guard let id = parent?.jobPrompt else { return }
+            let rect = view.bounds.inset(by: view.adjustedContentInset)
+            let frame = dataSource?.indexPath(for: id).flatMap { view.layoutAttributesForItem(at: $0)?.frame }
+            let shown = frame.map { rect.intersection($0).height >= 30 } ?? false
+            parent?.visiblePrompt?(shown ? id : nil)
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            if let view = scrollView as? UICollectionView { reportCard(view) }
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if let view = scrollView as? UICollectionView, scrollView.isDragging || scrollView.isDecelerating || scrollView.isTracking {
+                reportCard(view)
+            }
             // Chunked loading, never pagination: near the top, ask for the next older chunk once.
             guard scrollView.isDragging || scrollView.isDecelerating,
                   scrollView.contentOffset.y + scrollView.adjustedContentInset.top < 240,

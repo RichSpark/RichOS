@@ -118,6 +118,9 @@ public actor EffectRunner {
     private struct CachedHistory: Codable, Equatable {
         var mac: MacLink?
         var messages: [Message]
+        var windows: [String: [Message]]?
+        var localID: String?
+        var previews: [String: Data]?
     }
 
     private let storage: any Storage
@@ -190,6 +193,13 @@ public actor EffectRunner {
         var user = state.persisted
         let pending = Set(state.outbox.map(\.clientID))
         user.messages = pending.isEmpty ? [] : state.messages.filter { pending.contains($0.clientID ?? $0.id) }
+        var windows: [String: [Message]] = [:]
+        if let book = state.book {
+            for (id, window) in book.windows {
+                windows[id] = window.messages
+                user.book?.windows[id]?.messages = window.messages.filter { pending.contains($0.clientID ?? $0.id) }
+            }
+        }
         user.separateHistory = true
         let intentChanged = user.outbox != lastUserWork?.outbox
         let anchorChanged = user.readingAnchor != lastUserWork?.readingAnchor
@@ -202,9 +212,11 @@ public actor EffectRunner {
            let index = state.messages.firstIndex(where: { $0.lineID == anchor.messageID }) {
             count = min(Self.readingCachedMessages, max(count, state.messages.count - index + 20))
         }
-        let history = CachedHistory(mac: state.mac, messages: Array(state.messages.suffix(count)))
+        let history = CachedHistory(mac: state.mac, messages: Array(state.messages.suffix(count)),
+                                    windows: windows, localID: state.book?.localID, previews: state.previews)
         let now = clock.nowMs()
         if !historyFailed, history != lastHistory,
+           history.windows != lastHistory?.windows || history.localID != lastHistory?.localID || history.previews != lastHistory?.previews ||
            anchorChanged || intentChanged || history.mac != lastHistory?.mac || history.messages.last?.id != lastHistory?.messages.last?.id ||
            lastHistoryAt == nil || now - lastHistoryAt! >= 250 {
             do {
@@ -231,9 +243,16 @@ public actor EffectRunner {
         guard schema == AppState.schemaVersion else { throw StoredSchemaError(found: schema) }
         var saved = try CoreJSON.decode(AppState.Persisted.self, from: data)
         lastUserWork = saved
+        var previews: [String: Data] = [:]
         if saved.separateHistory == true,
            let bytes = try? await storage.read(Self.historyKey),
-           let cached = try? CoreJSON.decode(CachedHistory.self, from: bytes), cached.mac == saved.mac {
+           let cached = try? CoreJSON.decode(CachedHistory.self, from: bytes), cached.mac == saved.mac, cached.localID == saved.book?.localID {
+            previews = cached.previews ?? [:]
+            for (id, rows) in cached.windows ?? [:] {
+                guard let held = saved.book?.windows[id] else { continue }
+                let protected = Set(held.messages.map(\.id))
+                saved.book?.windows[id]?.messages = ConversationReducer.ordered(rows.filter { !protected.contains($0.id) } + held.messages)
+            }
             lastHistory = cached
             let protected = Set(saved.messages.map(\.id))
             saved.messages = ConversationReducer.ordered(cached.messages.filter { !protected.contains($0.id) } + saved.messages)
@@ -242,10 +261,13 @@ public actor EffectRunner {
             let known = saved.keptRecordings.contains { $0.id == interrupted.id } || saved.outbox.contains { $0.clientID == interrupted.id }
             if !known, let recovered = try await handler?.recoverRecording(interrupted) { saved.keptRecordings.append(recovered) }
             saved.activeRecording = nil
-            let restored = try AppState(restoring: saved)
+            var restored = try AppState(restoring: saved)
+            restored.previews = previews
             try await persist(restored)
             return restored
         }
-        return try AppState(restoring: saved)
+        var result = try AppState(restoring: saved)
+        result.previews = previews
+        return result
     }
 }

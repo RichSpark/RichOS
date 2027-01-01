@@ -36,7 +36,7 @@ public enum ReadReplies {
     /// removed from the Mac, a required update), no sheet or dialog (Settings, Forget, the system's
     /// microphone question, an update dialog, pair-blocked), no scanner.
     static func drawn(_ s: AppState) -> Bool {
-        guard s.screen == .conversation, s.sheet == nil, s.scanner == nil else { return false }
+        guard s.book?.showingList != true, s.book?.localID == nil, s.screen == .conversation, s.sheet == nil, s.scanner == nil else { return false }
         if case .blockedByUnsentWork? = s.pairingProblem { return false }
         return s.update?.prominence != .dialog
     }

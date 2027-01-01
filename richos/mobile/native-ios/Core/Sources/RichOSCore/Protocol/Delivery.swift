@@ -4,6 +4,12 @@ import Foundation
 /// it and turns the Mac's answer into the reducer's next action. Checked against
 /// `conformance/vectors/retry.json` (every attempt carries the same bytes) and `voice.json`.
 public enum Delivery {
+    /// The Mac reads thread_id directly from the signed events query. The
+    /// colon in a held call ID is literal on every version of the route.
+    static func eventsThread(_ id: String) -> String {
+        "thread_id=" + formEncode(id).replacingOccurrences(of: "%3A", with: ":")
+    }
+
     /// `application/x-www-form-urlencoded` as `URLSearchParams` writes it — the reference builds the
     /// voice query that way (a space is `+`; everything but `*-._` and ASCII alphanumerics is encoded).
     public static func formEncode(_ value: String) -> String {
@@ -31,9 +37,10 @@ public enum Delivery {
     /// `POST /api/messages?client_id&thread_id&kind=voice&codec&sample_rate[&seconds]&sent_at`, in
     /// that order (contract §5.3). Fixed when the message is queued and resent unchanged.
     public static func voiceTarget(clientID: String, threadID: String?, seconds: Double?, sentAtISO: String,
-                                   codec: String = "wav16k", sampleRate: Int = 16000) -> String {
+                                   codec: String = "wav16k", sampleRate: Int = 16000, companyID: String? = nil) -> String {
         var fields = [("client_id", clientID)]
-        if let threadID { fields.append(("thread_id", threadID)) }
+        if let companyID { fields.append(("company_id", companyID)) }
+        else if let threadID { fields.append(("thread_id", threadID)) }
         fields += [("kind", "voice"), ("codec", codec), ("sample_rate", String(sampleRate))]
         if let seconds { fields.append(("seconds", jsNumber(seconds))) }
         fields.append(("sent_at", sentAtISO))
@@ -95,6 +102,15 @@ public struct Courier: Sendable {
         var reason: String?
         do {
             let response = try await api.signed("POST", target, body: body, contentType: contentType)
+            if item.jobID != nil, [200, 409, 422, 404].contains(response.status) {
+                var result = (try? CoreJSON.decode(JobReceipt.self, from: response.body)) ?? JobReceipt()
+                result.status = response.status
+                return Result(action: .chat(.receipt(client: item.clientID, result: result, at: at)), duplicate: false)
+            }
+            if item.creatingCompany != nil, response.status == 422 {
+                let reason = (try? JSONSerialization.jsonObject(with: response.body) as? [String: Any])?["reason"] as? String
+                return Result(action: .deliveryFailed(clientID: item.clientID, failure: .refused(reason: reason), at: at), duplicate: false)
+            }
             clientAction = ClientAction.classify(response, attempt: attempt)
             if (200..<300).contains(response.status) {
                 let json = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
@@ -113,6 +129,7 @@ public struct Courier: Sendable {
                    hash.utf8.count == 64, hash.allSatisfy({ $0.isHexDigit && $0.isASCII }) {
                     transcriptHash = hash.lowercased()
                 }
+                if item.creatingCompany != nil { return Self.creation(item, json: json, hash: transcriptHash, at: at) }
             } else {
                 reason = Self.reason(for: response)
             }

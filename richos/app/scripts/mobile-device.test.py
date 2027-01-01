@@ -846,6 +846,20 @@ def _():
     assert 'approval|procs|apps|lock|battery|syslog|crashes|trust|net|close|wifi-restore|wifi-on|wifi-off|reboot|launch) exec "${HOLD[@]}"' in text
 
 
+@case("The timing run refuses a dead phone path without a reboot or any app launch")
+def _():
+    with tempfile.TemporaryDirectory() as tmp:
+        ph = IPhone(tmp)
+        ph.set(wifi="dead", reboot_fixes_wifi=True)
+        ph.env.update(RICHOS_PHONE_NO_REBOOT="1", RICHOS_PHONE_CHECK_APP="none")
+        p = ph.hold("print('unexpected start')")
+        assert p.returncode == 3 and "unexpected start" not in p.stdout, (p.returncode, p.stderr)
+        assert ph.reboots == 0 and not ph.launches() and "without restarting" in p.stderr, p.stderr
+        text = (REPO / "richos/mobile/native-ios/bin/rios").read_text()
+        perf = text.split("    perf)")[1].split("    run)")[0]
+        assert "RICHOS_PHONE_NO_REBOOT=1" in perf and "RICHOS_PHONE_CHECK_APP=none" in perf
+
+
 @case("D27b a phone joined to Wi-Fi whose Wi-Fi carries no traffic is restarted once BEFORE anything is opened, so iOS never refuses the app for want of a network")
 def _():
     with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,7 @@ import RichOSCore
 /// the core's `Action` — the ONLY way a screen changes the app's state. An intent the core has no
 /// action for yet returns `nil` and changes nothing: a screen never pretends something happened.
 enum Intent: Equatable, Sendable {
+    case chat(ChatAction)
     // Composer
     case compose(String)
     case answerQuestion(id: String, options: [String], text: String, revision: Int?)
@@ -93,6 +94,7 @@ enum Intent: Equatable, Sendable {
     /// The core action for this intent, where the core has one. `now` stamps time-bearing actions.
     func action(now: Int64 = VoiceClock.nowMs()) -> Action? {
         switch self {
+        case .chat(let action): return .chat(action)
         case .compose(let text): return .compose(text: text)
         case .answerQuestion(let id, let options, let text, let revision): return .answerQuestion(id: id, options: options, text: text, revision: revision, clientID: UUID().uuidString.lowercased(), at: now)
         case .sendText: return .sendDraftNow()

@@ -18,30 +18,35 @@ FEATURES = {
                 'InteractionTests/testTheyMatch', 'InteractionTests/testAWait', 'InteractionTests/testLeaving',
                 'AccessibilityLayoutTests/testEveryPairing', 'AccessibilityLayoutTests/testThePairing',
                 'AccessibilityLayoutTests/testATakeover', 'AccessibilityLayoutTests/testSystemAccessibilityAudit'),
-    'Composer': ('ScreenshotTests/testComposer', 'ScreenshotTests/testConversation', 'ScreenshotTests/testConnection',
+    'Composer': ('ChatJourneyTests/',
+                 'ScreenshotTests/testComposer', 'ScreenshotTests/testConversation', 'ScreenshotTests/testConnection',
                  'InteractionTests/testCompose', 'InteractionTests/testReading', 'InteractionTests/testScrolling', 'QuestionTests/',
                  'AccessibilityLayoutTests/'),
-    'Voice': ('ScreenshotTests/testVoice', 'InteractionTests/testHold', 'InteractionTests/testATap',
+    'Voice': ('ChatJourneyTests/',
+              'ScreenshotTests/testVoice', 'InteractionTests/testHold', 'InteractionTests/testATap',
               'InteractionTests/testSlide', 'InteractionTests/testBackground', 'InteractionTests/testAPress',
               'InteractionTests/testTheMicrophone', 'AccessibilityLayoutTests/testLockedRecording',
               'AccessibilityLayoutTests/testTheMicrophone', 'AccessibilityLayoutTests/testTheKeptVoice',
               'AccessibilityLayoutTests/testSystemAccessibilityAudit'),
-    'Settings': ('ScreenshotTests/testSettings', 'ScreenshotTests/testNotifications', 'InteractionTests/testSettings',
+    'Settings': ('ChatJourneyTests/',
+                 'ScreenshotTests/testSettings', 'ScreenshotTests/testNotifications', 'InteractionTests/testSettings',
                  'InteractionTests/testNotNow', 'AccessibilityLayoutTests/testOverlays',
                  'AccessibilityLayoutTests/testSettings', 'AccessibilityLayoutTests/testADialog',
                  'AccessibilityLayoutTests/testTheMicrophone',
                  'AccessibilityLayoutTests/testSystemAccessibilityAudit'),
-    'Conversation': ('ScreenshotTests/', 'QuestionTests/', 'InteractionTests/testCompose',
+    'Conversation': ('ChatJourneyTests/',
+                     'ScreenshotTests/', 'QuestionTests/', 'InteractionTests/testCompose',
                      'InteractionTests/testReading', 'InteractionTests/testScrolling',
                      'InteractionTests/testLedgerTimestampStartsThePhoneFileFlow', 'AccessibilityLayoutTests/'),
-    'Attachments': ('ScreenshotTests/testConversation', 'ScreenshotTests/testComposer',
+    'Attachments': ('ChatJourneyTests/',
+                    'ScreenshotTests/testConversation', 'ScreenshotTests/testComposer',
                     'InteractionTests/testCompose', 'AccessibilityLayoutTests/testSystemAccessibilityAudit'),
 }
 
 
 # Adding a source file or test case requires a new scope review. Until then,
 # the selector falls back to full coverage rather than guessing its dependencies.
-REVIEWED_CASES = '6c20f8167d447dbf01447379aad68ddca8d656dcd477f05bd629ce10a3004691'
+REVIEWED_CASES = '2a95bfa17ac9e8832964a33e74ab477173363ebd097273d2d0f3e5a4a7ec14b0'
 REVIEWED_FEATURE_FILES = {
     'App/Features/Attachments/AttachmentModel.swift',
     'App/Features/Attachments/AttachmentViews.swift',
