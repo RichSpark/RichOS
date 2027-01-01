@@ -38,6 +38,7 @@ public struct SharedIntake: Codable, Equatable, Sendable {
     public struct Item: Codable, Equatable, Sendable {
         public var clientID: String
         /// The commit request's exact bytes, serialized once by the extension.
+        public var accepted: Bool?
         public var commitBody: String
         /// The caption, when it rides on this message.
         public var text: String?
@@ -51,6 +52,8 @@ public struct SharedIntake: Codable, Equatable, Sendable {
     /// The extension already had every commit answered 200 ("Sent to Rich"): show it, never send it.
     public var alreadyAccepted: Bool
     public var chatID: String?
+    public var newCompanyID: String?
+    public var createdThreadID: String?
     public init(messages: [Item], createdAt: Int64, alreadyAccepted: Bool, chatID: String? = nil) {
         self.chatID = chatID
         self.messages = messages; self.createdAt = createdAt; self.alreadyAccepted = alreadyAccepted
@@ -151,15 +154,22 @@ extension ConversationReducer {
         let fresh = intake.messages.filter { item in
             !s.messages.contains { $0.id == item.clientID || $0.clientID == item.clientID }
         }
-        guard intake.alreadyAccepted || s.outbox.count + fresh.count <= outboxLimit else {
+        guard intake.alreadyAccepted || s.outbox.count + fresh.filter({ $0.accepted != true }).count <= outboxLimit else {
             s.toast = .outboxFull(limit: outboxLimit)
             return
         }
+        // A share saved before the update may already be waiting in this
+        // unaddressed draft. The oldest file still creates the chat.
+        if intake.newCompanyID != nil,
+           let index = s.book?.local.firstIndex(where: { $0.id == intake.chatID && $0.last_at == nil }) {
+            startWaiting(&s, index: index, &effects)
+        }
         for item in fresh {
             let refs = item.files.map { AttachmentRef(id: $0.id, name: $0.name, mediaType: $0.mediaType, byteCount: $0.byteCount) }
+            let accepted = intake.alreadyAccepted || item.accepted == true
             s.messages.append(Message(id: item.clientID, author: .me, text: item.text ?? "", sentAt: intake.createdAt,
-                                      delivery: intake.alreadyAccepted ? nil : .waiting, clientID: item.clientID, attachments: refs))
-            if !intake.alreadyAccepted {
+                                      delivery: accepted ? nil : .waiting, clientID: item.clientID, attachments: refs))
+            if !accepted {
                 var pending = OutboxItem(clientID: item.clientID, kind: .text, body: item.commitBody,
                                          queuedAt: intake.createdAt, files: item.files)
                 if let local = intake.chatID, let thread = s.book?.createdThreads?[local] {

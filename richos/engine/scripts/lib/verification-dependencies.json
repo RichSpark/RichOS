@@ -15583,7 +15583,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
-          "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
+          "sha256": "ef6ae7d45912b5d7c7580061d28097b95582d65e2f4aadfc883f93ecd908aad8",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {
@@ -15760,7 +15760,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
-          "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
+          "sha256": "ef6ae7d45912b5d7c7580061d28097b95582d65e2f4aadfc883f93ecd908aad8",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree. Renewed 2026-12-23: a slot record also names its app conversation, and another one's run is printed only as other work (resource_waits.foreign). No configuration key."
         },
         {

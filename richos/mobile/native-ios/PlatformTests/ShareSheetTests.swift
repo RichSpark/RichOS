@@ -25,7 +25,7 @@ final class ShareSheetTests: XCTestCase {
 
     private func pair(appearance: String = "dark") throws {
         try ShareContext(paired: true, macName: "Sam’s Mac", threadID: "thr_5c1e", macAcceptsAttachments: true,
-                         appearance: appearance).write(container: container)
+                         appearance: appearance, canSign: true).write(container: container)
     }
 
     private func file(_ name: String, bytes: Int, fill: UInt8 = 7) throws -> URL {
@@ -71,11 +71,12 @@ final class ShareSheetTests: XCTestCase {
 
     /// Renders the sheet as the extension shows it (402 × 874 pt, the round-12 phone) and writes it.
     private func snapshot(_ model: ShareModel, _ name: String, appearance: Appearance = .dark) throws {
-        let view = ShareSheetView(model: model).palette(Palette.for(appearance)).frame(width: 402, height: 874)
+        let size = name.hasSuffix("-se") ? CGSize(width: 375, height: 667) : CGSize(width: 402, height: 874)
+        let view = ShareSheetView(model: model).palette(Palette.for(appearance)).frame(width: size.width, height: size.height)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 3
         let image = try XCTUnwrap(renderer.uiImage, "the sheet did not render")
-        XCTAssertEqual(image.size, CGSize(width: 402, height: 874))
+        XCTAssertEqual(image.size, size)
         guard let directory = ProcessInfo.processInfo.environment["RICHOS_SNAPSHOT_DIR"] else { return }
         let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name)-\(appearance.rawValue).png")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -230,6 +231,150 @@ final class ShareSheetTests: XCTestCase {
         try snapshot(model, "share-sent")
     }
 
+    private func chats(last: String? = "a", draft: Bool = false) throws {
+        let json = """
+        {"companies":[{"id":"one","name":"North Studio"},{"id":"two","name":"Lumen & Oak"},{"id":"three","name":"Den"}],
+         "chats":[{"id":"a","title":"The lease","company_id":"one","company":"North Studio","state":"needs_you"},
+                  {"id":"b","title":"The invitations for the party at the end of the year","company_id":"two","company":"Lumen & Oak"},
+                  {"id":"c","title":"Phone call"},
+                  {"id":"archived","title":"Last year","archived":true}],
+         "local":[], "waiting":[]}
+        """
+        var list = try JSONDecoder().decode(ShareDirectory.self, from: Data(json.utf8))
+        list.lastID = last
+        if draft { list.local = [try JSONDecoder().decode(Chat.self, from: Data(#"{"id":"draft","title":"New chat"}"#.utf8))] }
+        try ShareContext(paired: true, macName: "Sam’s Mac", threadID: last, macAcceptsAttachments: true,
+                         directory: list, canSign: true).write(container: container)
+    }
+
+    private func bothSizes(_ sheet: ShareModel, _ name: String) throws {
+        for appearance in [Appearance.light, .dark] {
+            try snapshot(sheet, name, appearance: appearance)
+            try snapshot(sheet, name + "-se", appearance: appearance)
+        }
+    }
+
+    func testChangeKeepsCaptionAndFilesAndNamesTheExactChat() async throws {
+        try chats()
+        let mac = AcceptingMac()
+        let sheet = model(transport: mac)
+        await sheet.load([provider(try file("Q3 plan.pdf", bytes: 32), type: .pdf)])
+        sheet.caption = "Please check"
+        XCTAssertEqual(sheet.destination?.id, "a")
+        try bothSizes(sheet, "named")
+        sheet.change()
+        XCTAssertEqual(sheet.pane, .chats)
+        try bothSizes(sheet, "choose")
+        let list = try XCTUnwrap(sheet.context.directory)
+        sheet.choose(try XCTUnwrap(list.list(company: nil, search: "invitation").first))
+        XCTAssertEqual(sheet.destination?.companyName, "Lumen & Oak")
+        XCTAssertEqual(sheet.caption, "Please check")
+        XCTAssertEqual(sheet.previews.count, 1)
+        try bothSizes(sheet, "long")
+        sheet.send()
+        try await waitForDone(sheet)
+        XCTAssertEqual(sheet.phase, .done(.sent))
+        XCTAssertEqual(inbox.loadAll().first?.threadID, "b")
+        XCTAssertEqual(model(transport: nil).destination?.id, "a", "the last chat open in the app stays put")
+    }
+
+    func testAnEmptyNewChatAloneOffersCompaniesInsteadOfAChatList() async throws {
+        var state = AppState()
+        state.pairing = .paired
+        state.consentGiven = true
+        state.mac = MacLink(origin: "https://c-x.richos.ceo", route: .connect, threadID: "gone")
+        let data = Data(#"{"companies":[{"id":"one","name":"North Studio"},{"id":"two","name":"Lumen & Oak"}],"chats":[]}"#.utf8)
+        let frame = try JSONDecoder().decode(ChatFrame.self, from: data)
+        state = Reducer.reduce(state, .chat(.snapshot(["chats"], frame, "gone", nil))).state
+        state = Reducer.reduce(state, .chat(.new(id: "empty", company: nil))).state
+        XCTAssertEqual(state.chatID, "empty")
+        try ShareContext(paired: true, macName: "Sam’s Mac", threadID: nil, macAcceptsAttachments: true,
+                         directory: state.shareDirectory).write(container: container)
+        let sheet = model(transport: nil)
+        await sheet.load([provider(try jpeg("IMG_1.jpg"), type: .jpeg)])
+        XCTAssertFalse(sheet.hasChats)
+        sheet.change()
+        XCTAssertEqual(sheet.pane, .companies)
+        sheet.back()
+        XCTAssertEqual(sheet.pane, .compose)
+        XCTAssertTrue(inbox.loadAll().isEmpty)
+        sheet.cancel()
+    }
+
+    func testChangeOffersChatsEvenWithNoNamedDestinationAndBackReturnsToThem() async throws {
+        let photo = try jpeg("IMG_1.jpg")
+        for last in ["gone", "archived", "draft"] {
+            try chats(last: last, draft: last == "draft")
+            let sheet = model(transport: nil)
+            await sheet.load([provider(photo, type: .jpeg)])
+            XCTAssertEqual(sheet.destination?.title, "New chat")
+            XCTAssertEqual(sheet.destination?.companyName, "Choose a company")
+            sheet.change()
+            XCTAssertEqual(sheet.pane, .chats)
+            sheet.newChat(in: nil)
+            XCTAssertEqual(sheet.pane, .companies)
+            sheet.back()
+            XCTAssertEqual(sheet.pane, .chats)
+            sheet.back()
+            XCTAssertEqual(sheet.pane, .compose)
+            sheet.send()
+            XCTAssertEqual(sheet.pane, .companies)
+            XCTAssertTrue(inbox.loadAll().isEmpty)
+            sheet.back()
+            XCTAssertEqual(sheet.pane, .chats)
+            sheet.cancel()
+        }
+    }
+
+    func testChooseCompanyForDraftAndNewChatAreDifferentDestinations() async throws {
+        try chats(last: "draft", draft: true)
+        let mac = AcceptingMac()
+        let sheet = model(transport: mac)
+        let photo = try jpeg("IMG_1.jpg")
+        await sheet.load([provider(photo, type: .jpeg)])
+        try bothSizes(sheet, "company-required")
+        sheet.send()
+        XCTAssertTrue(inbox.loadAll().isEmpty)
+        XCTAssertTrue(mac.targets.isEmpty)
+        XCTAssertEqual(sheet.pane, .companies)
+        try bothSizes(sheet, "companies")
+        sheet.pick("two")
+        XCTAssertEqual(sheet.destination?.id, "draft")
+        sheet.send()
+        try await waitForDone(sheet)
+        let first = try XCTUnwrap(inbox.loadAll().first)
+        XCTAssertEqual(first.companyID, "two")
+        XCTAssertEqual(first.createdThreadID, "created")
+        let next = model(transport: mac)
+        await next.load([provider(photo, type: .jpeg)])
+        XCTAssertEqual(next.destination?.id, "created")
+        next.change()
+        next.newChat(in: nil)
+        next.pick("three")
+        XCTAssertNil(next.destination?.id)
+        XCTAssertEqual(next.destination?.companyID, "three")
+    }
+
+    func testEarlierWorkWaitsAndNoCompanyCallIsAddressable() async throws {
+        try chats(last: "c")
+        let photo = try jpeg("IMG_1.jpg")
+        let first = model(transport: nil)
+        await first.load([provider(photo, type: .jpeg)])
+        XCTAssertEqual(first.destination?.companyName, "No company")
+        first.send()
+        try await waitForDone(first)
+        XCTAssertEqual(inbox.loadAll().first?.threadID, "c")
+        let mac = AcceptingMac()
+        let second = model(transport: mac)
+        await second.load([provider(photo, type: .jpeg)])
+        XCTAssertEqual(second.context.directory?.waiting, ["c"])
+        second.send()
+        try await waitForDone(second)
+        XCTAssertEqual(second.phase, .done(.saved(.cannotSendHere)))
+        XCTAssertTrue(mac.targets.isEmpty)
+        XCTAssertEqual(inbox.loadAll().count, 2)
+    }
+
     private func waitForDone(_ model: ShareModel) async throws {
         for _ in 0..<100 {
             if case .done = model.phase { return }
@@ -246,7 +391,7 @@ final class AcceptingMac: MacRequests, @unchecked Sendable {
     var targets: [String] { lock.lock(); defer { lock.unlock() }; return seen }
     func send(_ method: String, _ target: String, body: Data, contentType: String) async throws -> HTTPResponse {
         record(target)
-        return HTTPResponse(status: 200, body: Data(#"{"duplicate":false}"#.utf8))
+        return HTTPResponse(status: 200, body: Data(#"{"duplicate":false,"thread_id":"created"}"#.utf8))
     }
     private func record(_ target: String) {
         lock.lock(); defer { lock.unlock() }

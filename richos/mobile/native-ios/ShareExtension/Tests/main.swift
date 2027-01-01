@@ -224,7 +224,10 @@ await checkAsync("A3 accepted within the wait: Sent", await ShareAttempt.run(two
 let companies = try JSONDecoder().decode(ChatFrame.self, from: Data(#"{"companies":[{"id":"north","name":"Northwind"},{"id":"other","name":"Other"}],"chats":[]}"#.utf8))
 let chats = Reducer.reduce(state, .chat(.snapshot(["chats"], companies, "thr_5c1e", nil))).state
 let draft = Reducer.reduce(chats, .chat(.new(id: "local", company: "north"))).state
-let destination = SharePlatform.context(for: draft, macAcceptsAttachments: true)
+let empty = SharePlatform.context(for: draft, macAcceptsAttachments: true)
+check("S0 an empty new chat keeps the previous address", empty.threadID == "thr_5c1e" && empty.localChat == nil)
+let written = Reducer.reduce(draft, .compose(text: "Keep my words")).state
+let destination = SharePlatform.context(for: written, macAcceptsAttachments: true)
 check("S1 the extension targets the open draft, not the last Mac thread", destination.threadID == "local" && destination.localChat == true)
 let deferred = try inbox.write(caption: "For Northwind", files: [photo1], threadID: destination.threadID!, nowMs: 20, localChat: destination.localChat)
 let otherMac = FakeMac { _, _ in json(200, "{}") }
@@ -242,6 +245,76 @@ check("A4 no answer within the wait: Saved, and the sheet did not wait for the M
 await checkAsync("A5 a refusal is Saved with the Mac's words",
       await ShareAttempt.run(two, inbox: inbox, transport: FakeMac { _, _ in json(422, #"{"retry":false,"reason":"Not a PDF."}"#) }, online: true)
           == .saved(.refused("Not a PDF.")))
+
+// A first commit may be accepted just before a timeout. Its duplicate returns
+// the same address. Never post the second commit against a local placeholder.
+let newShare = try inbox.write(caption: "Two", files: [try staged("first.jpg", "image/jpeg"),
+    try staged("later.pdf", "application/pdf")], threadID: "local", nowMs: 1234,
+    localChat: true, companyID: "lumen", newID: nextID)
+let partial = FakeMac { request, index in
+    if index == 2 { return json(200, #"{"thread_id":"actual","duplicate":true}"#) }
+    return json(index == 4 ? 503 : 200, #"{"retry":true}"#)
+}
+await checkAsync("N1 second commit unconfirmed means Saved",
+    await ShareAttempt.run(newShare, inbox: inbox, transport: partial, online: true) == .saved(.notConfirmed))
+let replay = inbox.loadAll().first { $0.id == newShare.id }!
+check("N2 only the first message requests the chosen company",
+      replay.messages[0].commitBody.contains(#""company_id":"lumen""#) &&
+      replay.messages[1].commitBody.contains(#""thread_id":"actual""#) &&
+      !replay.messages[1].commitBody.contains("company_id"))
+check("N3 first acceptance and exact follower bytes are durable",
+      replay.createdThreadID == "actual" && replay.messages[0].accepted == true &&
+      replay.messages[1].accepted != true && partial.requests.count == 4 &&
+      Data(replay.messages[1].commitBody.utf8) == partial.requests[3].body)
+let missingID = FakeMac { _, _ in json(200, "{}") }
+await checkAsync("N4 absent thread receipt never sends a follower",
+    await ShareAttempt.run(newShare, inbox: inbox, transport: missingID, online: true) == .saved(.notConfirmed))
+check("N5 only one upload and one commit", missingID.requests.count == 2)
+let resumed = FakeMac { _, _ in json(200, "{}") }
+await checkAsync("N6 only the unaccepted follower is retried",
+    await ShareAttempt.run(replay, inbox: inbox, transport: resumed, online: true) == .sent)
+check("N7 identical bytes after timeout", resumed.requests.count == 2 &&
+      resumed.requests.last?.body == Data(replay.messages[1].commitBody.utf8))
+
+// One origin and the app's existing signing identity. Reads and signatures
+// are inside ShareAttempt's deadline. There is no pairing from the extension.
+actor ShareMac: HTTPTransport {
+    var requests: [HTTPRequest] = []
+    var online: Bool
+    init(online: Bool = true) { self.online = online }
+    func send(_ request: HTTPRequest, origin: String) async throws -> HTTPResponse {
+        guard online else { throw URLError(.notConnectedToInternet) }
+        requests.append(request)
+        return HTTPResponse(status: 200, headers: ["X-RichOS-Challenge": "test"])
+    }
+}
+let shareKeys = MemoryIdentityStore()
+let origin = state.mac!.origin
+let signer = await shareKeys.signer(for: origin)
+state.mac?.deviceID = DeviceIdentity(publicPoint: try await signer.publicPoint()).deviceID
+let pair = SharePairing(state)!
+let wire = ShareMac()
+let direct = ShareConnection(pair: pair, keys: shareKeys, transport: wire)
+let upload = try inbox.write(caption: "A signed message", files: [photo1], threadID: "thr_5c1e",
+                             nowMs: 2000, pairing: pair)
+await checkAsync("N8 signed try succeeds", await ShareAttempt.run(upload, inbox: inbox, transport: direct, online: true) == .sent)
+let exchanges = await wire.requests
+check("N9 one probe, signed upload and signed commit with the exact saved body",
+      exchanges.count == 3 && exchanges.first?.target == "/api/challenge" &&
+      exchanges.dropFirst().allSatisfy { $0.headers["Authorization"] != nil } &&
+      exchanges.last?.body == Data(upload.messages[0].commitBody.utf8))
+let noKey = MemoryIdentityStore()
+let absent = ShareConnection(pair: pair, keys: noKey, transport: wire)
+await checkAsync("N10 a missing identity saves without creating a key",
+    await ShareAttempt.run(upload, inbox: inbox, transport: absent, online: true) == .saved(.cannotSendHere))
+await checkAsync("N11 Share never makes a key", await noKey.existingSigner(for: origin) == nil)
+_ = await noKey.signer(for: origin)
+await checkAsync("N12 a mismatched identity cannot send",
+    await ShareAttempt.run(upload, inbox: inbox, transport: absent, online: true) == .saved(.cannotSendHere))
+await checkAsync("N13 no traffic for an unverified identity", await wire.requests.count == 3)
+let away = ShareConnection(pair: pair, keys: shareKeys, transport: ShareMac(online: false))
+await checkAsync("N14 an unreachable Mac explains why the share is saved",
+    await ShareAttempt.run(upload, inbox: inbox, transport: away, online: true) == .saved(.offline))
 
 // --- a HEIC photo becomes a JPEG Rich can read ----------------------------------------------------
 func makeImage(width: Int, height: Int, type: UTType, to url: URL, gps: Bool) -> Bool {

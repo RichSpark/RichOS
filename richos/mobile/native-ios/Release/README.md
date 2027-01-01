@@ -39,7 +39,10 @@ The suite `richos/app/scripts/native-ios-share.test.sh` runs all five.
 2. **Register the permanent bundle identifier `dev.richos.connect`** with Push Notifications and
    App Groups. Register its `.notification-service` and `.share` extension identifiers and
    `group.dev.richos.connect`; assign that App Group to the app and Share extension. The source,
-   CLI and push registration use this ID. Enable the same topic in the private Connect profile
+   CLI and push registration use this ID. The app and Share use the Keychain group
+   `$(AppIdentifierPrefix)dev.richos.connect.signing` for a verified copy of the device key.
+   The notification service has only the separate preview group. Verify both groups in the
+   signed build before testing direct sharing. Enable the same topic in the private Connect profile
    after verifying the APNs keys cover it.
 3. **The App Store Connect app record**, the current license agreement and a team **App Manager**
    API key (not Admin).

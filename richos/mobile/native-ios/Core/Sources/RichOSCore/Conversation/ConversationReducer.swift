@@ -47,6 +47,7 @@ public enum ConversationReducer {
         case .questionAnswered(_, let q, _):
             owner = q.thread_id
         case .takeShare(let intake, _):
+            guard prepareShare(intake, in: &s, &effects) else { return }
             owner = intake.chatID.map { s.book?.createdThreads?[$0] ?? $0 }
             if let owner, owner != s.chatID, s.book != nil, s.book?.windows[owner] == nil {
                 s.book?.windows[owner] = ChatWindow()

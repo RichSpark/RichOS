@@ -46,9 +46,11 @@ private final class ChatWalk {
     var pages = RecentPages()
     var told: [String: StreamRow] = [:]
     var reads = [String: Int](), budget = [String: Int]()
+    var sampled = Set<String>()
     var flight: (end: ContinuousClock.Instant, read: RecentPages.Read, lastAt: String?, result: Action)?
     var liveIssue: String?
     var teamJob: String?
+    var jobState = "working"
     var fail = false, trace = [String](), dropped: String?
     var random: WalkRandom
     let seed: Int, target: String, other: String, anchor: ReadingAnchor
@@ -68,6 +70,7 @@ private final class ChatWalk {
     func act(_ action: Action) {
         let result = Reducer.reduce(phone, action)
         phone = result.state
+        pages.observe(action, in: phone, at: now)
         if !phone.linkOpen { pages = RecentPages(); flight = nil }
         for effect in result.effects {
             if case .loadRecent(let id) = effect, phone.linkOpen { pages.request(id, in: phone, at: now) }
@@ -86,7 +89,7 @@ private final class ChatWalk {
                 for action in actions { act(action) }
             } else if let read = pages.next, read.deadline <= until {
                 now = max(now, read.deadline)
-                guard pages.begin(read, in: phone) else { continue }
+                guard pages.begin(read, in: phone, at: now) else { continue }
                 let id = read.id
                 let lastAt = phone.book?.entry(id)?.last_at
                 if fail {
@@ -95,6 +98,12 @@ private final class ChatWalk {
                     dropped = id
                     flight = (now, read, lastAt, .chat(.retryRecent(afterMs: ConversationReducer.firstRetryMs)))
                 } else {
+                    // One early look per turn before the list reports its end.
+                    // The Mac may finish before that list update reaches the phone.
+                    if phone.book?.entry(id)?.state == "working", let lastAt,
+                       sampled.insert("\(id):\(lastAt)").inserted {
+                        budget[id, default: 0] += 1
+                    }
                     reads[id, default: 0] += 1
                     note("GET \(id)")
                     flight = (now + .milliseconds(100), read, lastAt, page(id))
@@ -115,7 +124,7 @@ private final class ChatWalk {
         let last = mac[id]!.last { $0.kind == "text" }!
         return Chat(
             id: id, title: id, company_id: "north", last_at: Self.at(last.cursor),
-            state: last.complete && id != teamJob ? "new" : "working", last_words: last.text)
+            state: id == teamJob ? jobState : (last.complete ? "new" : "working"), last_words: last.text)
     }
     func card(_ id: String, _ n: Int, _ kind: Int) -> StreamRow {
         var item = Self.row(id, n)
@@ -250,16 +259,24 @@ private final class ChatWalk {
             message(row)
             directory()
         }
+        if seed.isMultiple(of: 32) { jobState = "needs_you" }
         append(complete: true)
-        advance(20_000)
+        advance(5_000)
+        let glance = try AppState(restoring: phone.persisted)
+        guard reads[id] == before + 1,
+              glance.book?.windows[id]?.messages.last?.text == mac[id]!.last?.text else { return false }
+        jobState = jobState == "working" ? "needs_you" : "working"
         append(complete: true)
-        advance(20_000)
+        advance(15_000)
         append(complete: false)
-        advance(19_999)
-        guard reads[id, default: 0] == before else { return false }
-        advance(201)
+        for _ in 0..<20 {
+            message(mac[id]!.last!)
+            advance(2_000)
+        }
+        guard reads[id] == before + 1 else { return false }
+        advance(500)
         let unfinished = mac[id]!.count - 1
-        guard reads[id] == before + 1, phone.book?.loaded.contains(id) == false,
+        guard reads[id] == before + 2, phone.book?.loaded.contains(id) == false,
               phone.book?.windows[id]?.messages.map(\.id) == mac[id]!.dropLast().map(\.id) else { return false }
         mac[id]![unfinished].complete = true
         message(mac[id]![unfinished])
@@ -270,14 +287,17 @@ private final class ChatWalk {
         act(.connectionLost(at: 2))
         let saved = try AppState(restoring: phone.persisted)
         guard saved.book?.windows[id]?.messages.map(\.text) == mac[id]!.map(\.text),
-              reads[id] == before + 3 else { return false }
+              reads[id] == before + 4 else { return false }
         act(.connected(at: 3))
+        append(complete: true)
+        advance(500)
+        guard reads[id] == before + 5 else { return false }
         append(complete: true)
         advance(500)
         teamJob = nil
         directory()
         advance(500)
-        return reads[id] == before + 4 && phone.book?.windows[id]?.messages.last?.id == mac[id]!.last?.id
+        return reads[id] == before + 6 && phone.book?.windows[id]?.messages.last?.id == mac[id]!.last?.id
     }
 
     func run() throws -> [String] {

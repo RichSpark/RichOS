@@ -939,12 +939,17 @@ extension PhoneChatsTests {
         var frame = try changed(s, minute: 43)
         frame.chats[0].state = "working"
         await store.apply(.chat(.changes(frame))).value
+        for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(await mac.requests.count == 1)
+        frame.chats[0].last_at = "2026-12-31T12:44:00.000Z"
+        frame.chats[0].state = "needs_you"
+        await store.apply(.chat(.changes(frame))).value
         try await Task.sleep(for: .milliseconds(350))
-        #expect(await mac.requests.isEmpty)
+        #expect(await mac.requests.count == 1)
         frame.chats[0].state = "new"
         await store.apply(.chat(.changes(frame))).value
         for _ in 0..<100 where store.state.needsRecent { try await Task.sleep(for: .milliseconds(15)) }
-        #expect(await mac.requests.count == 1)
+        #expect(await mac.requests.count == 2)
         #expect(!store.state.needsRecent)
     }
 }
@@ -1006,5 +1011,163 @@ extension PhoneChatsTests {
         let next = try #require(pages.next)
         let restarted = pages.begin(next, in: s)
         #expect(restarted)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func sheetDestinationIsNeverAnotherCompanyOrAnArbitraryChat() throws {
+        var s = try paired()
+        let i = try #require(s.book?.chats.firstIndex { $0.id == "thr_lease" })
+        s.book?.chats[i].company_id = nil
+        s.book?.chats[i].company = nil
+        let existing = try #require(s.shareDirectory)
+        #expect(existing.destination.id == "thr_lease")
+        #expect(existing.destination.companyName == "No company")
+        #expect(existing.destination.canSend)
+        s.book?.chats[i].archived = true
+        let gone = try #require(s.shareDirectory)
+        #expect(gone.destination.id == nil && !gone.destination.canSend)
+        #expect(gone.companies.map(\.id) == ["north", "lumen", "den"])
+        #expect(gone.newChat(in: "lumen").companyName == gone.companies[1].name)
+        #expect(!gone.newChat(in: "absent").canSend)
+        s.book?.chats.remove(at: i)
+        s.book?.companies = [gone.companies[1]]
+        #expect(s.shareDirectory?.destination.companyID == "lumen")
+    }
+
+    @Test func sheetCreatesItsOwnChatWithoutOpeningItAndKeepsTheSameBytes() throws {
+        var s = try paired()
+        s.draft = "Leave this here"
+        var share = AttachmentTests.intake()
+        share.chatID = "sheet"
+        share.newCompanyID = "lumen"
+        let first = share.messages[0]
+        let expected = PairingWire.attachmentCommitBody(clientID: first.clientID, threadID: nil, text: first.text,
+            files: first.files.map { ($0.id, $0.sha256) }, sentAtISO: ConversationReducer.isoMillis(share.createdAt), companyID: "lumen")
+        share.messages[0].commitBody = String(decoding: expected, as: UTF8.self)
+        s = Reducer.reduce(s, .takeShare(share, at: 2_000)).state
+        #expect(s.chatID == "thr_lease" && s.draft == "Leave this here" && s.messages.isEmpty)
+        #expect(s.outbox.first?.body == share.messages[0].commitBody)
+        #expect(s.outbox.first?.creatingCompany == "lumen")
+        #expect(s.outbox.last?.readyForThread == false)
+        #expect(s.waitingChatIDs.contains("sheet"))
+        s = try AppState(restoring: s.persisted)
+        s = Reducer.reduce(s, .chat(.created(client: "c1", thread: "real", hash: nil, at: 3_000))).state
+        #expect(s.outbox.map(\.thread) == ["real"])
+        #expect(s.chatID == "thr_lease" && s.draft == "Leave this here")
+    }
+
+    @Test func sheetNamesTheDraftAndAttachesItsReceiptWithoutLosingUnsentWords() throws {
+        for accepted in [false, true] {
+            var s = try paired()
+            s = Reducer.reduce(s, .chat(.new(id: "draft", company: nil))).state
+            s.draft = "Keep writing"
+            let destination = try #require(s.shareDirectory?.destination)
+            #expect(destination.id == "draft" && !destination.canSend)
+            var share = AttachmentTests.intake(accepted: accepted)
+            share.chatID = "draft"
+            share.newCompanyID = "lumen"
+            if accepted { share.createdThreadID = "made" }
+            s = Reducer.reduce(s, .takeShare(share, at: 2_000)).state
+            #expect(s.draft == "Keep writing")
+            #expect(s.chatID == (accepted ? "made" : "draft"))
+            #expect(s.currentChat?.company_id == "lumen")
+            #expect(s.outbox.count == (accepted ? 0 : 2))
+            #expect(s.messages.map(\.id) == ["c1", "c2"])
+        }
+    }
+
+    @Test func sheetPartialReceiptQueuesOnlyTheRemainingFile() throws {
+        var s = try paired()
+        var share = AttachmentTests.intake()
+        share.chatID = "sheet"
+        share.newCompanyID = "lumen"
+        share.createdThreadID = "made"
+        share.messages[0].accepted = true
+        s = Reducer.reduce(s, .takeShare(share, at: 2_000)).state
+        s = Reducer.reduce(s, .takeShare(share, at: 2_001)).state
+        #expect(s.chatID == "thr_lease")
+        #expect(s.outbox.map(\.clientID) == ["c2"])
+        #expect(s.outbox.first?.thread == "made")
+        #expect(s.book?.windows["made"]?.messages.map(\.id) == ["c1", "c2"])
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func sheetUsesTheFirstSharesAddressBeforeTheAppOpens() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "draft", company: nil))).state
+        s.draft = "Keep writing"
+        var saved = try #require(s.shareDirectory)
+        saved.includeShare(id: "draft", company: "lumen", created: nil, waiting: true, at: 1_000)
+        #expect(saved.destination.companyID == "lumen")
+        #expect(!saved.destination.startsChat)
+        #expect(saved.waiting.contains("draft"))
+        var sent = try #require(s.shareDirectory)
+        sent.includeShare(id: "draft", company: "lumen", created: "mac", waiting: false, at: 1_000)
+        #expect(sent.destination.id == "mac" && !sent.destination.local)
+        #expect(sent.waiting.isEmpty)
+        sent.includeShare(id: "other", company: "north", created: nil, waiting: true, at: 2_000)
+        #expect(sent.destination.id == "mac")
+        #expect(sent.list(company: "north", search: nil).contains { $0.id == "other" })
+        #expect(s.shareDirectory?.destination.companyID == nil)
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func sheetCheckIgnoresUnrelatedChangesAndRejectsAnAddressThatMoved() throws {
+        var s = try paired()
+        let named = try #require(s.shareDirectory?.destination)
+        s.book?.chats[0].state = "working"
+        #expect(s.shareDirectory?.stillAddresses(named) == true)
+        s.book?.chats.removeAll { $0.id == named.id }
+        #expect(s.shareDirectory?.stillAddresses(named) == false)
+        s = Reducer.reduce(s, .chat(.new(id: "draft", company: nil))).state
+        s.draft = "Keep writing"
+        let chosen = try #require(s.shareDirectory?.newChat(in: "lumen", draft: "draft"))
+        #expect(s.shareDirectory?.stillAddresses(chosen) == true)
+        s = Reducer.reduce(s, .chat(.choose("north"))).state
+        #expect(s.shareDirectory?.stillAddresses(chosen) == false)
+    }
+
+    @Test func sheetCompanyChoiceUnblocksAnEarlierShareWaitingInThisDraft() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "draft", company: nil))).state
+        var first = AttachmentTests.intake()
+        first.chatID = "draft"
+        s = Reducer.reduce(s, .takeShare(first, at: 2_000)).state
+        #expect(s.outbox.first?.readyForThread == false)
+        var next = first
+        next.newCompanyID = "lumen"
+        next.messages = [SharedIntake.Item(clientID: "another", commitBody: "{}", text: nil, files: first.messages[0].files)]
+        s = Reducer.reduce(s, .takeShare(next, at: 3_000)).state
+        #expect(s.outbox.map(\.clientID) == ["c1", "c2", "another"])
+        #expect(s.outbox.map(\.creatingCompany) == ["lumen", nil, nil])
+        #expect(s.outbox.first?.body?.contains("lumen") == true)
+        #expect(s.currentChat?.company_id == "lumen")
+    }
+}
+
+extension PhoneChatsTests {
+    @Test func sheetSkipsAnEmptyNewChatButKeepsWorkAndNeverGuessesAnotherChat() throws {
+        var s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "empty", company: "lumen"))).state
+        #expect(s.shareDirectory?.destination.id == "thr_lease")
+        #expect(s.shareDirectory?.list(company: nil, search: nil).contains { $0.id == "empty" } == false)
+        var again = Reducer.reduce(s, .chat(.list)).state
+        again = Reducer.reduce(again, .chat(.new(id: "again", company: nil))).state
+        #expect(again.shareDirectory?.destination.id == "thr_lease")
+        s.draft = "Keep writing"
+        #expect(s.shareDirectory?.destination.id == "empty")
+        s = Reducer.reduce(s, .sendDraft(clientID: "first", at: 1000)).state
+        #expect(s.shareDirectory?.destination.id == "empty")
+        s = Reducer.reduce(s, .chat(.new(id: "next", company: nil))).state
+        #expect(s.shareDirectory?.destination.id == "empty")
+        s = try paired()
+        s = Reducer.reduce(s, .chat(.new(id: "empty", company: nil))).state
+        s.book?.chats.removeAll { $0.id == "thr_lease" }
+        let fallback = try #require(s.shareDirectory?.destination)
+        #expect(fallback.id == nil && fallback.title == "New chat")
+        #expect(fallback.companyName == "Choose a company")
     }
 }

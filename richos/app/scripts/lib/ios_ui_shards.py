@@ -772,6 +772,25 @@ def selftest():
     check(-1 < suite.find('cp "$PREVIOUS/tests-$i.json" "$WORK/tests-$i.json"')
           < suite.rfind('rm -f "$WORK/tests-$i.json"', 0, enumerate_at),
           "a retry's copied enumeration is removed before xcodebuild enumerates the device again")
+    # Between devices an EXIT trap may see the preceding command's success status.
+    # Exercise that cleanup with no leases, before and after the success path
+    # retires last-work.txt. Only the latter may discard a closed device bundle.
+    cleanup = suite[suite.index("trap 'rc=$?; for udid"):].split("' EXIT", 1)[0] + "' EXIT"
+    with tempfile.TemporaryDirectory() as temp:
+        cache = Path(temp)
+        work = cache / "run.test"
+        pointer = cache / "last-work.txt"
+        bundle = work / "result-0.xcresult"
+        for interrupted in (True, False):
+            bundle.mkdir(parents=True, exist_ok=True)
+            if interrupted:
+                pointer.write_text(str(work) + "\n")
+            else:
+                pointer.unlink(missing_ok=True)
+            subprocess.run(["bash", "-c", 'CACHE="$1"; WORK="$2"; CREATED=()\n' + cleanup + "\ntrue",
+                            "cleanup", str(cache), str(work)], check=True, capture_output=True)
+            check((pointer.read_text().strip() == str(work) and bundle.is_dir()) if interrupted else not work.exists(),
+                  "keep a closed device between runs" if interrupted else "clean up after a completed suite")
     print("  shards selftest: %d passed, %d failed" % (ok, bad))
     return 1 if bad else 0
 

@@ -2230,6 +2230,31 @@ printf '%s\\n' '{"event":"finished","agent_id":"fixture"}' > "$RC_LEDGER"
                   "qualification": "qualification.json"}
         return crate, recipe, env
 
+    def test_only_the_empty_swiftpm_xcode_directory_is_build_output(self):
+        core = self.root / "richos/mobile/native-ios/Core"
+        core.mkdir(parents=True, exist_ok=True)
+        (core / "Package.swift").write_text("package")
+        for identity in (evidence.path_identity, evidence.inventory_identity):
+            with self.subTest(identity=identity.__name__):
+                before = identity(core)
+                metadata = core / ".swiftpm"
+                metadata.mkdir()
+                self.assertEqual(before, identity(core))
+                xcode = metadata / "xcode"
+                xcode.mkdir()
+                self.assertEqual(before, identity(core))
+                settings = xcode / "settings.json"
+                settings.write_text("{}")
+                self.assertNotEqual(before, identity(core))
+                settings.unlink()
+                xcode.rmdir()
+                xcode.symlink_to(core / "Package.swift")
+                self.assertNotEqual(before, identity(core))
+                xcode.unlink()
+                (metadata / "configuration").mkdir()
+                self.assertNotEqual(before, identity(core))
+                shutil.rmtree(metadata)
+
     def test_a_build_cache_written_beside_a_declared_input_is_not_that_input(self):
         # 2026-09-29: the lint's Clippy wrote crates/richos-user-update/target while
         # no-foreign-app-data, whose inputs include richos/app/crates, ran; its pass became
