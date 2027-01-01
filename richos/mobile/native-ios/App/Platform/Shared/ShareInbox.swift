@@ -113,6 +113,7 @@ struct ShareMessage: Codable, Equatable, Sendable {
     var itemIDs: [String]
     /// The commit request's exact bytes, serialized ONCE, resent byte for byte (contract §5.2).
     var commitBody: String
+    var accepted: Bool?
 }
 
 struct ShareEnvelope: Codable, Equatable, Identifiable, Sendable {
@@ -132,6 +133,9 @@ struct ShareEnvelope: Codable, Equatable, Identifiable, Sendable {
     var caption: String
     var threadID: String
     var localChat: Bool?
+    var companyID: String?
+    var createdThreadID: String?
+    var pairing: SharePairing?
     var items: [SharedItem]
     var messages: [ShareMessage]
     var delivery: Delivery
@@ -173,7 +177,8 @@ struct ShareInbox: Sendable {
     /// message's commit body once, and writes the manifest last. On any failure the directory is
     /// removed, so a half-written share never exists. The staged files are the caller's to remove.
     func write(caption: String, files: [StagedShareFile], threadID: String, nowMs: Int64,
-               localChat: Bool? = nil, limits: AttachmentLimits = .macDefault,
+               localChat: Bool? = nil, companyID: String? = nil, pairing: SharePairing? = nil,
+               limits: AttachmentLimits = .macDefault,
                id: String = UUID().uuidString.lowercased(),
                newID: () -> String = { UUID().uuidString.lowercased() }) throws -> ShareEnvelope {
         guard !files.isEmpty else { throw ShareInboxError.nothingToSend }
@@ -213,10 +218,10 @@ struct ShareInbox: Sendable {
                                         relativePath: "\(Self.relativeRoot)/\(id)/\(stored)", byteCount: data.count,
                                         sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()))
             }
-            let messages = try Self.plan(items: items, caption: caption, threadID: localChat == true ? nil : threadID, sentAtMs: nowMs,
+            let messages = try Self.plan(items: items, caption: caption, threadID: localChat == true ? nil : threadID, companyID: companyID, sentAtMs: nowMs,
                                          maxMessageBytes: limits.maxMessageBytes, newID: newID)
             let envelope = ShareEnvelope(schemaVersion: ShareEnvelope.schemaVersion, id: id, createdAtMs: nowMs,
-                                         caption: caption, threadID: threadID, localChat: localChat, items: items,
+                                         caption: caption, threadID: threadID, localChat: localChat, companyID: companyID, pairing: pairing, items: items,
                                          messages: messages, delivery: .saved)
             try Self.encoder.encode(envelope).write(to: directory.appendingPathComponent(Self.manifestName), options: .atomic)
             return envelope
@@ -227,7 +232,7 @@ struct ShareInbox: Sendable {
     }
 
     /// The album, then each file, each with its commit body serialized now.
-    static func plan(items: [SharedItem], caption: String, threadID: String?, sentAtMs: Int64,
+    static func plan(items: [SharedItem], caption: String, threadID: String?, companyID: String? = nil, sentAtMs: Int64,
                      maxMessageBytes: Int = AttachmentLimits.macDefault.maxMessageBytes,
                      newID: () -> String) throws -> [ShareMessage] {
         let photos = items.filter(\.isPhoto)
@@ -246,17 +251,17 @@ struct ShareInbox: Sendable {
             let carriesCaption = photos.isEmpty ? index == groups.count - 1 : index == 0
             let clientID = newID()
             let body = commitBody(clientID: clientID, threadID: threadID, text: carriesCaption && !text.isEmpty ? text : nil,
-                                  items: group, sentAtMs: sentAtMs)
+                                  items: group, sentAtMs: sentAtMs, companyID: index == 0 ? companyID : nil)
             return ShareMessage(clientID: clientID, itemIDs: group.map(\.id), commitBody: body)
         }
     }
 
     /// The core's commit body (`PairingWire.attachmentCommitBody`, Echo's 22e59ed8 shape), serialized
     /// once here and stored: its bytes are what the Mac's receipt binds.
-    static func commitBody(clientID: String, threadID: String?, text: String?, items: [SharedItem], sentAtMs: Int64) -> String {
+    static func commitBody(clientID: String, threadID: String?, text: String?, items: [SharedItem], sentAtMs: Int64, companyID: String? = nil) -> String {
         let body = PairingWire.attachmentCommitBody(clientID: clientID, threadID: threadID, text: text,
                                                     files: items.map { (id: $0.id, sha256Hex: $0.sha256) },
-                                                    sentAtISO: ConversationReducer.isoMillis(sentAtMs))
+                                                    sentAtISO: ConversationReducer.isoMillis(sentAtMs), companyID: companyID)
         return String(decoding: body, as: UTF8.self)
     }
 
@@ -292,6 +297,30 @@ struct ShareInbox: Sendable {
             if (try? fm.removeItem(at: directory)) != nil { removed.append(name) }
         }
         return removed.sorted()
+    }
+
+    /// Publish the receipt and the addresses of as-yet unsent followers together.
+    /// A crash before publication simply replays the same first commit.
+    func accepted(_ current: ShareEnvelope, index: Int, thread: String?) throws -> ShareEnvelope {
+        var next = current
+        next.messages[index].accepted = true
+        if let thread {
+            next.createdThreadID = thread
+            for i in next.messages.indices.dropFirst() {
+                let message = next.messages[i]
+                let fields = try JSONSerialization.jsonObject(with: Data(message.commitBody.utf8)) as? [String: Any]
+                let files = message.itemIDs.compactMap { id in next.items.first { $0.id == id } }
+                guard files.count == message.itemIDs.count else { throw ShareInboxError.nothingToSend }
+                next.messages[i].commitBody = Self.commitBody(clientID: message.clientID, threadID: thread,
+                    text: fields?["text"] as? String, items: files, sentAtMs: next.createdAtMs)
+            }
+        }
+        if index == next.messages.count - 1 {
+            return try markSent(next, atMs: Int64(Date().timeIntervalSince1970 * 1000))
+        }
+        let manifest = try directory(for: next.id).appendingPathComponent(Self.manifestName)
+        try Self.encoder.encode(next).write(to: manifest, options: .atomic)
+        return next
     }
 
     /// Records that the Mac accepted every message of this share.
@@ -343,6 +372,18 @@ struct ShareInbox: Sendable {
     private static let decoder = JSONDecoder()
 }
 
+struct SharePairing: Codable, Equatable, Sendable {
+    let origin: String
+    let deviceID: String
+
+    init?(_ state: AppState) {
+        guard state.pairing == .paired, state.consentGiven, let mac = state.mac,
+              let id = mac.deviceID, !id.isEmpty else { return nil }
+        origin = mac.origin
+        deviceID = id
+    }
+}
+
 /// What the Share extension needs to know about the app's pairing, written by the app into the App
 /// Group whenever it changes (`App/Platform/ShareContextMirror.swift`). The extension never reads
 /// the app's own state file: two processes writing one file is how unsent work gets lost.
@@ -354,7 +395,7 @@ struct ShareContext: Codable, Equatable, Sendable {
     var macName: String?
     /// The conversation a share lands in (the Mac refuses an unknown one).
     var threadID: String?
-    /// Local IDs are for the app's outbox only. The extension cannot send to them.
+    /// Local IDs stay on this phone. Only a company or a Mac thread goes on the wire.
     var localChat: Bool?
     /// The Mac advertised `attachments` in its capabilities (Echo, 194fcb75).
     var macAcceptsAttachments: Bool
@@ -363,6 +404,12 @@ struct ShareContext: Codable, Equatable, Sendable {
     var appearance: String = "dark"
     /// What the Mac advertised (`attachment_limits`, Echo 194fcb75); `nil` until it has.
     var attachmentLimits: AttachmentLimits?
+
+    var pairing: SharePairing?
+    var directory: ShareDirectory?
+    var canSign: Bool?
+    var online: Bool?
+    var updatedAt: Date?
 
     var limits: AttachmentLimits { attachmentLimits ?? .macDefault }
 
