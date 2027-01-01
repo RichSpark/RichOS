@@ -6,26 +6,28 @@ Run by run-walk.py, which holds one guest slot for this run only, boots the gues
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
       start-freeze-walk.py --out DIR [--starts 40] [--other OLDER_ZIP] [--busy 4]
 
-WHY. A start of nightly 181 (2026-12-26) and one of nightly 194 (2027-01-01) stood still on the home
-screen until RichOS was ended by force. The second one's sample: the main thread released the opening's
-AVSampleBufferDisplayLayer and waited for a lock the video decoder never gave back. It is rare, so one
-start that works says nothing: this walk counts.
+WHY. A start can stand still on the home screen until RichOS is ended by force: the main thread releases the
+opening's AVSampleBufferDisplayLayer and waits for a lock the video decoder never gives back. It is rare,
+so one start that works says nothing: this walk counts.
 
 WHAT IT DOES. Opens the bundle under test --starts times (with --other in turn with a second build, each
 with a home of its own, so both meet the same moments). After the app's own line "native splash: fade
-complete", or 30 s without it, it asks the app for its windows through Accessibility (ax.sh). A start is
-FROZEN when the app gives no answer for 20 s on end. Every start that answers is ended with Quit in RichOS's own menu: ended
+complete", or 30 s without it, it asks the app for its windows through Accessibility (ax.sh). When the
+app gives no answer for 20 s on end, `sample` looks at that PID: the start is FROZEN only when its main
+thread stood in the release of the opening's AVSampleBufferDisplayLayer for the whole second. Any other
+silence (a dialog of macOS, a busy guest, an app that is gone) is UNPROVEN and never counted as frozen.
+Each row also says whether a speech model was downloading while the opening played (`download`). Every start that answers is ended with Quit in RichOS's own menu: ended
 by a signal, RichOS takes the next start for one after a crash and shows no opening. After a frozen start
 one uncounted start comes first for that reason. Of a frozen start the screen, the app's log and a `sample` of it are kept. --busy N keeps N guest processes computing, each ended by its own PID. --models-anew removes the speech
-models before every start, so each one downloads them as the starts of a new user's first minutes do:
-both freezes of 2027-01-01 came then.
+models before every start, so each one downloads them as the starts of a new user's first minutes do.
 
-<out>/starts.jsonl has one row per start. Exit 0 when every start answered, 1 when one froze, 2 when a
-start answered but showed no opening to its end, so nothing was proven by it.
+<out>/starts.jsonl has one row per start, written before the next start is tried. Exit 0 when every start
+answered (with --models-anew: with the download running), 1 when one froze, 2 when a start proved nothing.
 """
 import argparse
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -45,24 +47,41 @@ def answers(vm):
     return r.returncode == 0
 
 
-def verdict(faded, answered):
-    return 'frozen' if not answered else 'answers' if faded else 'not reached'
+def stuck(sample, pid):
+    """Whether SAMPLE is of PID and its main thread stood in the release of the video layer all the time."""
+    if not re.search(r'^Process:.*\[%d\]' % pid, sample, re.M):
+        return False
+    main = re.search(r'^    (\d+) Thread_[^\n]*(?:main-thread|: main\b)[^\n]*\n(.*?)(?=^    \d+ Thread_|\Z)', sample, re.M | re.S)
+    return bool(main and re.search(r'\b%s -\[AVSampleBufferDisplayLayer dealloc\]' % main.group(1), main.group(2)))
+
+
+def download(log):
+    """Whether a speech model was downloading when the opening came to its end, by the order of the app's own lines."""
+    end = re.search(r'native splash: (?:reached|renderer missed) ', log)
+    said = re.findall(r'speech model \S+: download(?:ing|ed) (\d+)%', log[:end.start()]) if end else []
+    return bool(said) and said[-1] != '100'
+
+
+def verdict(faded, answered, proven):
+    return ('answers' if faded else 'not reached') if answered else 'frozen' if proven else 'unproven'
 
 
 def summary(rows):
     """Per build: starts, frozen, not reached."""
     out = {}
     for row in rows:
-        s = out.setdefault(row['build'], {'starts': 0, 'frozen': 0, 'not reached': 0})
+        s = out.setdefault(row['build'], {'starts': 0, 'downloading': 0, 'frozen': 0, 'unproven': 0, 'not reached': 0})
         s['starts'] += 1
+        s['downloading'] += row['download']
         if row['verdict'] != 'answers':
             s[row['verdict']] += 1
     return out
 
 
-def exit_code(rows):
-    kinds = {row['verdict'] for row in rows}
-    return 1 if 'frozen' in kinds else 2 if 'not reached' in kinds or not rows else 0
+def exit_code(rows, models_anew=False):
+    if any(row['verdict'] == 'frozen' for row in rows):
+        return 1
+    return 0 if rows and all(row['verdict'] == 'answers' and (row['download'] or not models_anew) for row in rows) else 2
 
 
 def quit_by_menu(vm, pid):
@@ -102,16 +121,30 @@ def one_start(vm, n, build, app, environment, out, models_anew=False):
     answered, began = False, time.monotonic()
     while not answered and time.monotonic() - began < 20:
         answered = answers(vm)
-    row = {'n': n, 'build': build, 'verdict': verdict(faded, answered), 'answer_after_s': round(time.monotonic() - began, 1)}
-    if row['verdict'] == 'frozen':
-        name = '%03d-%s' % (n, build)
-        subprocess.run([str(HERE / 'shot.sh'), vm, str(out / (name + '.png'))], capture_output=True, timeout=120)
-        (out / (name + '.sample.txt')).write_text(guest(vm, 'sample %d 1 -file /tmp/start-freeze.txt >/dev/null 2>&1; cat /tmp/start-freeze.txt' % started['pid'], 120))
-        (out / (name + '.log')).write_text(guest(vm, 'cat ' + log))
-        uncounted(vm, app, environment)  # relaunch ends the frozen one by its PID
-    else:
-        quit_by_menu(vm, started['pid'])
+    name, pid, sample = '%03d-%s' % (n, build), started['pid'], ''
+    if not answered:
+        there = '/tmp/start-freeze-%d.txt' % pid
+        sample = guest(vm, 'rm -f {0}; sample {1} 1 -file {0} >/dev/null 2>&1; cat {0} 2>/dev/null || true'.format(there, pid), 120)
+    text = guest(vm, 'cat %s 2>/dev/null || true' % log)
+    row = {'n': n, 'build': build, 'pid': pid, 'verdict': verdict(faded, answered, stuck(sample, pid)), 'download': download(text),
+           'asked_for_s': round(time.monotonic() - began, 1)}
+    (out / (name + '.log')).write_text(text)
+    if not answered:
+        (out / (name + '.sample.txt')).write_text(sample)
+        shot = subprocess.run([str(HERE / 'shot.sh'), vm, str(out / (name + '.png'))], capture_output=True, timeout=120)
+        row['picture'] = shot.returncode == 0
+    with (out / 'starts.jsonl').open('a') as f:
+        f.write(json.dumps(row) + '\n')
+    print(json.dumps(row), flush=True)
     return row
+
+
+def leave(vm, app, environment, row):
+    """End the start of ROW so that the next one is an ordinary start."""
+    if row['verdict'] in ('answers', 'not reached'):
+        quit_by_menu(vm, row['pid'])
+    else:
+        uncounted(vm, app, environment)  # relaunch ends the silent one by its PID
 
 
 def main():
@@ -141,15 +174,13 @@ def main():
             for build, app, environment in builds:
                 row = one_start(a.vm, n, build, app, environment, a.out, a.models_anew)
                 rows.append(row)
-                with (a.out / 'starts.jsonl').open('a') as f:
-                    f.write(json.dumps(row) + '\n')
-                print(json.dumps(row), flush=True)
+                leave(a.vm, app, environment, row)
     finally:
         for pid in busy:
             guest(a.vm, 'kill %d 2>/dev/null || true' % pid)
         quit_app(a.vm)
         print(json.dumps({'busy': a.busy, **summary(rows)}), flush=True)
-    return exit_code(rows)
+    return exit_code(rows, a.models_anew)
 
 
 if __name__ == '__main__':
