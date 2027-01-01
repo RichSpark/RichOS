@@ -49,7 +49,7 @@ struct ShareIntakeTests {
 
     /// A photo and a PDF with a caption, written by the extension's own code: two messages, the album
     /// carrying the caption and the file on its own.
-    static func share(in place: Place, nowMs: Int64 = 1_758_000_000_000) throws -> ShareEnvelope {
+    static func share(in place: Place, nowMs: Int64 = 1_758_000_000_000, local: String? = nil) throws -> ShareEnvelope {
         let staged = place.root.appendingPathComponent("staged", isDirectory: true)
         try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
         let photo = staged.appendingPathComponent("IMG_0001.jpg"), pdf = staged.appendingPathComponent("Plan.pdf")
@@ -58,7 +58,7 @@ struct ShareIntakeTests {
         return try place.inbox.write(caption: "From the walk",
                                      files: [StagedShareFile(url: photo, suggestedName: "IMG_0001.jpg", mediaType: "image/jpeg"),
                                              StagedShareFile(url: pdf, suggestedName: "Plan.pdf", mediaType: "application/pdf")],
-                                     threadID: "thr_5c1e", nowMs: nowMs)
+                                     threadID: local ?? "thr_5c1e", nowMs: nowMs, localChat: local == nil ? nil : true)
     }
 
     static func store(_ state: AppState, storage: any Storage) -> AppStore {
@@ -66,6 +66,24 @@ struct ShareIntakeTests {
     }
 
     static func paired() throws -> AppState { try Fixture.named("conv-empty").state }
+
+    @Test func savedFilesStayInTheNewChatUntilACompanyIsChosen() async throws {
+        let place = try Place()
+        defer { place.remove() }
+        let state = try Fixture.named("chats-list").state
+        let new = Reducer.reduce(state, .chat(.new(id: "draft", company: nil))).state
+        let context = SharePlatform.context(for: new, macAcceptsAttachments: true)
+        #expect(context.localChat == true && context.threadID == "draft")
+        let envelope = try Self.share(in: place, local: context.threadID)
+        let store = Self.store(new, storage: FileStorage(directory: place.state))
+        await ShareIntake.takeWaiting(into: store, nowMs: envelope.createdAtMs + 100, inbox: place.inbox, directory: place.attachments)
+        #expect(store.state.outbox.count == 2 && store.state.outbox.allSatisfy { $0.state == .waiting })
+        #expect(store.state.messages.map(\.id) == envelope.messages.map(\.clientID))
+        #expect(SharePlatform.waiting(nowMs: envelope.createdAtMs + 101, inbox: place.inbox).isEmpty)
+        store.send(.chat(.choose("north")))
+        #expect(store.state.outbox.first?.creatingCompany == "north")
+        await store.settle()
+    }
 
     @Test func aShareBecomesTheCoresMessagesWithTheExtensionsIdsBytesAndOwnCopies() throws {
         let place = try Place()

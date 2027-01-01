@@ -56,6 +56,9 @@ public final class AppStore {
     @ObservationIgnored private var delivering: OutboxItem?
     /// The delivery given up because the stream to the Mac was lost (`connectionLost`).
     @ObservationIgnored private var linkLostDelivery: String?
+    @ObservationIgnored private var recentTask: Task<Void, Never>?
+    @ObservationIgnored private var pageWake: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingPages = RecentPages()
     @ObservationIgnored private var historyTask: Task<[Action], Never>?
     @ObservationIgnored private var historyGeneration = 0
     /// Pairing v2's probe for the press on the Mac, while one is in flight. Leaving the screen
@@ -157,6 +160,7 @@ public final class AppStore {
             if state.outbox.contains(where: { $0.state == .sending && ($0.questionID != nil || $0.clientID.hasPrefix("seen-question:")) }) {
                 deliveryTask?.cancel()
             }
+            cancelPages()
             historyGeneration &+= 1
             historyTask?.cancel()
             historyTask = nil
@@ -212,6 +216,7 @@ public final class AppStore {
         if next.outbox.contains(where: { !known.contains($0.clientID) }) {
             return commitSend(next, effects: effects)
         }
+        if !next.linkOpen && state.linkOpen { cancelPages() }
         if next != state { state = next }
         return perform(effects, snapshot: next)
     }
@@ -328,7 +333,7 @@ public final class AppStore {
     }
 
     private static func isQuestionOperation(_ item: OutboxItem) -> Bool {
-        item.questionID != nil || item.clientID.hasPrefix("seen-question:")
+        item.jobID != nil || item.questionID != nil || item.clientID.hasPrefix("seen-question:")
     }
 
     private static func isRetryableFailure(_ action: Action) -> Bool {
@@ -378,6 +383,43 @@ public final class AppStore {
         state = try await runner.load() ?? .initial
     }
 
+    private func cancelPages() {
+        pageWake = nil
+        pendingPages = RecentPages()
+        recentTask?.cancel()
+        recentTask = nil
+    }
+
+    /// One foreground read at a time. After one retry, wait for hello or opening the chat.
+    private func requestPage(_ id: String) {
+        guard foreground, state.linkOpen else { return }
+        pendingPages.request(id, in: state, at: .now)
+        // A job ending or another chat can come due before the sleeper wakes.
+        // Never interrupt a request that has already reached the Mac.
+        if let wake = pageWake, let next = pendingPages.next, next.deadline < wake {
+            recentTask?.cancel()
+            recentTask = nil
+            pageWake = nil
+        }
+        guard recentTask == nil else { return }
+        recentTask = Task { [self] in
+            defer { if !Task.isCancelled { recentTask = nil } }
+            while let read = pendingPages.next {
+                pageWake = read.deadline
+                do { try await Task.sleep(until: read.deadline, clock: .continuous) } catch { return }
+                guard foreground, state.linkOpen, !Task.isCancelled else { return }
+                pageWake = nil
+                guard pendingPages.begin(read, in: state) else { continue }
+                let lastAt = state.book?.entry(read.id)?.last_at
+                let actions = try? await runner.run([.loadRecent(read.id)], state: state)
+                guard !Task.isCancelled, foreground, state.linkOpen else { return }
+                for action in pendingPages.receive(actions ?? [], for: read, lastAt: lastAt, in: state, at: .now) {
+                    apply(action)
+                }
+            }
+        }
+    }
+
     private func perform(_ effects: [Effect], snapshot: AppState) -> Task<Void, Never> {
         let previous = lastWrite
         let needsWrite = effects.contains(.persist)
@@ -414,13 +456,14 @@ public final class AppStore {
             guard await write.value else { return }
             var eligible = others.filter { !Self.isCleanup($0) }
             eligible.removeAll { effect in
+                if case .connect = effect, state.mac?.threadID != snapshot.mac?.threadID { return true }
                 if case .deliver(let id) = effect {
-                    return state.mac != snapshot.mac || !state.outbox.contains { $0.clientID == id && $0.state == .sending }
+                    return state.mac?.origin != snapshot.mac?.origin || state.mac?.deviceID != snapshot.mac?.deviceID || !state.outbox.contains { $0.clientID == id && $0.state == .sending }
                 }
                 return false
             }
             if !foreground {
-                eligible.removeAll { switch $0 { case .connect, .reconnect, .loadOlder, .checkMacConfirmation: return true; default: return false } }
+                eligible.removeAll { switch $0 { case .preview, .seen, .connect, .reconnect, .loadOlder, .checkMacConfirmation: return true; default: return false } }
             }
             for effect in eligible {
                 let followUps: [Action]
@@ -432,6 +475,9 @@ public final class AppStore {
                     let actions = await task.value
                     if macWaitTask == task { macWaitTask = nil }
                     followUps = !task.isCancelled && foreground ? actions : []
+                } else if case .loadRecent(let id) = effect {
+                    requestPage(id)
+                    continue
                 } else if case .loadOlder = effect {
                     historyGeneration &+= 1
                     let generation = historyGeneration
@@ -439,7 +485,7 @@ public final class AppStore {
                     historyTask = task
                     let actions = await task.value
                     if generation == historyGeneration { historyTask = nil }
-                    followUps = !task.isCancelled && foreground && generation == historyGeneration && state.mac == snapshot.mac ? actions : []
+                    followUps = !task.isCancelled && foreground && generation == historyGeneration && state.mac == snapshot.mac && state.chatID == snapshot.chatID ? actions : []
                 } else {
                     followUps = (try? await runner.run([effect], state: snapshot)) ?? []
                 }
@@ -659,7 +705,7 @@ public final class AppStore {
         let known: Set<String> = ["unreachable", "fault", "refused", "revoked", "background", "background-budget", "link-lost", "local-storage", ConversationReducer.rateLimitedReason]
         let kind: String
         switch actions.first {
-        case .deliveryAccepted?, .questionAnswered?: kind = "accepted"
+        case .chat(.created)?, .chat(.receipt)?, .deliveryAccepted?, .questionAnswered?: kind = "accepted"
         case .deliveryFailed(_, .retryable(let reason, _), _)?: kind = "retryable (\(reason.map { known.contains($0) ? $0 : "other" } ?? "none"))"
         case .deliveryFailed(_, .refused, _)?: kind = "refused"
         case .deliveryFailed(_, .refusedStopQueue, _)?: kind = "refused, queue stopped"
@@ -694,4 +740,52 @@ public final class AppStore {
         if !spent, let token = await reservation?.value { await runner.refundCompletion(token) }
     }
 
+}
+
+/// One pending read per chat. Coalesce ordinary bursts. During a job keep
+/// the first deadline so that more words never postpone a read indefinitely.
+struct RecentPages {
+    struct Read: Equatable {
+        let id: String
+        let deadline: ContinuousClock.Instant
+        let retry: Bool
+        let working: Bool
+    }
+
+    private var pending: [String: Read] = [:]
+    var next: Read? { pending.values.min { $0.deadline < $1.deadline } }
+
+    mutating func request(_ id: String, in state: AppState, at now: ContinuousClock.Instant) {
+        let working = state.book?.entry(id)?.state == "working"
+        if working, pending[id]?.working == true { return }
+        let delay: Duration = working ? .seconds(60) : .milliseconds(250)
+        pending[id] = Read(id: id, deadline: now + delay, retry: false, working: working)
+    }
+
+    mutating func begin(_ read: Read, in state: AppState) -> Bool {
+        let id = read.id
+        guard pending[id] == read else { return false }
+        pending[id] = nil
+        guard state.linkOpen, let book = state.book, book.canCreate, id != state.mac?.threadID,
+              !book.loaded.contains(id) else { return false }
+        return book.newest.contains(id)
+    }
+
+    mutating func receive(_ actions: [Action], for read: Read, lastAt: String?,
+                          in state: AppState, at now: ContinuousClock.Instant) -> [Action] {
+        let id = read.id
+        guard state.linkOpen, state.book?.entry(id)?.last_at == lastAt,
+              state.book?.loaded.contains(id) == false else { return [] }
+        // A picture or question can arrive during the read without moving
+        // last_at. Keep the finished rows, then honor the newer activity.
+        if pending[id] != nil, case .chat(.recent) = actions.first {
+            return actions + [.chat(.activity(id))]
+        }
+        guard case .chat(.retryRecent(let delay)) = actions.first else { return actions }
+        if !read.retry, pending[id] == nil {
+            let wait: Duration = read.working ? .seconds(60) : .milliseconds(delay)
+            pending[id] = Read(id: id, deadline: now + wait, retry: true, working: read.working)
+        }
+        return []
+    }
 }

@@ -25,6 +25,8 @@ public actor LiveConnection {
     private let sleep: Sleep
     /// The wait behind the silence limit: the real clock in the app, a clock the test moves in tests.
     private let silence: Sleep
+    private var wantsRecent: Bool
+    private let scoped: Bool
     private var threadID: String?
     private var model: ThreadModel
     /// What the store has been told, by row id, so only changes are sent.
@@ -81,9 +83,10 @@ public actor LiveConnection {
     public init(api: APIClient, stream: any EventStreamTransport, threadID: String?, clock: any Clock = SystemClock(),
                 sleep: @escaping Sleep = { try await Task.sleep(nanoseconds: UInt64(max(0, $0)) * 1_000_000) },
                 silence: @escaping Sleep = { try await Task.sleep(nanoseconds: UInt64(max(0, $0)) * 1_000_000) },
-                sink: @escaping Sink) {
+                recent: Bool = false, scoped: Bool = false, sink: @escaping Sink) {
         self.api = api; self.stream = stream; self.clock = clock; self.sink = sink; self.sleep = sleep
         self.silence = silence
+        wantsRecent = recent; self.scoped = scoped
         self.threadID = threadID
         model = ThreadModel(selectedThread: threadID)
     }
@@ -97,8 +100,15 @@ public actor LiveConnection {
         var lastFrameIsHello = false
     }
 
+    // Only a hello supplies recent pages. A replay also skips unchanged rows,
+    // including the live reply that the phone clears on leaving the app.
+    static func canResume(_ model: ThreadModel, wantsRecent: Bool) -> Bool {
+        !wantsRecent && model.rows.values.allSatisfy(\.complete)
+    }
+
     func restore(_ replay: Replay) {
         guard task == nil, !stopped else { return }
+        guard Self.canResume(replay.model, wantsRecent: wantsRecent) else { return }
         model = replay.model; told = replay.told
         lastFrameID = replay.lastFrameID; threadID = replay.threadID
         lastFrameIsHello = replay.lastFrameIsHello
@@ -198,7 +208,8 @@ public actor LiveConnection {
             attempts += 1
             var path = "/api/events"
             var query: [String] = []
-            if let threadID { query.append("thread_id=\(Delivery.formEncode(threadID))") }
+            if let threadID { query.append(Delivery.eventsThread(threadID)) }
+            if wantsRecent { query.append("recent=20") }
             if let since { query.append("since=\(since)") }
             if !query.isEmpty { path += "?" + query.joined(separator: "&") }
             var resnapshot = false
@@ -319,16 +330,36 @@ public actor LiveConnection {
     /// only when this phone was removed (the reference's revocation probe, corpus signing.json).
     private func probeRevoked() async -> Bool {
         var path = "/api/events?"
-        if let threadID { path += "thread_id=\(Delivery.formEncode(threadID))&" }
+        if let threadID { path += "\(Delivery.eventsThread(threadID))&" }
         path += "before=0&limit=1"
         guard let response = try? await api.signed("GET", path, credential: .query) else { return false }
         return response.status == 403 && APIClient.classify(response).reason == .revoked
     }
 
     private func apply(_ event: SSEParser.Event) async throws {
-        if let id = event.id {
+        // Recent pages are part of the opening snapshot. The Mac never puts them
+        // in its replay log, even when their SSE id matches the hub cursor.
+        if event.event != "recent", let id = event.id {
             lastFrameID = id
             lastFrameIsHello = event.event == "hello"
+        }
+        let data = Data(event.data.utf8)
+        switch event.event {
+        case "chats":
+            await sink(.chat(.changes(try CoreJSON.decode(ChatFrame.self, from: data))))
+            return
+        case "threads":
+            let change = try CoreJSON.decode(StreamHello.self, from: data)
+            if let threads = change.threads { await sink(.chat(.legacy(threads))) }
+            return
+        case "recent":
+            await sink(.chat(.recent(try CoreJSON.decode(RecentChat.self, from: data))))
+            return
+        case "job":
+            let frame = try CoreJSON.decode(JobFrame.self, from: data)
+            if frame.job == nil || frame.job?.thread_id == frame.thread_id { await sink(.chat(.job(frame.job))) }
+            return
+        default: break
         }
         if event.event == "hello" {
             let hello = try CoreJSON.decode(StreamHello.self, from: Data(event.data.utf8))
@@ -339,6 +370,14 @@ public actor LiveConnection {
             }
             if let challenge = hello.challenge { await api.adopt(challenge: challenge) }
             if threadID == nil, let thread = hello.threadID { threadID = thread; model.selectedThread = thread }
+            if hello.threads != nil || hello.chats != nil || hello.job != nil {
+                let caps = hello.capabilities ?? []
+                let modern = caps.contains("chats")
+                let frame = ChatFrame(companies: modern ? hello.companies : nil, chats: (modern ? hello.chats : hello.threads) ?? [])
+                let complete = hello.messages?.allSatisfy(\.complete) ?? true
+                await sink(.chat(.snapshot(caps, frame, hello.threadID, hello.job, complete: complete)))
+                wantsRecent = false
+            }
             // An older Mac advertises nothing; only an explicit list without "text" means it cannot
             // take text (the preserved client's `!negotiated || offers('text')`).
             if let capabilities = hello.capabilities, !capabilities.isEmpty {
@@ -348,27 +387,40 @@ public actor LiveConnection {
                 await sink(.macAttachmentLimits(capabilities.contains("attachments") ? hello.attachmentLimits : nil))
             }
         }
-        try model.apply(event)
-        await publish()
+        if let other = try model.apply(event) {
+            await sink(.chat(.activity(other)))
+        } else {
+            await publish()
+        }
     }
 
     /// Sends the store what changed: finished rows as messages, and the one reply being written.
     private func publish() async {
+        let selected = threadID
+        for action in Self.updates(model, told: &told) {
+            if scoped, let selected { await sink(.inThread(selected, action)) }
+            else { await sink(action) }
+        }
+    }
+
+    static func updates(_ model: ThreadModel, told: inout [String: StreamRow]) -> [Action] {
+        var actions: [Action] = []
         var arrived: [Message] = []
         for row in model.view where told[row.id] != row {
             let before = told[row.id]
             told[row.id] = row
             if row.complete {
                 if row.role == "rich", before != nil, before?.complete == false {
-                    await sink(.replyFinished(row.message))
+                    actions.append(.replyFinished(row.message))
                 } else {
                     arrived.append(row.message)
                 }
             } else if row.role == "rich" {
-                await sink(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))
+                actions.append(row.text.isEmpty ? .replyStarted : .replyDelta(text: row.text))
             }
         }
-        if !arrived.isEmpty { await sink(.messagesArrived(arrived)) }
+        if !arrived.isEmpty { actions.append(.messagesArrived(arrived)) }
+        return actions
     }
 
     /// The stream went quiet for longer than `silenceLimitMs`: lost, like a dropped socket.

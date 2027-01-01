@@ -45,25 +45,32 @@ private struct RichFileRowView: View {
         Button {
             send(row.fetch?.state == .coming ? .stopRichFile(id: row.file.id) : .openRichFile(id: row.file.id))
         } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    FileGlyph(ext: row.file.ext)
-                    switch row.fetch?.state {
-                    case .coming?: disc(icon: .close, progress: RichFileRule.fraction(row.fetch!))
-                    case .waiting?: disc(icon: .clock, progress: nil)
-                    default: EmptyView()
+            VStack(spacing: 0) {
+                if let data = row.preview, let image = UIImage(data: data) {
+                    Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                HStack(spacing: 10) {
+                    if row.preview == nil || row.fetch?.state == .coming || row.fetch?.state == .waiting {
+                        ZStack {
+                            FileGlyph(ext: row.file.ext)
+                            switch row.fetch?.state {
+                            case .coming?: disc(icon: .close, progress: RichFileRule.fraction(row.fetch!))
+                            case .waiting?: disc(icon: .clock, progress: nil)
+                            default: EmptyView()
+                            }
+                        }
+                        .frame(width: 48, height: 52)
                     }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.file.name).type(Typography.body.weight(600).lineHeight(1.25)).foregroundStyle(palette.ink)
+                            .lineLimit(2).truncationMode(.middle)
+                        Text(line).type(Typography.read).foregroundStyle(palette.inkSoft).monospacedDigit()
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
-                .frame(width: 48, height: 52)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.file.name).type(Typography.body.weight(600).lineHeight(1.25)).foregroundStyle(palette.ink)
-                        .lineLimit(2).truncationMode(.middle)
-                    Text(line).type(Typography.read).foregroundStyle(palette.inkSoft).monospacedDigit()
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+                .padding(.vertical, 6).padding(.leading, 6).padding(.trailing, 12)
             }
-            .padding(.vertical, 6).padding(.leading, 6).padding(.trailing, 12)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.ground))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.lineFaint, lineWidth: 1))
             .contentShape(Rectangle())
@@ -293,6 +300,7 @@ struct RichFileViewer: UIViewControllerRepresentable {
         preview.dataSource = context.coordinator
         preview.delegate = context.coordinator
         preview.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { _ in onClose() })
+        preview.navigationItem.leftBarButtonItem?.accessibilityIdentifier = "viewer.close"
         let nav = UINavigationController(rootViewController: preview)
         nav.overrideUserInterfaceStyle = .dark
         return nav

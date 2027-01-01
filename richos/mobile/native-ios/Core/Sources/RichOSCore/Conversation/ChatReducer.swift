@@ -1,0 +1,181 @@
+import Foundation
+
+public enum ChatAction: Codable, Equatable, Sendable {
+    case snapshot([String], ChatFrame, String?, MacJob?, complete: Bool = true)
+    case legacy([Chat])
+    case changes(ChatFrame)
+    case activity(String)
+    case recent(RecentChat)
+    case retryRecent(afterMs: Int64)
+    case list
+    case filter(String?)
+    case open(String)
+    case new(id: String, company: String?)
+    case choose(String)
+    case created(client: String, thread: String, hash: String?, at: Int64)
+    case seen(thread: String, message: String)
+    case job(MacJob?)
+    case stop(job: String, client: String, at: Int64)
+    case okay(id: String, answer: String, length: Int?, unit: String?, client: String, at: Int64)
+    case receipt(client: String, result: JobReceipt, at: Int64)
+    case preview(id: String, thread: String, data: Data)
+}
+
+extension ConversationReducer {
+    static func chat(_ s: inout AppState, _ action: ChatAction, _ effects: inout [Effect]) {
+        switch action {
+        case .snapshot(let capabilities, let frame, let thread, let job, let complete):
+            if s.book == nil { s.book = ChatBook() }
+            s.book?.capabilities = capabilities
+            let due = s.book?.apply(frame, replacing: true) ?? []
+            if let thread {
+                if s.mac?.threadID == nil { s.mac?.threadID = thread }
+                if complete {
+                    s.book?.loaded.insert(thread)
+                } else {
+                    s.book?.loaded.remove(thread)
+                }
+            }
+            refreshPages(s, due, &effects)
+            updateJob(&s, job, &effects)
+        case .legacy(let threads):
+            if s.book?.canCreate == false { s.book?.chats = threads }
+        case .changes(let frame):
+            let due = s.book?.apply(frame) ?? []
+            refreshPages(s, due, &effects)
+        case .activity(let id):
+            guard id != s.mac?.threadID, s.book?.canCreate == true, s.book?.entry(id) != nil else { return }
+            s.book?.loaded.remove(id)
+            if s.book?.newest.contains(id) == true { refreshPages(s, [id], &effects) }
+        case .recent(let recent):
+            let id = recent.thread_id
+            guard s.book?.canCreate == true, id != s.chatID, s.book?.entry(id) != nil else { return }
+            guard recent.messages.allSatisfy({ $0.threadID == id }) else { return }
+            // A team job can stay working long after Rich's last message. Only
+            // the rows tell us which words can be saved, including after a partial row.
+            let complete = recent.messages.allSatisfy(\.complete)
+            let rows = recent.messages.suffix(30).filter(\.complete).map(\.message)
+            if !complete {
+                s.book?.loaded.remove(id)
+                if s.book?.entry(id)?.state == "working", s.book?.newest.contains(id) == true {
+                    refreshPages(s, [id], &effects)
+                }
+                if rows.isEmpty { return }
+            }
+            // A reader's older rows can stay only if the two pages meet. Otherwise
+            // paging must start at the new page's first row, never across an unseen gap.
+            let ids = Set(rows.map(\.id))
+            let overlaps = s.book?.windows[id]?.messages.contains { ids.contains($0.id) } == true
+            mergeHeld(&s, rows, in: id)
+            if var window = s.book?.windows[id] {
+                if window.following || !overlaps {
+                    window.messages.removeAll { $0.cursor != nil && !ids.contains($0.id) }
+                    window.anchor = nil
+                    window.following = true
+                }
+                window.beginning = !recent.more
+                s.book?.windows[id] = window
+            }
+            if complete { s.book?.loaded.insert(id) }
+            s.book?.trim()
+        case .list:
+            leave(&s, &effects)
+            if s.creating, !s.window.hasWork, let id = s.book?.localID {
+                s.book?.local.removeAll { $0.id == id }
+                s.book?.localID = nil
+                if let thread = s.mac?.threadID {
+                    s.window = s.book?.windows.removeValue(forKey: thread) ?? ChatWindow()
+                }
+            }
+            s.book?.showingList = true
+        case .filter(let company):
+            s.book?.filter = company
+        case .open(let id):
+            guard s.book?.entry(id) != nil else { return }
+            select(&s, id, &effects)
+        case .new(let id, let company):
+            guard let book = s.book, book.canCreate, book.entry(id) == nil, !id.isEmpty else { return }
+            let selected = book.companies.count == 1 ? book.companies.first?.id : company
+            guard selected == nil || book.companies.contains(where: { $0.id == selected }) else { return }
+            let entry = Chat(id: id, title: "New chat", titled: false, company_id: selected,
+                             company: book.companies.first { $0.id == selected }?.name)
+            s.book?.local.append(entry)
+            select(&s, id, &effects)
+            s.composerFocused = selected != nil
+        case .choose(let id):
+            guard s.creating, let company = s.book?.companies.first(where: { $0.id == id }),
+                  let i = s.book?.local.firstIndex(where: { $0.id == s.chatID }) else { return }
+            s.book?.local[i].company_id = id
+            s.book?.local[i].company = company.name
+            startWaiting(&s, index: i, &effects)
+            s.composerFocused = true
+            s.companyRequired = false
+        case .created(let client, let thread, let hash, let at):
+            created(&s, client: client, thread: thread, hash: hash, at: at, &effects)
+        case .seen(let thread, let id):
+            guard s.linkOpen, s.book?.showingList == false, s.mac?.threadID == thread,
+                  s.chatID == thread, s.messages.contains(where: { $0.id == id && $0.author == .rich && $0.cursor != nil }) else { return }
+            effects.append(.seen(thread, id))
+        default:
+            handleJob(&s, action, &effects)
+        }
+    }
+
+    static func refreshPages(_ s: AppState, _ due: Set<String>, _ effects: inout [Effect]) {
+        guard s.linkOpen, s.book?.canCreate == true else { return }
+        for id in due.sorted() where id != s.mac?.threadID { effects.append(.loadRecent(id)) }
+    }
+
+    static func leave(_ s: inout AppState, _ effects: inout [Effect]) {
+        VoiceReducer.keepForPolicy(&s, &effects)
+        if s.playback != nil { effects.append(.stopAudio); s.playback = nil }
+        for (id, file) in s.fileFetches where file.state == .coming { effects.append(.stopRichFile(id: id)) }
+        s.requestedPreviews = []
+        s.fileFetches = [:]
+        s.composerFocused = false
+        s.companyRequired = false
+        s.attachMenuOpen = false
+        s.attachNotice = nil
+        s.focusedMessageID = nil
+        s.notifiedReply = nil
+        s.toast = nil
+    }
+
+    static func select(_ s: inout AppState, _ id: String, _ effects: inout [Effect]) {
+        leave(&s, &effects)
+        s.book?.showingList = false
+        guard s.chatID != id else { return }
+        if let old = s.chatID {
+            // The saved window has complete messages only, never the live reply.
+            if s.reply != nil { s.book?.loaded.remove(old) }
+            var held = s.window
+            if held.following {
+                let tail = Set(held.messages.suffix(30).map(\.id))
+                held.messages.removeAll { $0.delivery == nil && !tail.contains($0.id) }
+                if held.messages.count < s.messages.count { held.beginning = false }
+            }
+            if s.creating && !held.hasWork {
+                s.book?.local.removeAll { $0.id == old }
+            } else {
+                s.book?.windows[old] = held
+            }
+        }
+        s.window = s.book?.windows.removeValue(forKey: id) ?? ChatWindow()
+        let local = s.book?.local.contains { $0.id == id } == true
+        s.book?.localID = local ? id : nil
+        s.book?.visited.removeAll { $0 == id }
+        s.book?.visited.insert(id, at: 0)
+        if let visits = s.book?.visited, visits.count > 20 { s.book?.visited = Array(visits.prefix(20)) }
+        s.book?.trim()
+        if !local, s.mac?.threadID != id {
+            s.mac?.threadID = id
+            refreshThread(&s, &effects)
+        }
+    }
+
+    static func refreshThread(_ s: inout AppState, _ effects: inout [Effect]) {
+        s.reply = nil
+        guard s.connectionNotice != .phoneOffline, s.connectionNotice != .incompatible else { return }
+        effects += [.disconnect, .connect]
+    }
+}

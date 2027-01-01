@@ -16,7 +16,7 @@ enum PerformanceMarks {
     }
 }
 
-/// PRD §7's launch and return end marks, as three static events with no content. The measurement
+/// PRD §7's launch and return end marks, as four static events with no content. The measurement
 /// tool (`mobile/perf/ios.py`) joins them to Core Animation's own commit signposts and to the
 /// Frame Lifetimes presentation of that commit; these marks alone do not claim presentation.
 ///
@@ -24,7 +24,8 @@ enum PerformanceMarks {
 ///   anchor) after its first load. Once per transcript view.
 /// - `composer-ready`: the editable message field entered the hierarchy. A disabled composer shows
 ///   no field and never emits it.
-/// - `input-ready`: the main run loop committed the turn that made both of those true while the
+/// - `chats-ready`: the saved chat list and its controls entered the hierarchy.
+/// - `input-ready`: the main run loop committed the list or both conversation marks while the
 ///   scene was active, and is about to wait for events, so a touch would be handled at once.
 ///   Emitted once for the launch, then once per return to the foreground.
 ///
@@ -36,6 +37,15 @@ enum ReadinessMarks {
     private static var viewport = false
     private static var composer = false
     private static var launched = false
+    private static var chats = false
+
+    static func chatsReady() {
+        guard !launched else { return }
+        os_signpost(.event, log: PerformanceMarks.log, name: "chats-ready")
+        LaunchTiming.record("chats-ready")
+        chats = true
+        launchIfReady()
+    }
 
     static func viewportReady() {
         os_signpost(.event, log: PerformanceMarks.log, name: "viewport-ready")
@@ -56,14 +66,14 @@ enum ReadinessMarks {
         guard now != active else { return }
         active = now
         if now && launched {
-            afterCommit()  // a return: the retained transcript and composer are already in place
+            afterCommit()  // a return: the retained screen is already in place
         } else {
             launchIfReady()
         }
     }
 
     private static func launchIfReady() {
-        guard active, viewport, composer, !launched else { return }
+        guard active, chats || (viewport && composer), !launched else { return }
         launched = true
         afterCommit()
     }

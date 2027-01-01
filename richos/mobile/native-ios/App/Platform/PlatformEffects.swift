@@ -163,7 +163,7 @@ final class PlatformEffects: EffectHandler, @unchecked Sendable {
             try? previewKeys.erase()
             return await network?.handle(effect, state: state) ?? []
 
-        case .persist, .pair, .confirmFingerprint, .checkMacConfirmation, .deliver, .loadOlder, .connect, .reconnect, .disconnect, .deleteAttachments,
+        case .persist, .seen, .preview, .pair, .confirmFingerprint, .checkMacConfirmation, .deliver, .loadOlder, .loadRecent, .connect, .reconnect, .disconnect, .deleteAttachments,
              .unregisterNotifications, .fetchRichFile, .findRichFile, .stopRichFile:
             return await network?.handle(effect, state: state) ?? []
         }

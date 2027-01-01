@@ -55,7 +55,7 @@ struct ComposerView: View {
         .animation(Motion.outQuint(280), value: trayHeight)
         .onAppear { observe(voice?.phase, from: nil, appearing: true) }
         .onChange(of: voice?.phase) { old, new in observe(new, from: old, appearing: false) }
-        .onChange(of: composer.focused) { _, focused in if fieldFocused != focused { fieldFocused = focused } }
+        .onChange(of: composer.focused, initial: true) { _, focused in if fieldFocused != focused { fieldFocused = focused } }
         .onChange(of: fieldFocused) { _, focused in
             if focused != composer.focused { send(.setComposerFocus(focused)) }
         }

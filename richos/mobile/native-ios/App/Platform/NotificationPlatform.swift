@@ -73,6 +73,19 @@ final class NotificationPlatform: NSObject, UNUserNotificationCenterDelegate {
         return settings
     }
 
+    /// No network request. Only a successfully opened preview can display a company.
+    func mirrorCompanies(_ choices: [Chat]?, host: String?) {
+        guard let host, let choices else { return }
+        let keychain = PreviewKeyStore.shared
+        guard var settings = try? keychain.load(), settings.key != nil else { return }
+        var companies: [String: String] = [:]
+        for item in choices { companies[NotificationTarget.reference(item.id)] = item.companyName }
+        guard settings.companyHost != host || settings.companies != companies else { return }
+        settings.companyHost = host
+        settings.companies = companies
+        try? keychain.save(settings)
+    }
+
     func registered(deviceToken: Data) {
         let value = PushRegistration.token(deviceToken)
         guard value != token else { return }

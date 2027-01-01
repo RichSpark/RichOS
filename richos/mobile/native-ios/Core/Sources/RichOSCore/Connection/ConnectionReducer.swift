@@ -49,8 +49,13 @@ public enum ConnectionReducer {
             s.troubleSinceMs = s.troubleSinceMs ?? at
             s.linkOpen = false
         case .connected(let at):
-            s.troubleSinceMs = nil
             s.linkOpen = true
+            // A replay from the last cursor can be empty. Restore reads the
+            // dropped stream canceled even if no directory frame follows.
+            if s.troubleSinceMs != nil, let book = s.book, book.canCreate {
+                ConversationReducer.refreshPages(s, Set(book.newest).subtracting(book.loaded), &effects)
+            }
+            s.troubleSinceMs = nil
             if s.connectionNotice != .incompatible { s.connectionNotice = nil }
             // History on screen has now been reconciled with the Mac.
             s.history.cached = false

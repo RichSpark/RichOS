@@ -131,6 +131,7 @@ struct ShareEnvelope: Codable, Equatable, Identifiable, Sendable {
     var createdAtMs: Int64
     var caption: String
     var threadID: String
+    var localChat: Bool?
     var items: [SharedItem]
     var messages: [ShareMessage]
     var delivery: Delivery
@@ -172,7 +173,7 @@ struct ShareInbox: Sendable {
     /// message's commit body once, and writes the manifest last. On any failure the directory is
     /// removed, so a half-written share never exists. The staged files are the caller's to remove.
     func write(caption: String, files: [StagedShareFile], threadID: String, nowMs: Int64,
-               limits: AttachmentLimits = .macDefault,
+               localChat: Bool? = nil, limits: AttachmentLimits = .macDefault,
                id: String = UUID().uuidString.lowercased(),
                newID: () -> String = { UUID().uuidString.lowercased() }) throws -> ShareEnvelope {
         guard !files.isEmpty else { throw ShareInboxError.nothingToSend }
@@ -212,10 +213,11 @@ struct ShareInbox: Sendable {
                                         relativePath: "\(Self.relativeRoot)/\(id)/\(stored)", byteCount: data.count,
                                         sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()))
             }
-            let messages = try Self.plan(items: items, caption: caption, threadID: threadID, sentAtMs: nowMs,
+            let messages = try Self.plan(items: items, caption: caption, threadID: localChat == true ? nil : threadID, sentAtMs: nowMs,
                                          maxMessageBytes: limits.maxMessageBytes, newID: newID)
             let envelope = ShareEnvelope(schemaVersion: ShareEnvelope.schemaVersion, id: id, createdAtMs: nowMs,
-                                         caption: caption, threadID: threadID, items: items, messages: messages, delivery: .saved)
+                                         caption: caption, threadID: threadID, localChat: localChat, items: items,
+                                         messages: messages, delivery: .saved)
             try Self.encoder.encode(envelope).write(to: directory.appendingPathComponent(Self.manifestName), options: .atomic)
             return envelope
         } catch {
@@ -225,7 +227,7 @@ struct ShareInbox: Sendable {
     }
 
     /// The album, then each file, each with its commit body serialized now.
-    static func plan(items: [SharedItem], caption: String, threadID: String, sentAtMs: Int64,
+    static func plan(items: [SharedItem], caption: String, threadID: String?, sentAtMs: Int64,
                      maxMessageBytes: Int = AttachmentLimits.macDefault.maxMessageBytes,
                      newID: () -> String) throws -> [ShareMessage] {
         let photos = items.filter(\.isPhoto)
@@ -251,7 +253,7 @@ struct ShareInbox: Sendable {
 
     /// The core's commit body (`PairingWire.attachmentCommitBody`, Echo's 22e59ed8 shape), serialized
     /// once here and stored: its bytes are what the Mac's receipt binds.
-    static func commitBody(clientID: String, threadID: String, text: String?, items: [SharedItem], sentAtMs: Int64) -> String {
+    static func commitBody(clientID: String, threadID: String?, text: String?, items: [SharedItem], sentAtMs: Int64) -> String {
         let body = PairingWire.attachmentCommitBody(clientID: clientID, threadID: threadID, text: text,
                                                     files: items.map { (id: $0.id, sha256Hex: $0.sha256) },
                                                     sentAtISO: ConversationReducer.isoMillis(sentAtMs))
@@ -352,6 +354,8 @@ struct ShareContext: Codable, Equatable, Sendable {
     var macName: String?
     /// The conversation a share lands in (the Mac refuses an unknown one).
     var threadID: String?
+    /// Local IDs are for the app's outbox only. The extension cannot send to them.
+    var localChat: Bool?
     /// The Mac advertised `attachments` in its capabilities (Echo, 194fcb75).
     var macAcceptsAttachments: Bool
     /// The app's own appearance setting, `dark` or `light` (`AppState.appearance`), so the sheet

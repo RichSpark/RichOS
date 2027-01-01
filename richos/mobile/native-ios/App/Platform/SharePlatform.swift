@@ -12,9 +12,11 @@ enum SharePlatform {
     /// check it against fixtures.
     static func context(for state: AppState, macAcceptsAttachments: Bool, limits: AttachmentLimits? = nil) -> ShareContext {
         let paired = state.pairing == .paired && state.consentGiven
+        let local = paired && state.book?.showingList == false ? state.book?.localID : nil
         return ShareContext(paired: paired,
                             macName: paired ? state.mac?.name : nil,
-                            threadID: paired ? state.mac?.threadID : nil,
+                            threadID: paired ? local ?? state.mac?.threadID : nil,
+                            localChat: local != nil ? true : nil,
                             macAcceptsAttachments: paired && macAcceptsAttachments,
                             appearance: state.appearance.rawValue,
                             attachmentLimits: paired ? limits : nil)

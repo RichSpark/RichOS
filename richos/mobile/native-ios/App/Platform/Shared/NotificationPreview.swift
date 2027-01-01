@@ -75,6 +75,9 @@ struct PreviewKeyStore: Sendable {
         var origin: String?
         /// 32 random bytes, sent once to the Mac in the push registration (contract §7.2).
         var key: Data?
+        /// Hashed thread references just like the sealed alert's routing fields.
+        var companyHost: String?
+        var companies: [String: String]?
     }
 
     enum Failure: Error, Equatable {
@@ -140,6 +143,8 @@ struct PreviewKeyStore: Sendable {
     func configure(origin: String) throws -> Settings {
         var settings = try load()
         if settings.origin != origin || settings.key?.count != 32 {
+            settings.companyHost = nil
+            settings.companies = nil
             settings.origin = origin
             settings.key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
             try save(settings)

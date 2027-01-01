@@ -9,6 +9,27 @@ import RichOSCore
 /// fixture draws its own screen (`native-ios-ui.test.sh`, part 1). Foundation-only: it compiles on this
 /// Mac with no simulator.
 struct ScreenModel: Equatable, Sendable {
+    var book: ChatBook?
+    var chat: Chat?
+    var chatID: String?
+    var creating = false
+    var needsCompany = false
+    var companyRequired = false
+    var missing = false
+    var online = false
+    var waitingChats = Set<String>()
+    var notificationsOn = false
+    var offerNotifications = false
+    var job: MacJob?
+    var jobPrompt: String? {
+        if let card = job?.okay { return "okay." + card.id }
+        guard job?.state == "question" else { return nil }
+        return thread.rows.last { row in
+            if case .question(let q, _, let saved, _) = row.body { return q.state == "open" && saved == nil }
+            return false
+        }?.listID
+    }
+    var stopping = false
     var appearance: Appearance = .dark
     /// A full-screen takeover (pairing, consent, removed, update required). Nothing else is interactive.
     var takeover: Takeover?
@@ -153,6 +174,8 @@ struct ScreenModel: Equatable, Sendable {
     struct Row: Equatable, Identifiable, Sendable {
         enum Author: Equatable, Sendable { case rich, me }
         enum Body: Equatable, Sendable {
+            case okay(OkayCard, Data?, pending: Bool)
+            case settled(JobAnswer, title: String?)
             case question(QuestionCard, pending: String?, savedAnswer: String?, canEditLocal: Bool)
             case text(String)
             case voice(durationMs: Int, levels: [Double])
@@ -199,6 +222,7 @@ struct ScreenModel: Equatable, Sendable {
     struct RichFileRow: Equatable, Sendable {
         var file: RichFile
         var fetch: FileFetch?
+        var preview: Data? = nil
     }
 
     struct ConnectionLine: Equatable, Sendable {
@@ -323,7 +347,20 @@ extension ScreenModel {
             break
         }
 
-        recoveredQuestionAnswers = s.outbox.filter { $0.questionID != nil && $0.state == .blocked }.map { ($0.lastReason ?? "This answer was not sent.") + "\n" + ($0.questionAnswerText ?? "") }
+        book = s.book
+        chat = s.currentChat
+        chatID = s.chatID
+        creating = s.creating
+        needsCompany = s.needsCompany
+        companyRequired = s.companyRequired
+        missing = s.missingChat
+        online = s.linkOpen
+        notificationsOn = s.notifications.status == .on
+        offerNotifications = s.notifications.status == .notAsked && !s.notifications.offerDismissed
+        job = s.currentJob
+        stopping = job != nil && job?.id == s.book?.stopping
+        if s.book?.showingList == true { waitingChats = s.waitingChatIDs }
+        recoveredQuestionAnswers = s.outbox.filter { $0.questionID != nil && (s.book == nil || $0.thread == s.chatID) && $0.state == .blocked }.map { ($0.lastReason ?? "This answer was not sent.") + "\n" + ($0.questionAnswerText ?? "") }
 
         // The conversation.
         if let cachedTranscript {
@@ -360,7 +397,7 @@ extension ScreenModel {
         }
         // The files Rich attached: where each stands on this phone, then each under his words.
         for i in thread.rows.indices where !thread.rows[i].richFiles.isEmpty {
-            thread.rows[i].richFiles = thread.rows[i].richFiles.map { RichFileRow(file: $0.file, fetch: s.fileFetches[$0.file.id]) }
+            thread.rows[i].richFiles = thread.rows[i].richFiles.map { RichFileRow(file: $0.file, fetch: s.fileFetches[$0.file.id], preview: s.previews[$0.file.id]) }
         }
         thread.rows = Self.filesUnderWords(thread.rows)
         let replyAt = s.messages.last?.sentAt ?? 0
@@ -372,6 +409,22 @@ extension ScreenModel {
         case nil:
             break
         }
+        }
+        if let job {
+            let stamp = job.timestamp
+            if let answer = job.answered {
+                let answeredAt = MacJob.milliseconds(answer.at)
+                let row = Row(id: "answer." + answer.okay_id, author: .rich,
+                              body: .settled(answer, title: s.book?.answerTitle), sentAt: answeredAt)
+                let index = thread.rows.firstIndex { $0.sentAt > answeredAt } ?? thread.rows.endIndex
+                thread.rows.insert(row, at: index)
+            }
+            if let card = job.okay, !job.ended, !stopping {
+                let pending = s.outbox.contains { $0.okayID == card.id }
+                let body = Row.Body.okay(card, s.previews["okay_" + card.id], pending: pending)
+                thread.rows.append(Row(id: "okay." + card.id, author: .rich, body: body, sentAt: stamp))
+            }
+            if job.state == "done", s.messages.contains(where: { $0.author == .rich && $0.sentAt >= stamp }) { self.job = nil }
         }
         fileViewer = Self.fileViewer(s)
         mediaViewer = Self.mediaViewer(s)
@@ -430,7 +483,8 @@ extension ScreenModel {
 
         // Cards above the composer, in round 12's order.
         let waiting = s.messages.filter { $0.delivery == .waiting }.count
-        if waiting > 0, let notice = s.connectionNotice, notice != .incompatible {
+        // Chats already names the outage under the header and marks each waiting bubble. Keep Try now available with the keyboard down.
+        if s.book == nil || !s.composerFocused, waiting > 0, let notice = s.connectionNotice, notice != .incompatible {
             cards.append(.waitingToSend(count: waiting, phoneOffline: notice == .phoneOffline))
         }
         for r in s.keptRecordings {
@@ -444,7 +498,7 @@ extension ScreenModel {
         }
         // Only after a press found the microphone off (D03), never from the OS's answer alone.
         if s.microphoneCard, s.microphone == .denied { cards.append(.microphoneDenied) }
-        if s.pairing == .paired, s.notifications.status == .notAsked, !s.notifications.offerDismissed {
+        if s.book == nil, s.pairing == .paired, s.notifications.status == .notAsked, !s.notifications.offerDismissed {
             cards.append(.notificationOffer)
         }
         switch s.attachNotice {
@@ -546,7 +600,9 @@ extension ScreenModel {
     static func fileViewer(_ s: AppState) -> FileViewer? {
         guard let fetch = s.fileFetches.values.first(where: { $0.state == .kept && $0.open && $0.path != nil && $0.media == nil }),
               let path = fetch.path else { return nil }
-        return FileViewer(id: fetch.id, url: URL(fileURLWithPath: path))
+        let message = s.messages.last { $0.richFile?.id == fetch.id && $0.richFile?.preview == true }
+        return FileViewer(id: fetch.id, url: URL(fileURLWithPath: path), picture: message?.richFile?.name,
+                          sentAt: message?.sentAt ?? 0)
     }
 
     static func mediaViewer(_ s: AppState) -> MediaViewer? {
@@ -567,6 +623,8 @@ extension ScreenModel {
     struct FileViewer: Equatable, Sendable {
         var id: String
         var url: URL
+        var picture: String?
+        var sentAt: Int64
     }
 
     /// A staged photo on this phone, or a plain tile when there is no copy to show.
@@ -631,7 +689,7 @@ final class ScreenProjectionCache {
     private var directory: URL?
     private var transcript: ScreenModel.Transcript?
     func model(_ state: AppState, attachments: URL?) -> ScreenModel {
-        let same = directory == attachments && previous.map {
+        let same = state.currentJob == nil && previous?.currentJob == nil && previous?.previews == state.previews && directory == attachments && previous.map {
             $0.messages == state.messages && $0.outbox == state.outbox &&
             $0.reply == state.reply && $0.playback == state.playback && $0.fileFetches == state.fileFetches &&
             $0.mac?.questionAnswers == state.mac?.questionAnswers && $0.mac?.replyAudio == state.mac?.replyAudio &&

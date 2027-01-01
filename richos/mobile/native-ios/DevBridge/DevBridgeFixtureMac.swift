@@ -24,6 +24,7 @@ import RichOSCore
 
 actor DevBridgeFixtureMac: EffectHandler {
     enum Behavior: Equatable, Sendable {
+        case chats
         case unreachable
         case holds
         case pressAfter(ms: Int64)
@@ -36,6 +37,7 @@ actor DevBridgeFixtureMac: EffectHandler {
     static func fromLaunchArguments() -> DevBridgeFixtureMac? {
         guard let raw = UserDefaults.standard.string(forKey: argument) else { return nil }
         switch raw {
+        case "chats": return DevBridgeFixtureMac(.chats)
         case "unreachable": return DevBridgeFixtureMac(.unreachable)
         case "holds": return DevBridgeFixtureMac(.holds)
         default:
@@ -56,12 +58,48 @@ actor DevBridgeFixtureMac: EffectHandler {
     init(_ behavior: Behavior) { self.behavior = behavior }
 
     nonisolated func handles(_ effect: Effect) -> Bool {
+        if behavior == .chats { return true }
         if case .checkMacConfirmation = effect { return true }
         if case .deliver = effect, case .acceptsAfter = behavior { return true }
         return false
     }
 
     func handle(_ effect: Effect, state: AppState) async -> [Action] {
+        if behavior == .chats {
+            let now = SystemClock().nowMs()
+            switch effect {
+            case .findRichFile(let id, _) where id == "warehouse":
+                return [.richFileArrived(id: id, path: FileManager.default.temporaryDirectory.appendingPathComponent("warehouse.png").path)]
+            case .connect: return [.connected(at: now)]
+            case .deliver(let id):
+                guard let item = state.outbox.first(where: { $0.clientID == id }), let body = item.body,
+                      let payload = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return [] }
+                if payload["kind"] as? String == "new_chat", payload["company_id"] as? String == "north" {
+                    return [.chat(.created(client: id, thread: "new-thread", hash: nil, at: now))]
+                }
+                if var job = state.currentJob {
+                    var response: [String: Any] = [:]
+                    if let card = job.okay, payload["okay_id"] as? String == card.id, let answer = payload["answer"] as? String {
+                        if answer == "time" {
+                            let expected = card.id == "full" ? (2, "minutes") : (3, "hours")
+                            guard payload["length"] as? Int == expected.0, payload["unit"] as? String == expected.1 else { return [] }
+                        }
+                        job.okay = nil
+                        job.state = "working"
+                        let fields = ["okay_id": card.id, "answer": answer, "by": "phone", "at": job.changed_at]
+                        job.answered = try? CoreJSON.decode(JobAnswer.self, from: JSONSerialization.data(withJSONObject: fields))
+                    } else if payload["job_id"] as? String == job.id {
+                        job.state = "stopped"
+                        response["stopped"] = true
+                    } else { return [] }
+                    response["job"] = try? JSONSerialization.jsonObject(with: CoreJSON.encode(job))
+                    guard let result = try? CoreJSON.decode(JobReceipt.self, from: JSONSerialization.data(withJSONObject: response)) else { return [] }
+                    return [.chat(.receipt(client: id, result: result, at: now))]
+                }
+                return [.deliveryAccepted(clientID: id, at: now)]
+            default: return []
+            }
+        }
         if case .deliver(let id) = effect, case .acceptsAfter(let ms) = behavior {
             // Canceled (the bounded completion ran out): the message stays waiting on the phone.
             guard (try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)) != nil else {
@@ -74,7 +112,7 @@ actor DevBridgeFixtureMac: EffectHandler {
         let askedAt = SystemClock().nowMs()
         let answer: MacConfirmation
         switch behavior {
-        case .unreachable, .acceptsAfter:
+        case .chats, .unreachable, .acceptsAfter:
             answer = .awaiting
         case .holds:
             _ = await hold(seconds: waitSeconds, until: nil)
