@@ -80,6 +80,9 @@ internal fun Session.dueChats(): Set<String> {
     return (setOfNotNull(open) + recent.map { it.id }) - chats.loaded
 }
 
+// A live opening or a delta invalidates a page without requesting it.
+internal fun Session.finishedPages() = threads.filter { it.state != "working" }.map { it.id }.intersect(dueChats())
+
 internal fun Session.due(id: String) = if (id !in chats.loaded) this else copy(chats = chats.copy(loaded = chats.loaded - id))
 
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
@@ -117,7 +120,7 @@ internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session
     val gone = if (replace) threads.filter { !it.local && it.id !in incoming }.map { it.id }.toSet() else change.gone.toSet()
     val previous = threads.associate { it.id to it.lastAt }
     val loaded = chats.loaded.filterTo(mutableSetOf()) { id ->
-        id !in gone && id in cache && (id == selectedThreadId ||
+        id !in gone && id in cache && (!replace && id == selectedThreadId ||
             incoming[id]?.lastAt.orEmpty() <= previous[id].orEmpty() && cache[id]?.lastOrNull { it.role == "rich" }?.complete != false)
     }
     val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values

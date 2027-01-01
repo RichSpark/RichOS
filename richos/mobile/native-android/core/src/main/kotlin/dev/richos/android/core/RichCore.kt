@@ -480,7 +480,9 @@ class RichCore private constructor(
             // versions"; none at all is a Mac that predates the field and speaks version 1.
             unsupported = h.protocolVersion != null && h.protocolVersion != 1L
             resnapshotRequested = unsupported
-            val thread = h.threadId ?: s.selectedThreadId?.takeUnless { it.startsWith(LOCAL) }
+            // Selection may have changed while this request was connecting.
+            val thread = h.threadId ?: h.messages.firstOrNull()?.threadId
+                ?: s.selectedThreadId?.takeUnless { "chats" in h.capabilities || it.startsWith(LOCAL) }
             // Keep the open reader's place if hello repeats the same tail.
             val held = s.cache[thread].orEmpty()
             val reading = thread == s.selectedThreadId && s.readingAnchor != null &&
@@ -503,19 +505,29 @@ class RichCore private constructor(
             )
             val listed = if (modern) next.updateChats(ChatChanges(h.companies, h.chats), replace = true) else next
             val snapshot = if (thread == null) listed else listed.page(thread, rows, (rows.firstOrNull()?.cursor ?: 1L) > 1L, hello = true)
+            pendingPages?.value = snapshot.finishedPages()
             snapshot.withJob(h.job.takeIf { "jobs" in h.capabilities })
         } ?: s
         "job" -> if ("jobs" !in s.capabilities) s else decode(JobFrame.serializer(), frame.data)?.let { s.withJob(it.job) } ?: s
         "threads" -> if ("chats" in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { s.copy(threads = it.threads) } ?: s
-        "chats" -> if ("chats" !in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { s.updateChats(it, replace = false) } ?: s
+        "chats" -> if ("chats" !in s.capabilities) s else decode(ChatChanges.serializer(), frame.data)?.let { change ->
+            val next = s.updateChats(change, replace = false)
+            pendingPages?.let { pages ->
+                val changed = change.chats.filter { it !in s.threads }.map { it.id }
+                pages.value = (pages.value + changed).intersect(next.finishedPages())
+            }
+            next
+        } ?: s
         "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
             if ("chats" !in s.capabilities || s.threads.none { it.id == recent.thread }) return@let s
             s.page(recent.thread, recent.messages, recent.more)
         } ?: s
         "message" -> decode(Row.serializer(), frame.data)?.let { row ->
             // A completion can keep the opening words' last_at, even during a page read.
-            if ("chats" in s.capabilities && (row.threadId != s.selectedThreadId || row.threadId == refreshing)) {
-                if (row.complete) pendingPages?.let { it.value += row.threadId }
+            if ("chats" in s.capabilities && (row.threadId != s.selectedThreadId || row.threadId !in s.chats.loaded)) {
+                pendingPages?.let { pages ->
+                    pages.value = if (row.complete) pages.value + row.threadId else pages.value - row.threadId
+                }
                 if (row.threadId != s.selectedThreadId) return@let s.due(row.threadId)
             }
             val held = ProvisionalReply.retire(s.cache[row.threadId].orEmpty(), listOf(row))
@@ -533,6 +545,7 @@ class RichCore private constructor(
             s.copy(cache = s.cache + (row.threadId to bounded(merged, if (keepReading) merged.size else held.size)))
         } ?: s
         "delta" -> decode(Delta.serializer(), frame.data)?.let { d ->
+            if ("chats" in s.capabilities && d.threadId != null && d.threadId != s.selectedThreadId) return@let s.due(d.threadId)
             // A delta names its conversation on newer Macs (Echo e9b0a89e): it lands only there.
             val thread = (if (d.threadId != null) d.threadId.takeIf { t -> s.cache[t].orEmpty().any { it.id == d.messageId } }
                 else s.cache.entries.firstOrNull { (_, rows) -> rows.any { it.id == d.messageId } }?.key) ?: return@let s
@@ -818,7 +831,7 @@ class RichCore private constructor(
     private var pendingPages: MutableStateFlow<Set<String>>? = null
 
     internal suspend fun refreshChats(onFailure: (java.io.IOException) -> Unit = { throw it }) {
-        val pending = mutex.withLock { MutableStateFlow(session.dueChats()).also { pendingPages = it } }
+        val pending = mutex.withLock { MutableStateFlow(session.finishedPages()).also { pendingPages = it } }
         try {
             while (true) {
                 pending.first { it.isNotEmpty() }
@@ -1596,14 +1609,9 @@ class RichCore private constructor(
         // response header, a `hello`, a pairing answer): its age is counted from here.
         if (next.pairing.challenge != session.pairing.challenge) challengeLearnedAt = next.pairing.challenge?.let { ports.clock.now() }
         pendingPages?.let { pages ->
-            if (session.online != next.online) pages.value = next.dueChats()
-            else if (next.online && (session.threads !== next.threads || session.chats.loaded != next.chats.loaded ||
-                session.selectedThreadId != next.selectedThreadId || session.chats.list != next.chats.list)) {
-                val due = next.dueChats()
-                val changed = next.threads.filter { it.id in due && it !in session.threads }.map { it.id }
-                val opened = next.selectedThreadId?.takeIf { it != refreshing && !next.chats.list &&
-                    (session.chats.list || it != session.selectedThreadId) }
-                pages.value = (setOfNotNull(opened) + pages.value + (due - session.dueChats()) + changed).intersect(due)
+            if (session.online != next.online) pages.value = next.finishedPages()
+            if (next.online && !next.chats.list && (session.chats.list || session.selectedThreadId != next.selectedThreadId)) {
+                next.selectedThreadId?.takeIf { it != refreshing && it in next.dueChats() }?.let { pages.value += it }
             }
         }
         session = next
