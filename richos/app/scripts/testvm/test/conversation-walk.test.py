@@ -281,6 +281,64 @@ class Actors(unittest.TestCase):
         self.assertEqual(watcher.seen[0]['words'], ['Deny'])
         self.assertEqual([c for c in clicks if c[0] == 'click'][0][2], 'universalAccessAuthWarn')
 
+    def test_only_the_first_request_is_allowed_and_a_failed_step_stays_in_the_record(self):
+        fake = type('W', (), {'vm': 'g', 'out': Path('/tmp'), 'clock': lambda s: 1794304800000.0, 'shot': lambda s, name: None,
+                              'ax': lambda s, mode, *args, app=None: []})()
+        asked = []
+        watcher = walk.AccessibilityRequests(fake, deny=False, allow_after=0)
+        watcher.allow_by_hand = lambda steps: (asked.append(steps), steps.append({'what': 'pressed Open System Settings'}))
+        for look in ('715', '', '820'):
+            watcher.look(look.split())
+        self.assertEqual(len(asked), 1)
+        self.assertEqual([e.get('steps') for e in watcher.seen], [[{'what': 'pressed Open System Settings'}], None])
+        failing = walk.AccessibilityRequests(fake, deny=False, allow_after=0)
+
+        def no_switch(steps):
+            raise walk.StepFailed('no RichOS switch')
+        failing.allow_by_hand = no_switch
+        failing.look(['715'])
+        self.assertEqual(failing.seen[0]['allow_failed'], 'no RichOS switch')
+        given = walk.AccessibilityRequests(fake, deny=False, allow_after=0)
+        given.allow_by_hand = lambda steps: setattr(given, 'allowed', True)
+        given.look(['715'])
+        never_asked = walk.AccessibilityRequests(fake, deny=False, allow_after=0)
+        not_wanted = walk.AccessibilityRequests(fake, deny=False)
+        with tempfile.TemporaryDirectory() as d:
+            for requests, ends_well in ((failing, False), (given, True), (never_asked, False), (not_wanted, True)):
+                requests.join = lambda timeout: None  # its thread was never started here
+                self.assertEqual(requests.finish(Path(d)), ends_well)
+
+    def test_a_stopped_job_whose_read_still_opens_a_browser_fails(self):
+        for started, ends_well in ((False, True), (True, False)):
+            did = []
+            fake = type('W', (), {'vm': 'g', 'out': Path('/tmp'), 'clock': lambda s: 1794304800000.0, 'shot': lambda s, name: None,
+                                  'ax': lambda s, mode, *args, app=None: [],
+                                  'stop_job': lambda s: did.append('stopped') or {'title': 'Research'},
+                                  'browser_starts': lambda s, seconds: started})()
+            requests = walk.AccessibilityRequests(fake, deny=False, allow_after=0, stop_job=True)
+            requests.allow_by_hand = lambda steps: (did.append('allowed'), setattr(requests, 'allowed', True))
+            requests.look(['715'])
+            self.assertEqual((did, requests.settled.is_set()), (['stopped', 'allowed'], True))
+            requests.join = lambda timeout: None  # its thread was never started here
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(requests.finish(Path(d)), ends_well)
+
+    def test_a_walk_whose_grant_failed_fails_although_rich_replied(self):
+        for allowed, code in ((False, 1), (True, 0)):
+            with tempfile.TemporaryDirectory() as scratch:
+                out = Path(scratch)
+                (out / 'plan.json').write_text('["Question"]')
+                scenario = Mock(steps=walk.steps_of(out / 'plan.json'), records=[], out=out)
+                scenario.prepare_site.return_value = 'http://127.0.0.1/in/x/'
+                scenario.run_step.return_value = dict(turn='t', state='completed', reply='The read failed.', kind='say', waited_s=1)
+                with patch.object(walk, 'ConversationWalk', return_value=scenario), \
+                        patch.object(walk.AccessibilityRequests, 'start'), patch.object(walk.AccessibilityRequests, 'join'), \
+                        patch.object(walk.AccessibilityRequests, 'allowed', allowed, create=True), \
+                        patch.object(walk, 'check_answers', return_value='PASS'), patch('builtins.print'), \
+                        patch.object(walk.sys, 'argv', ['walk', 'offline', '--conversation', str(out / 'plan.json'), '--out', scratch,
+                                                        '--site', scratch, '--no-accessibility', '--allow-accessibility', '0']):
+                    self.assertEqual(walk.main(), code)
+
     def test_the_request_is_up_only_when_accessibility_finds_its_deny_button(self):
         def present(found):
             def answer(s, title, app=None):

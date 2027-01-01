@@ -642,6 +642,31 @@ class ConversationWalk(adopt_walk.Walk):
         self.shot('reopened.png')
         return {'quit_pid': old, 'pid': started['pid']}
 
+    def stop_job(self):
+        """--stop-job: Stop on the running job, pressed in the work summary as a user does, by
+        reap-walk.py's helpers (loaded, never copied); then Safari is quit, so that a read that
+        still opens a page starts it again. The job's own record once it has closed."""
+        reap = load('reap_walk', HERE / 'reap-walk.py')
+        target, why = reap.stoppable(reap.Walk.assignments_since(self, 0))
+        if why:
+            raise StepFailed(why)
+        self.wait_for('Open the work summary')
+        self.press('Open the work summary')
+        press = reap.pressed_at(self.press('Stop ' + (target.get('title') or '')[:60]))
+        record = reap.Walk.closed_record(self, target['id'])
+        self.shot('job-stopped.png')
+        told = reap.told_stopped(record)
+        if told:
+            raise StepFailed(told)
+        adopt_walk.guest(self.vm, 'pkill -x Safari; while pgrep -x Safari >/dev/null; do sleep 0.5; done', 60)
+        print('stopped the job %r at guest %s' % (target.get('title'), iso_utc(press['pressed_at_ms'])), flush=True)
+        return dict(press, id=target['id'], title=target.get('title'), detail=record.get('detail'))
+
+    def browser_starts(self, seconds):
+        """Whether Safari, the guest's default browser, starts within SECONDS."""
+        return adopt_walk.guest(self.vm, 'for i in $(seq %d); do pgrep -x Safari >/dev/null && echo yes && exit; sleep 1; done; '
+                                         'echo no' % seconds, seconds + 60).strip() == 'yes'
+
     def pull(self):
         """Everything the run left, pulled even when a step failed. Each is best effort and says
         so on stderr, so a missing piece is never mistaken for an empty one."""
@@ -677,7 +702,8 @@ class AccessibilityRequests(threading.Thread):
     """With --no-accessibility: each time macOS's Accessibility request for RichOS comes up (the
     window of `universalAccessAuthWarn`), its guest time, a screenshot and its words, kept as
     accessibility-requests.json; with --deny-accessibility it is answered Deny, as a user who
-    refuses would. A request is counted when its window appears after a look without it, so a
+    refuses would; with --allow-accessibility SECONDS the first one is answered that long after it
+    came, as a user who allows it would (`allow_by_hand`). A request is counted when its window appears after a look without it, so a
     second request after a refusal, or a second process asking, is a second entry: the record
     of whether the user was asked again. Looks every 3 s from the guest's ssh session."""
     OWNER = 'universalAccessAuthWarn'
@@ -686,10 +712,17 @@ class AccessibilityRequests(threading.Thread):
     # no-grant walks of 2026-11-12, their final.png). Accessibility from the ssh session does see
     # it, as ax.py sees SecurityAgent's window.
     PIDS = 'pgrep -x universalAccessAuthWarn || true'
+    allowed = False  # RichOS's row says allowed after --allow-accessibility's steps
+    browser_after_stop = None  # with --stop-job: whether a browser started although the job was stopped
 
-    def __init__(self, walk, deny):
+    def __init__(self, walk, deny, allow_after=None, stop_job=False):
         super().__init__(daemon=True)
         self.walk, self.deny, self.seen, self.done, self.up = walk, deny, [], threading.Event(), set()
+        self.allow_after, self.stop_job = allow_after, stop_job
+        self.settled = threading.Event()  # the first request has had its --stop-job and --allow-accessibility
+        # Held during the steps: a message typed meanwhile took the front from System Settings and
+        # the press was refused (walk-direct of 2027-01-01). A person does one thing at a time too.
+        self.hands = threading.Lock()
 
     def run(self):
         while not self.done.wait(3):
@@ -735,12 +768,80 @@ class AccessibilityRequests(threading.Thread):
                 entry['answered'] = 'Deny failed: %s' % str(exc)[-200:]
         self.seen.append(entry)
         print('Accessibility request %d at guest %s: %s' % (n, iso_utc(entry['at_ms']), entry.get('answered', 'left up')), flush=True)
+        if n == 1 and self.allow_after is not None:
+            entry['steps'] = []
+            try:
+                if self.stop_job:
+                    with self.hands:
+                        entry['stopped'] = self.walk.stop_job()
+                if not self.done.wait(self.allow_after):
+                    with self.hands:
+                        self.allow_by_hand(entry['steps'])
+                    if self.stop_job:
+                        entry['browser_after_stop'] = self.browser_after_stop = self.walk.browser_starts(90)
+                        print('a browser started in the 90 s after RichOS was allowed: %s' % self.browser_after_stop, flush=True)
+            except Exception as exc:  # whatever failed, the walk goes on and its record says so
+                entry['allow_failed'] = str(exc)[-400:]
+                print('allow FAILED: %s' % entry['allow_failed'], flush=True)
+            self.settled.set()
+
+    def allow_by_hand(self, steps):
+        """The two steps macOS asks of the user: the request's own Open System Settings, then
+        RichOS's switch in the list that opens and the Mac password, by dictation-sheet-walk.py's
+        helpers (loaded, never copied). Each step and its guest time goes into STEPS. Ends on
+        RichOS's row in macOS's own record, or raises."""
+        sheet = load('dictation_sheet_walk', HERE / 'dictation-sheet-walk.py')
+        settings = object.__new__(sheet.SheetWalk)  # only its System Settings helpers are used
+        settings.vm, settings.out = self.walk.vm, self.walk.out
+
+        def note(what):
+            steps.append({'at_ms': self.walk.clock(), 'what': what})
+            print('allow: %s at guest %s' % (what, iso_utc(steps[-1]['at_ms'])), flush=True)
+
+        self.walk.ax('click', '--title', 'Open System Settings', '--role', 'AXButton', '--first', app=self.OWNER)
+        note('pressed Open System Settings')
+        switch, last, end = None, '', time.monotonic() + 60
+        while not switch and time.monotonic() < end:
+            time.sleep(0.5)
+            try:  # System Settings is in front before its window is drawn
+                if settings.front_bundle() == 'com.apple.systempreferences':
+                    names = [node for node in settings.ax('find', '--value', 'RichOS', '--role', 'AXStaticText',
+                                                          app=sheet.SYSTEM_SETTINGS) if not node.get('meta')]
+                    switch = (sheet.switch_on_the_row(names, settings.settings_find('AXCheckBox')) or [None])[0]
+            except (sheet.StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
+                last = str(exc)[-200:]
+        self.walk.shot('allow-list.png')
+        if not switch:
+            raise StepFailed("no RichOS switch in the Accessibility list within 60 s: %s" % last)
+        x, y = sheet.center_of(switch)
+        settings.ax('click', '--at', '%.0f,%.0f' % (x, y), app=sheet.SYSTEM_SETTINGS)
+        note("pressed RichOS's switch")
+        time.sleep(1.5)
+        if settings.password_sheet_up():
+            self.walk.shot('allow-password.png')
+            note('macOS asked for the Mac password; pressed %s' % settings.enter_password())
+            time.sleep(1)
+        rows = self.walk.accessibility_rows()
+        self.walk.shot('allow-on.png')
+        if not rows.endswith('|2'):
+            raise StepFailed("RichOS is not allowed in macOS's record after the steps: %s" % (rows or 'no row'))
+        note("RichOS is allowed in macOS's record: %s" % rows)
+        self.allowed = True
 
     def finish(self, out):
+        """Stop looking and save the record. False when --allow-accessibility asked for the permission
+        and it was not given: the walk then proves nothing, whatever Rich answered."""
         self.done.set()
         self.join(timeout=60)
         (out / 'accessibility-requests.json').write_text(json.dumps(self.seen, indent=2) + '\n')
         print('Accessibility requests while RichOS had no permission: %d' % len(self.seen), flush=True)
+        if self.allow_after is not None and not self.allowed:
+            print("Accessibility was to be allowed and RichOS is not in macOS's record as allowed - FAILED", flush=True)
+            return False
+        if self.stop_job and self.browser_after_stop is not False:
+            print('the job was stopped and a browser started, or nobody looked - FAILED', flush=True)
+            return False
+        return True
 
 
 def actors(a, since_ms=None):
@@ -784,6 +885,12 @@ def main():
                    'up during the walk is kept (accessibility-requests.json, a screenshot each)')
     p.add_argument('--deny-accessibility', action='store_true', help='with --no-accessibility: answer each '
                    'request Deny, as a user who refuses it')
+    p.add_argument('--allow-accessibility', type=float, metavar='SECONDS', help='with --no-accessibility: allow the '
+                   'first request that many seconds after it came, by hand as a user does: Open System Settings, '
+                   "RichOS's switch, the Mac password (0: at once)")
+    p.add_argument('--stop-job', action='store_true', help="with --allow-accessibility: press Stop on the running job when "
+                   "macOS's request comes, quit Safari, allow RichOS that many seconds later; a browser that starts "
+                   'within 90 s of it fails the walk')
     p.add_argument('--shot-each-step', action='store_true', help='a frame of the screen after each step\'s reply, '
                    'step-<n>.png in --out (what shows between turns is not in the ledger)')
     p.add_argument('--memory', action='store_true', help='answer the memory question "Set it up" and count the user\'s '
@@ -812,10 +919,14 @@ def main():
         p.error('%s is in a message but there is no --reader-site to name it' % READER_PLACEHOLDER)
     if a.deny_accessibility and not a.no_accessibility:
         p.error('--deny-accessibility answers the request --no-accessibility leaves RichOS to raise')
+    if a.allow_accessibility is not None and (a.deny_accessibility or not a.no_accessibility):
+        p.error('--allow-accessibility answers the request --no-accessibility leaves RichOS to raise, without --deny-accessibility')
+    if a.stop_job and a.allow_accessibility is None:
+        p.error('--stop-job stops the job that waits for the permission --allow-accessibility gives')
     ok = True
     requests = None
     if a.no_accessibility:
-        requests = AccessibilityRequests(walk, a.deny_accessibility)  # from the first look: one at launch counts
+        requests = AccessibilityRequests(walk, a.deny_accessibility, a.allow_accessibility, a.stop_job)  # from the first look: one at launch counts
         requests.start()
     try:
         walk.setup()
@@ -839,6 +950,9 @@ def main():
                     step['text'] = step['text'].replace(READER_PLACEHOLDER, base)
         walk.began_ms = walk.clock()  # the actor verdicts cover this conversation from here on
         for n, step in enumerate(walk.steps, 1):
+            if requests:
+                with requests.hands:
+                    pass  # the permission is being given: the next message waits for it
             try:
                 record = walk.run_step(n, step)
             except (StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -861,6 +975,8 @@ def main():
             if record['failure']:
                 ok = False
                 break
+        if a.stop_job and ok:
+            requests.settled.wait(900)  # the last reply comes before the teammate's read asks macOS
         if loro is not None:
             before = loro['before']['census'].get('counts', {}).get('total')
             end = time.monotonic() + a.loro_settle
@@ -877,8 +993,8 @@ def main():
         ok = False
     finally:
         (a.out / 'turns.json').write_text(json.dumps(walk.records, indent=2) + '\n')
-        if requests:
-            requests.finish(a.out)
+        if requests and not requests.finish(a.out):
+            ok = False
         try:
             walk.pull()
             if a.action and not actors(a, walk.began_ms):
