@@ -46,28 +46,25 @@ fun QuestionCard(body: Body.Question, onEvent: (UiEvent) -> Unit, modifier: Modi
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (q.asker != "Rich") BasicText(q.asker + " · through Rich", style = t.read.copy(color = c.inkSoft), modifier = Modifier.padding(start = 6.dp))
-        Box(Modifier.fillMaxWidth().floating(RoundedCornerShape(20.dp)).background(c.surface, RoundedCornerShape(20.dp))) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (q.setCount > 1) BasicText("Question ${q.setIndex} of ${q.setCount}", style = t.read.copy(color = c.inkSoft))
-                BasicText(q.text, style = t.answer.copy(fontFamily = RichFonts.Newsreader, fontSize = if (active) 22.sp else 18.sp, lineHeight = if (active) 28.sp else 25.sp, color = if (q.state == "withdrawn") c.inkSoft else c.ink))
-                if (!active) {
-                    if (q.state == "answered" || body.savedAnswer != null) {
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BasicText("✓", style = t.bodyStrong.copy(color = goldText))
-                            BasicText("You answered: " + (body.savedAnswer ?: q.answerText), style = t.body.copy(color = c.ink))
-                        }
-                        q.answer?.let { answer ->
-                            val methods = mapOf("click" to "click", "keyboard" to "keyboard", "typed" to "typing", "spoken" to "voice", "phone_tap" to "tap", "phone_typed" to "typing", "phone_voice" to "voice note")
-                            BasicText("By ${methods[answer.method] ?: "your words"}, on ${if (answer.surface == "mac") "your Mac" else "your phone"}", style = t.read.copy(color = c.inkSoft))
-                        }
-                        BasicText(body.pending ?: if (q.delivered) "Rich has your answer" else if (q.endedBeforeTaken) "This job stopped before Rich got your answer." else if (q.remaining > 0) "Waiting for the remaining answers" else if (q.waitingForTurn) "It reaches Rich when his current reply ends" else "On its way to Rich", style = t.read.copy(color = if (q.delivered) goldText else c.inkSoft), modifier = Modifier.padding(top = 6.dp))
-                        if (canEdit) Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { editing = true; selected = q.answer?.optionIds.orEmpty().toSet(); text = q.answer?.text.orEmpty() }, contentAlignment = Alignment.CenterStart) {
-                            BasicText("Change answer", style = t.readStrong.copy(color = c.ink, textDecoration = TextDecoration.Underline))
-                        }
-                    } else if (q.state == "withdrawn") BasicText("Rich no longer needs this: " + (q.withdrawalReason ?: "The work has ended"), style = t.read.copy(color = c.inkSoft), modifier = Modifier.padding(top = 8.dp))
-                }
+        QuestionSurface(q.state == "withdrawn") {
+            if (q.setCount > 1) BasicText("Question ${q.setIndex} of ${q.setCount}", style = t.read.copy(color = c.inkSoft))
+            BasicText(q.text, style = t.answer.copy(fontFamily = RichFonts.Newsreader, fontSize = if (active) 22.sp else 18.sp, lineHeight = if (active) 28.sp else 25.sp, color = if (q.state == "withdrawn") c.inkSoft else c.ink))
+            if (!active) {
+                if (q.state == "answered" || body.savedAnswer != null) {
+                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BasicText("✓", style = t.bodyStrong.copy(color = goldText))
+                        BasicText("You answered: " + (body.savedAnswer ?: q.answerText), style = t.body.copy(color = c.ink))
+                    }
+                    q.answer?.let { answer ->
+                        val methods = mapOf("click" to "click", "keyboard" to "keyboard", "typed" to "typing", "spoken" to "voice", "phone_tap" to "tap", "phone_typed" to "typing", "phone_voice" to "voice note")
+                        BasicText("By ${methods[answer.method] ?: "your words"}, on ${if (answer.surface == "mac") "your Mac" else "your phone"}", style = t.read.copy(color = c.inkSoft))
+                    }
+                    BasicText(body.pending ?: if (q.delivered) "Rich has your answer" else if (q.endedBeforeTaken) "This job stopped before Rich got your answer." else if (q.remaining > 0) "Waiting for the remaining answers" else if (q.waitingForTurn) "It reaches Rich when his current reply ends" else "On its way to Rich", style = t.read.copy(color = if (q.delivered) goldText else c.inkSoft), modifier = Modifier.padding(top = 6.dp))
+                    if (canEdit) Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { editing = true; selected = q.answer?.optionIds.orEmpty().toSet(); text = q.answer?.text.orEmpty() }, contentAlignment = Alignment.CenterStart) {
+                        BasicText("Change answer", style = t.readStrong.copy(color = c.ink, textDecoration = TextDecoration.Underline))
+                    }
+                } else if (q.state == "withdrawn") BasicText("Rich no longer needs this: " + (q.withdrawalReason ?: "The work has ended"), style = t.read.copy(color = c.inkSoft), modifier = Modifier.padding(top = 8.dp))
             }
-            Box(Modifier.matchParentSize().padding(vertical = 12.dp)) { Box(Modifier.width(3.dp).fillMaxHeight().background(if (q.state == "withdrawn") c.line else c.signal, RoundedCornerShape(2.dp))) }
         }
         if (active) {
             q.options.forEach { option ->
@@ -99,6 +96,19 @@ fun QuestionCard(body: Body.Question, onEvent: (UiEvent) -> Unit, modifier: Modi
                 })
                 BasicText("Send", style = t.readStrong.copy(color = c.onSignal), modifier = Modifier.background(c.signal, CircleShape).clickable(enabled = text.isNotBlank(), role = Role.Button) { submit(if (q.multiple) selected.sorted() else emptyList(), text) }.padding(12.dp))
             }
+        }
+    }
+}
+
+@Composable
+internal fun QuestionSurface(withdrawn: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val c = Rich.colors
+    val shape = RoundedCornerShape(20.dp)
+    Box(Modifier.fillMaxWidth().floating(shape).background(c.surface, shape)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+        Box(Modifier.matchParentSize().padding(vertical = 12.dp)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(if (withdrawn) c.line else c.signal, RoundedCornerShape(2.dp)))
         }
     }
 }

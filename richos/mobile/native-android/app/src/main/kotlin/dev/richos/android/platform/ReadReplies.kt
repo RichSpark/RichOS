@@ -55,7 +55,7 @@ object ReadReplies {
      */
     fun drawn(state: AppState): Boolean {
         val model = ScreenModel(app = state)
-        return model.pairingStep == null && !model.removedFromMac && state.sheet == null &&
+        return !state.chats.list && model.pairingStep == null && !model.removedFromMac && state.sheet == null &&
             model.update !is UpdateNotice.Required && model.update !is UpdateNotice.Dialog
     }
 
@@ -76,10 +76,14 @@ object ReadReplies {
      * Every entrance is a resume: the launcher, Recents, a link, a tapped notification (whose own
      * reply Android removes; the others read with it follow here). Stops at the pause.
      */
-    fun follow(activity: ComponentActivity, states: StateFlow<AppState?>) {
+    fun follow(activity: ComponentActivity, states: StateFlow<AppState?>, seen: (Read) -> Unit = {}) {
         val context = activity.applicationContext
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch {
+                    states.map { state -> state?.takeIf { it.online && "chats" in it.capabilities }?.let(::of) }
+                        .distinctUntilChanged().filterNotNull().collect { seen(it) }
+                }
                 states.map { it?.let(::of) }.distinctUntilChanged().filterNotNull().collect { read ->
                     // Android's notification service is a binder call; never on the frame's thread.
                     withContext(Dispatchers.IO) { Replies.withdrawRead(context, read) }

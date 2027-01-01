@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import dev.richos.android.app.AppPorts
 import dev.richos.android.app.RichApplication
+import dev.richos.android.core.Action
 import dev.richos.android.platform.ShareActivity
 import dev.richos.android.ui.UiEvent
 import dev.richos.android.ui.model.ShareKind
@@ -67,6 +68,115 @@ class ShareConsentTest {
     private fun queued() = app.store.current!!.state.outbox.filter { it.text.contains("outside@example.com") }
 
     @Test
+    fun `company in hello preserves the chat on the phone`() {
+        offline()
+        val core = app.store.current!!
+        val hello = """{"thread_id":"general","threads":[{"id":"general","title":"January board meeting","company":"Harbor Analytics"}]}"""
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n")) }
+        assertEquals("January board meeting", core.state.threads.single().title)
+        assertEquals("general", core.state.selectedThreadId)
+        assertEquals("Harbor Analytics", core.state.shareDestination?.company)
+        val list = """{"threads":[{"id":"general","title":"Renamed"},{"id":"call:42","title":"Planning call"}]}"""
+        kotlinx.coroutines.runBlocking {
+            core.dispatch(Action.Receive("event: threads\ndata: $list\n\n"))
+            assertEquals("Renamed", core.state.shareDestination?.title)
+            assertEquals(null, core.state.shareDestination?.company)
+            core.dispatch(Action.OpenedFromNotification("call", "call:42"))
+        }
+        turnUntil { app.store.states.value?.selectedThreadId == "call:42" }
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, hostile()).create().get()
+        turnUntil { activity.shown != null }
+        assertEquals("Renamed", activity.shown!!.destination?.title)
+        assertEquals(null, activity.shown!!.destination?.company)
+        activity.onEvent(UiEvent.ShareSend)
+        turnUntil { queued().isNotEmpty() }
+        assertEquals("general", queued().single().threadId)
+        assertEquals("call:42", core.state.selectedThreadId)
+    }
+
+    @Test
+    fun `filed call uses the Mac named chat for sharing without moving the selection or draft`() {
+        offline()
+        val core = app.store.current!!
+        val chats = """{"id":"planning","title":"Budget","company":"Bluewater"},{"id":"general","title":"Budget","company":"Harbor"}"""
+        val before = """{"thread_id":"general","threads":[$chats,{"id":"call:42","title":"Planning call"}]}"""
+        val after = """{"threads":[$chats]}"""
+        kotlinx.coroutines.runBlocking {
+            core.dispatch(Action.Receive("event: hello\ndata: $before\n\n"))
+            core.dispatch(Action.SelectThread("call:42"))
+            core.dispatch(Action.Compose("unfinished draft"))
+            assertEquals("general", core.state.shareDestination?.id)
+            core.dispatch(Action.Receive("event: threads\ndata: $after\n\n"))
+        }
+        assertEquals("general", core.state.shareDestination?.id)
+        // On reconnect the Mac may echo the phone's requested call ID.
+        val hello = """{"thread_id":"call:42","threads":[$chats]}"""
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n")) }
+        turnUntil { app.store.states.value?.threads == core.state.threads }
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, hostile()).create().get()
+        turnUntil { activity.shown != null }
+        assertEquals(ShareStage.COMPOSE, activity.shown!!.stage)
+        assertEquals("Harbor", activity.shown!!.destination?.company)
+        assertEquals("Budget", activity.shown!!.destination?.title)
+        activity.onEvent(UiEvent.ShareSend)
+        turnUntil { queued().isNotEmpty() }
+        assertEquals("general", queued().single().threadId)
+        assertEquals("call:42", core.state.selectedThreadId)
+        assertEquals("unfinished draft", core.state.draft)
+    }
+
+    @Test
+    fun `empty hello keeps known chats for sharing and notification taps`() {
+        offline()
+        val core = app.store.current!!
+        val chats = core.state.threads
+        val hello = """{"thread_id":"general","threads":[]}"""
+        kotlinx.coroutines.runBlocking {
+            core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n"))
+            assertEquals(chats, core.state.threads)
+            core.dispatch(Action.OpenedFromNotification("reply", "planning"))
+        }
+        assertEquals("planning", core.state.shareDestination?.id)
+    }
+
+    @Test
+    fun `paired phone with no chat offers no send and stages nothing`() {
+        offline()
+        val core = app.store.current!!
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: threads\ndata: {\"threads\":[]}\n\n")) }
+        turnUntil { app.store.states.value?.threads?.isEmpty() == true }
+        val intent = hostile().putExtra(Intent.EXTRA_STREAM, Uri.parse("content://com.example.files/plan.pdf"))
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, intent).create().get()
+        turnUntil { activity.shown != null }
+        assertEquals(ShareStage.NO_CHAT, activity.shown!!.stage)
+        activity.onEvent(UiEvent.ShareSend)
+        assertTrue(core.state.outbox.isEmpty())
+        assertTrue(AppPorts.stagedDir(app).listFiles().isNullOrEmpty())
+        activity.onEvent(UiEvent.ShareOpenApp)
+        assertTrue(activity.isFinishing)
+        assertEquals(app.packageName, shadowOf(activity).nextStartedActivity.component?.packageName)
+    }
+
+    @Test
+    fun `notification cannot redirect a share after the sheet opens`() {
+        offline()
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, hostile()).create().get()
+        turnUntil { activity.shown != null }
+        val core = app.store.current!!
+        val original = activity.shown!!.destination!!.id
+        assertEquals("General", activity.shown!!.destination!!.title)
+        assertEquals(null, activity.shown!!.destination!!.company)
+        val other = core.state.threads.first { it.id != original }
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.OpenedFromNotification("reply", other.id)) }
+        assertEquals(other.id, core.state.selectedThreadId)
+        assertEquals(original, activity.shown!!.destination!!.id)
+        activity.onEvent(UiEvent.ShareSend)
+        turnUntil { queued().isNotEmpty() }
+        assertEquals(original, queued().single().threadId)
+        assertEquals(other.id, core.state.selectedThreadId)
+    }
+
+    @Test
     fun `an explicit share intent from another app queues nothing until the person presses Send`() {
         offline()
         Robolectric.buildActivity(ShareActivity::class.java, hostile()).create()
@@ -90,6 +200,30 @@ class ShareConsentTest {
         turn(300)
         assertEquals("a second press sent it again", 1, queued().size)
         assertEquals(ShareStage.SAVED, activity.shown?.stage)
+    }
+
+    @Test
+    fun `a file and caption keep the company and chat shown before a notification`() {
+        offline()
+        val core = app.store.current!!
+        val hello = """{"thread_id":"general","threads":[{"id":"general","title":"Budget","company":"Harbor"},{"id":"planning","title":"Budget","company":"Bluewater"}],"capabilities":["attachments"],"attachment_limits":{}}"""
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.Receive("event: hello\ndata: $hello\n\n")) }
+        turnUntil { app.store.states.value?.shareDestination?.company == "Harbor" }
+        val file = Uri.parse("content://com.example.files/plan.pdf")
+        shadowOf(app.contentResolver).registerInputStream(file, "%PDF-1.7 plan".byteInputStream())
+        val intent = hostile().setType("application/pdf").putExtra(Intent.EXTRA_STREAM, file)
+        val activity = Robolectric.buildActivity(ShareActivity::class.java, intent).create().get()
+        turnUntil { activity.shown != null }
+        assertEquals(ShareKind.FILE, activity.shown!!.kind)
+        kotlinx.coroutines.runBlocking { core.dispatch(Action.OpenedFromNotification("reply", "planning")) }
+        assertEquals("Bluewater", core.state.shareDestination?.company)
+        assertEquals("Harbor", activity.shown!!.destination!!.company)
+        activity.onEvent(UiEvent.ShareSend)
+        turnUntil { queued().isNotEmpty() }
+        val sent = queued().single()
+        assertEquals("general", sent.threadId)
+        assertEquals(1, sent.attachments.orEmpty().size)
+        assertEquals("planning", core.state.selectedThreadId)
     }
 
     @Test

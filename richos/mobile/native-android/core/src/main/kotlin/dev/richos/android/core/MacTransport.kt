@@ -63,6 +63,14 @@ object Wire {
         put("sent_at", sentAt)
     }.toString()
 
+    fun newChat(clientId: String, company: String, text: String, sentAt: String) = buildJsonObject {
+        put("client_id", clientId)
+        put("kind", "new_chat")
+        put("company_id", company)
+        put("text", text)
+        put("sent_at", sentAt)
+    }.toString()
+
     fun answer(clientId: String, q: QuestionCard, options: List<String>, text: String, revision: Long?): String = buildJsonObject {
         put("kind", "answer"); put("client_id", clientId); put("thread_id", q.threadId); put("question_id", q.id)
         put("option_ids", buildJsonArray { options.forEach { add(it) } }); put("text", text)
@@ -70,9 +78,10 @@ object Wire {
     }.toString()
 
     /** `POST /api/messages?…kind=voice…` signed path with query (contract §5.3; signing vector 6). */
-    fun voicePath(clientId: String, threadId: String, seconds: Double, sentAt: String): String {
+    fun voicePath(clientId: String, threadId: String, seconds: Double, sentAt: String, company: String? = null): String {
         val enc = Signing::encodeURIComponent
-        return "/api/messages?client_id=${enc(clientId)}&thread_id=${enc(threadId)}&kind=voice&codec=wav16k&sample_rate=16000" +
+        val target = if (company != null) "company_id=${enc(company)}" else "thread_id=${enc(threadId)}"
+        return "/api/messages?client_id=${enc(clientId)}&$target&kind=voice&codec=wav16k&sample_rate=16000" +
             "&seconds=${formatSeconds(seconds)}&sent_at=${enc(sentAt)}"
     }
 
@@ -83,9 +92,9 @@ object Wire {
     }
 
     /** The commit that makes the uploaded files one message (Echo 22e59ed8). */
-    fun attachments(clientId: String, threadId: String, text: String, files: List<Attachment>, sentAt: String): String = buildJsonObject {
+    fun attachments(clientId: String, threadId: String, text: String, files: List<Attachment>, sentAt: String, company: String? = null): String = buildJsonObject {
         put("client_id", clientId)
-        put("thread_id", threadId)
+        if (company == null) put("thread_id", threadId) else put("company_id", company)
         put("kind", "attachments")
         if (text.isNotEmpty()) put("text", text)
         put("attachments", buildJsonArray { files.forEach { add(buildJsonObject { put("id", it.id); put("sha256", it.sha256) }) } })
@@ -131,8 +140,14 @@ class MacTransport(
     override suspend fun sendText(item: OutboxItem): Receipt {
         val (apiBase, deviceId, challenge) = credentials()
         val body = (item.wire ?: Wire.text(item.clientId, item.threadId, item.text, item.queuedAt)).toByteArray(Charsets.UTF_8)
-        val signed = api.signed(apiBase, deviceId, challenge, "POST", "/api/messages", body, "application/json")
+        val signed = api.signed(apiBase, deviceId, challenge, "POST", "/api/messages", body, "application/json", jobPress = item.jobId != null)
         onChallenge(signed.challenge)
+        if (item.jobId != null) {
+            val frame = runCatching { lenient.decodeFromString(JobFrame.serializer(), signed.response.text) }.getOrNull()
+            if (frame == null && signed.response.status == 200) throw TransportFailure("fault", retryable = true)
+            return Receipt(item.clientId, cursor = 0, job = frame?.job, answered = frame?.answered,
+                stopped = frame?.stopped, conflict = signed.response.status != 200)
+        }
         return receipt(signed.response.text)
     }
 

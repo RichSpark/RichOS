@@ -78,8 +78,8 @@ function makeSigner() {
 }
 
 /// A stub Mac, listening, with this phone already paired to it.
-async function pairedPhone(t) {
-	const mac = createStubMac({ host: 'localhost', pairCode: 'harness-pair-code' });
+async function pairedPhone(t, options = {}) {
+	const mac = createStubMac({ ...options, host: 'localhost', pairCode: 'harness-pair-code' });
 	const port = await mac.listen(0);
 	t.after(() => mac.close());
 
@@ -268,4 +268,31 @@ test('the backfill signs the path WITHOUT the credential it appends, exactly as 
 	assert.ok(pathWithQuery.startsWith('/api/events?'), pathWithQuery);
 	assert.strictEqual(pathWithQuery.includes('auth='), false, 'the signature covered its own credential');
 	assert.ok(pathWithQuery.includes('before=30'), pathWithQuery);
+});
+
+test('the chat lab sends requested recent pages and reads older rows in the named chat', async (t) => {
+	const chatList = { chats: [
+		{ id: 'a', last_at: '2026-12-31T12:00:00Z' },
+		{ id: 'later', later_until: '2027-01-02T00:00:00Z' },
+		{ id: 'archived', archived: true },
+		{ id: 'c', last_at: '2026-12-31T08:00:00Z' },
+		{ id: 'b', last_at: '2026-12-31T10:00:00Z' }
+	] };
+	const { mac, state, signer, origin, caPem, api } = await pairedPhone(t, { chatList, threadId: 'a', history: 1 });
+	const rows = Array.from({ length: 32 }, (_, i) => ({ id: 'b' + i, thread_id: 'b', cursor: i + 1 }));
+	mac.state.ledger.push(...rows);
+	const path = '/api/events?thread_id=a&recent=1';
+	const auth = encodeURIComponent(await credentialFor(state, signer, path));
+	const response = await new Promise((resolve, reject) => {
+		https.get(origin + path + '&auth=' + auth, { ca: caPem, headers: { Accept: 'text/event-stream' } }, resolve).on('error', reject);
+	});
+	// The opening is written synchronously. Close the stream to inspect all of it.
+	for (const stream of mac.state.streams) stream.end();
+	let opening = '';
+	for await (const chunk of response) opening += chunk;
+	const frames = opening.trim().split('\n\n');
+	assert.strictEqual(frames.length, 2);
+	assert.strictEqual(JSON.parse(frames[0].split('data: ')[1]).messages.length, 1);
+	assert.strictEqual(frames[1], 'event: recent\ndata: ' + JSON.stringify({ thread_id: 'b', messages: rows.slice(-30), more: true }));
+	assert.deepStrictEqual(await api.backfill('b', 3, 30), { messages: rows.slice(0, 2), more: false });
 });

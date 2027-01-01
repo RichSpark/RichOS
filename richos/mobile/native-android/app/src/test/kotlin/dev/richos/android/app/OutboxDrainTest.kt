@@ -101,7 +101,7 @@ class OutboxDrainTest {
     }
 
     private fun share(store: AppStore, text: String) {
-        store.dispatch(Action.Share(clientId = "shared-$text", text = text))
+        store.dispatch(Action.Share(clientId = "shared-$text", threadId = "general", text = text))
         idleFor(0)
     }
 

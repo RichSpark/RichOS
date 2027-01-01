@@ -41,6 +41,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import dev.richos.android.core.ConversationThread
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -210,6 +213,8 @@ fun ShareSheetView(
     limitMb: Int,
     onEvent: (UiEvent) -> Unit,
     overApp: Boolean = false,
+    chats: List<ConversationThread> = emptyList(),
+    choose: (ConversationThread) -> Unit = {},
     art: @Composable (dev.richos.android.ui.model.Photo, Modifier) -> Unit = { p, m -> PhotoArt(p, m) },
 ) {
     val c = Rich.colors
@@ -234,9 +239,10 @@ fun ShareSheetView(
         ) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp).size(40.dp, 5.dp).background(c.ink.copy(alpha = 0.35f), RoundedCornerShape(3.dp)))
             when (sheet.stage) {
-                ShareStage.UNPAIRED -> ShareUnpaired(onEvent)
+                ShareStage.UNPAIRED -> ShareUnavailable(onEvent, unpaired = true)
+                ShareStage.NO_CHAT -> ShareUnavailable(onEvent, unpaired = false)
                 ShareStage.SENT, ShareStage.SAVED -> ShareDone(sheet.stage == ShareStage.SAVED)
-                else -> ShareCompose(sheet, limitMb, small, onEvent, art)
+                else -> ShareCompose(sheet, limitMb, small, onEvent, art, chats, choose)
             }
         }
     }
@@ -249,9 +255,12 @@ private fun ShareCompose(
     small: Boolean,
     onEvent: (UiEvent) -> Unit,
     art: @Composable (dev.richos.android.ui.model.Photo, Modifier) -> Unit,
+    chats: List<ConversationThread>,
+    choose: (ConversationThread) -> Unit,
 ) {
     val c = Rich.colors
     val t = Rich.type
+    var picking by remember { mutableStateOf(false) }
     val tooLarge = sheet.kind == ShareKind.TOO_LARGE
     val large = LocalDensity.current.fontScale > 1.3f
     if (large) BasicText("Send to Rich", style = t.dialogTitle.copy(color = c.ink, fontSize = 24.sp), modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
@@ -261,13 +270,31 @@ private fun ShareCompose(
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             if (sheet.stage == ShareStage.SENDING) {
                 Box(Modifier.size(64.dp, 40.dp).background(c.signal, RoundedCornerShape(20.dp)).semantics { contentDescription = "Sending" }, contentAlignment = Alignment.Center) { Spinner(18.dp) }
-            } else if (tooLarge) {
+            } else if (tooLarge || picking) {
                 // Inactive, declared: Send does nothing here; the red-edged card and the reason say why.
                 Box(Modifier.graphicsLayer { alpha = 0.45f }.clearAndSetSemantics { contentDescription = "Send, not available"; disabled() }) {
                     RichButton("Send", {}, compact = true, enabled = false)
                 }
             } else {
                 RichButton("Send", { onEvent(UiEvent.ShareSend) }, compact = true)
+            }
+        }
+    }
+    sheet.destination?.let { shown ->
+        val canChange = sheet.stage == ShareStage.COMPOSE && !tooLarge && chats.any { it.id != shown.id }
+        Box(if (canChange) Modifier.clickable(role = Role.Button, onClickLabel = "Change company and chat") {
+            picking = !picking
+        } else Modifier) {
+            ShareDestination(shown)
+        }
+        if (picking) {
+            Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                chats.forEach { chat ->
+                    BasicText(listOfNotNull(chat.company, chat.name).joinToString(" · "),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { choose(chat); picking = false }.padding(12.dp),
+                        style = t.read.copy(color = c.ink))
+                }
             }
         }
     }
@@ -289,6 +316,7 @@ private fun ShareCompose(
             )
         }
     } else {
+        if (sheet.file == null && sheet.photos.isEmpty()) Box(Modifier.height(14.dp))
         Box(
             Modifier.fillMaxWidth().heightIn(min = 52.dp).background(c.surface, RoundedCornerShape(26.dp)).border(1.dp, c.lineFaint, RoundedCornerShape(26.dp))
                 .padding(horizontal = 18.dp, vertical = 13.dp).semantics { contentDescription = "Add a message" },
@@ -296,17 +324,37 @@ private fun ShareCompose(
         ) {
             if (sheet.caption.isEmpty()) BasicText("Add a message", style = t.body.copy(color = c.inkSoft)) else BasicText(sheet.caption, style = t.body.copy(color = c.ink))
         }
-        Row(Modifier.padding(top = 14.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RichIcon(RichIcons.Mac, c.ink, 20.dp)
-            BasicText(
-                buildAnnotatedString {
-                    append("Goes to ")
-                    withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.SemiBold)) { append("Rich on ${sheet.macName}") }
-                    append(". The reply comes in RichConnect.")
-                },
-                style = t.read.copy(color = c.inkSoft),
-            )
+        BasicText(
+            "The reply comes in RichConnect.",
+            style = t.read.copy(color = c.inkSoft),
+            modifier = Modifier.padding(top = 14.dp, start = 4.dp, end = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun ShareDestination(chat: dev.richos.android.core.ConversationThread) {
+    val c = Rich.colors
+    val label = Rich.type.read.copy(color = c.inkSoft, lineHeight = 23.sp)
+    val value = Rich.type.bodyStrong.copy(color = c.ink, lineHeight = 23.sp)
+    val company = chat.company?.takeIf { it.isNotBlank() }
+    val labelSize = rememberTextMeasurer().measure(if (company == null) "Chat" else "Company", label)
+    val labelWidth = with(LocalDensity.current) { labelSize.size.width.toDp() }
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.lineFaint))
+        Column(Modifier.padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (company != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    BasicText("Company", style = label, modifier = Modifier.width(labelWidth))
+                    BasicText(company, style = value)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                BasicText("Chat", style = label, modifier = Modifier.width(labelWidth))
+                BasicText(chat.name, style = value)
+            }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.lineFaint))
     }
 }
 
@@ -399,19 +447,20 @@ private fun ShareDone(saved: Boolean) {
 }
 
 @Composable
-private fun ShareUnpaired(onEvent: (UiEvent) -> Unit) {
+private fun ShareUnavailable(onEvent: (UiEvent) -> Unit, unpaired: Boolean) {
     val c = Rich.colors
     val t = Rich.type
     Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 18.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Mark(56.dp, Modifier.padding(bottom = 14.dp))
-        BasicText("Pair RichConnect with your Mac first", style = t.sheetTitle.copy(color = c.ink, textAlign = TextAlign.Center), modifier = Modifier.semantics { heading() })
+        BasicText(if (unpaired) "Pair RichConnect with your Mac first" else "This phone has no chat with Rich yet", style = t.sheetTitle.copy(color = c.ink, textAlign = TextAlign.Center), modifier = Modifier.semantics { heading() })
         BasicText(
-            "Then anything you share here goes straight to Rich. It takes one scan of the code on your Mac.",
+            if (unpaired) "Then anything you share here goes straight to Rich. It takes one scan of the code on your Mac."
+            else "Open RichConnect while your Mac is on. Once you see your chat there, share this again.",
             style = t.read.copy(color = c.inkSoft, textAlign = TextAlign.Center),
             modifier = Modifier.padding(top = 10.dp, bottom = 18.dp),
         )
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RichButton("Open RichConnect to pair", { onEvent(UiEvent.ShareOpenToPair) }, icon = RichIcons.Qr, tall = true, wide = true)
+            RichButton(if (unpaired) "Open RichConnect to pair" else "Open RichConnect", { onEvent(UiEvent.ShareOpenApp) }, icon = if (unpaired) RichIcons.Qr else null, tall = true, wide = true)
             RichButton("Cancel", { onEvent(UiEvent.ShareCancel) }, kind = ButtonKind.QUIET, wide = true)
         }
     }

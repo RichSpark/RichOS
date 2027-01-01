@@ -19,6 +19,52 @@ import java.util.UUID
 class LocalSessionStoreTest {
     private fun dir() = File(ApplicationProvider.getApplicationContext<Application>().cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
 
+    @Test fun labReportsSavedRowsAndChecksTheLivePairingWithoutDisclosingText() = runBlocking {
+        val dir = dir()
+        try {
+            val chats = dev.richos.android.core.Chats(enabled = true, list = true,
+                companies = List(3) { dev.richos.android.core.Company("c$it", "Private Company") })
+            val threads = List(20) { dev.richos.android.core.ConversationThread("t$it", "Private title") }
+            val pairing = dev.richos.android.core.Pairing(dev.richos.android.core.PairingPhase.PAIRED,
+                apiBase = "https://test.invalid/", deviceId = "private-device")
+            val rows = (1..100).map { Row("r$it", "t0", it.toLong(), "rich", text = "Private body") }
+            val current = Session(paired = true, online = true, chats = chats, threads = threads,
+                pairing = pairing, cache = mapOf("t0" to rows))
+            LocalSessionStore(dir).write(current)
+            val saved = LocalSessionStore(dir).read()
+            val live = dev.richos.android.core.AppState.of(current, emptyList(), null, null)
+            val info = labState(saved, live)
+            assertTrue(info.getBoolean("paired"))
+            assertTrue(info.getBoolean("online"))
+            assertTrue(info.getBoolean("showingList"))
+            assertEquals(3, info.getInt("companies"))
+            assertEquals(20, info.getInt("chats"))
+            assertEquals(1, info.getInt("cachedChats"))
+            assertEquals(100, info.getInt("largestCachedRows"))
+            assertEquals("1e945b5b11039054406c5b3f5b667e9c969df4d12d6dd5f92cd97404ed9e0319", info.getString("originSha256"))
+            assertFalse(info.toString().contains("private", ignoreCase = true))
+            assertFalse(labState(saved, live.copy(online = false)).getBoolean("online"))
+            assertFalse(labState(saved, live.copy(pairing = pairing.copy(deviceId = "other"))).getBoolean("paired"))
+            assertEquals(0, labState(saved.copy(cache = emptyMap()), live).getInt("largestCachedRows"))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun oldPairedInstallCanOpenSavedChatsBeforeTheFirstConnection() = runBlocking {
+        val dir = dir()
+        try {
+            val list = listOf(dev.richos.android.core.ConversationThread("t", "Trip"))
+            LocalSessionStore(dir).write(Session(paired = true, threads = list, selectedThreadId = "t",
+                draft = "My words", cache = mapOf("t" to listOf(Row("r", "t", 1, "rich", text = "Local")))))
+            val restored = LocalSessionStore(dir).read()
+            assertTrue(restored.chats.enabled)
+            assertFalse(restored.online)
+            assertFalse(restored.chats.list)
+            assertEquals("t", restored.selectedThreadId)
+            assertEquals("My words", restored.draft)
+            assertEquals("Local", restored.cache["t"]?.single()?.text)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun largeHistoryIsBoundedAndTypingOnlyWritesSmallUserWork() = runBlocking {
         val dir = dir()
         try {

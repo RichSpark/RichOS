@@ -33,6 +33,8 @@
 #                                       ID, release security policy); signatures when keyed
 #   randroid emu prepare                L2: create + boot this checkout's emulator (-no-window),
 #                                       build, install and launch the debug app
+#   randroid emu prepare --compact      use a separate 360 x 806 mdpi emulator for screen walks.
+#                                       Stop it before preparing the normal emulator for timings.
 #   randroid emu refresh                incremental build + reinstall + relaunch
 #   randroid emu state|reset|restart|fixture <n>|action '<json>'|transport <m>|advance <ms>|scenario <n>
 #                |mac press|reject|v1|v2
@@ -65,6 +67,8 @@
 #                                       when it reaches no internet
 #       hold -- <command>               run <command> (a walker's script) holding the phone, so its
 #                                       many device commands are one use
+#       wake                            wake the display and dismiss only a confirmed swipe screen.
+#                                       Report keyguardShowing and secure (null if unknown).
 #       build                           the installed build: version, debuggable, configuration
 #       install [APK]                   the release APK (default: `randroid build release`'s), over
 #                                       the installed app with `adb install -r`, data kept; refuses a
@@ -263,12 +267,30 @@ register_emulator_owner() {
 }
 
 emu_boot() {
-  if [ -f "$EMU_RECORD" ] && kill -0 "$(record_get pid)" 2>/dev/null; then register_emulator_owner; return; fi
+  if [ "${1:-}" = --compact ]; then AVD="$AVD-compact"; fi
+  if [ -f "$EMU_RECORD" ] && kill -0 "$(record_get pid)" 2>/dev/null; then
+    [ "$(record_get avd)" = "$AVD" ] || fail "stop the running emulator before changing screen size"
+    register_emulator_owner
+    return
+  fi
   [ -x "$EMULATOR" ] || fail "NOT RUN: no Android emulator at $EMULATOR" 2
   mkdir -p "$ANDROID_AVD_HOME"
   if [ ! -f "$ANDROID_AVD_HOME/$AVD.ini" ]; then
     echo no | "$AVDMANAGER" create avd -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_7 >/dev/null 2>"$CACHE/avdmanager.log" \
       || fail "could not create AVD $AVD from $SYSTEM_IMAGE (see $CACHE/avdmanager.log)"
+  fi
+  # Changing wm size after boot leaves the software renderer compositing a full Pixel 7.
+  # Give only the separate walk profile a smaller framebuffer at boot.
+  if [ "${1:-}" = --compact ]; then
+    python3 - "$ANDROID_AVD_HOME/$AVD.avd/config.ini" <<'PYDISPLAY' || fail "could not set the compact emulator screen"
+from pathlib import Path
+import sys
+config = Path(sys.argv[1])
+screen = {"hw.lcd.width": "360", "hw.lcd.height": "806", "hw.lcd.density": "160",
+          "skin.name": "360x806", "skin.path": "360x806"}
+lines = [line for line in config.read_text().splitlines() if line.partition("=")[0].strip() not in screen]
+config.write_text("\n".join(lines + [f"{key}={value}" for key, value in screen.items()]) + "\n")
+PYDISPLAY
   fi
   local port; port="$(free_port)" || fail "no free emulator port in 5580-5680"
   local t0; t0="$(now_ms)"
@@ -317,9 +339,15 @@ emu_install() {
   # Only when the installed bytes differ; never an uninstall, never a data clear.
   local installed
   installed="$(install_apk_if_changed "$ADB" "$(serial)" "$PACKAGE" "$apk")" || fail "install failed on $(serial)"
+  if [ "${2:-}" = --compact ]; then
+    # Pixel setup can reenable the full-size camera cutout after sys.boot_completed.
+    # Apply the compact display after installation, just before the first frame.
+    adb_s shell cmd overlay disable --user 0 com.android.internal.emulation.pixel_7
+    adb_s shell cmd overlay disable --user 0 com.android.systemui.emulation.pixel_7
+  fi
   adb_s shell am start -W -n "$ACTIVITY" >/dev/null || fail "launch failed on $(serial)"
   local t2; t2="$(now_ms)"
-  say_json "{\"ok\": true, \"mode\": \"emu\", \"command\": \"$1\", \"result\": {\"serial\": \"$(serial)\", \"avd\": \"$AVD\", \"bootMs\": $(cat "$CACHE/boot-ms" 2>/dev/null || echo null), \"buildMs\": $((t1 - t0)), \"installLaunchMs\": $((t2 - t1)), \"install\": \"$installed\"}}"
+  say_json "{\"ok\": true, \"mode\": \"emu\", \"command\": \"$1\", \"result\": {\"serial\": \"$(serial)\", \"avd\": \"$(record_get avd)\", \"bootMs\": $(cat "$CACHE/boot-ms" 2>/dev/null || echo null), \"buildMs\": $((t1 - t0)), \"installLaunchMs\": $((t2 - t1)), \"install\": \"$installed\"}}"
 }
 
 emu_command() {  # $1 command, $2 optional argument
@@ -416,7 +444,9 @@ emu() {
     *) register_emulator_owner ;;
   esac
   case "$command" in
-    prepare) emu_boot; emu_install prepare ;;
+    prepare)
+      case "$*" in ""|--compact) ;; *) fail "usage: randroid emu prepare [--compact]" ;; esac
+      emu_boot "$@"; emu_install prepare "$@" ;;
     refresh) emu_install refresh ;;
     restart) emu_restart ;;
     state|reset|identity-check) emu_command "$command" ;;
@@ -487,6 +517,38 @@ device() {
       [ "$#" -ge 1 ] || fail "hold runs a command holding the phone: randroid device --serial S hold -- <command>"
       exec "${hold[@]}" "$@" ;;
     build) exec "${hold[@]}" python3 "$phys" android-build --adb "$ADB" --serial "$serial" ;;
+    wake)
+      [ "$#" -eq 0 ] || fail "device wake takes no options"
+      exec "${hold[@]}" python3 - "$phys" "$ADB" "$serial" <<'PYWAKE'
+import json, re, subprocess, sys, time
+
+phys, adb, serial = sys.argv[1:]
+gate = subprocess.run([sys.executable, phys, "android-gate", "--adb", adb, "--serial", serial],
+                      stdout=subprocess.DEVNULL)
+if gate.returncode:
+    sys.exit(gate.returncode)
+
+def shell(*args):
+    return subprocess.check_output([adb, "-s", serial, "shell", *args], text=True, timeout=30)
+
+def keyguard():
+    policy = shell("dumpsys", "window", "policy").partition("KeyguardServiceDelegate")[2]
+    def flag(name):
+        match = re.search(r"^\s*" + name + r"=(true|false)\s*$", policy, re.MULTILINE)
+        return match.group(1) == "true" if match else None
+    return flag("showing"), flag("secure")
+
+# WAKEUP is idempotent. POWER would lock an already awake phone.
+shell("input", "keyevent", "KEYCODE_WAKEUP")
+time.sleep(0.5)
+showing, secure = keyguard()
+if showing and secure is False:
+    shell("wm", "dismiss-keyguard")
+    time.sleep(0.5)
+    showing, secure = keyguard()
+print(json.dumps({"ok": True, "keyguardShowing": showing, "secure": secure}))
+PYWAKE
+      ;;
     install)
       local apk="" expect=""
       while [ "$#" -gt 0 ]; do
@@ -579,9 +641,9 @@ PY
       fi
       # The seeded conversation on a release build goes through its debuggable twin (install -r only,
       # the app's data kept). Built here, before the phone is held, unless one was given or the run
-      # measures whatever the app holds.
+      # measures a paired lab or whatever the app holds.
       case " ${extra[*]} $* " in
-        *" --seed-twin "*|*" --conversation as-installed "*|*" --conversation=as-installed "*) ;;
+        *" --lab "*|*" --lab="*|*" --seed-twin "*|*" --conversation as-installed "*|*" --conversation=as-installed "*) ;;
         *) local twin; twin="$(build_twin)" || exit $?
            extra+=(--seed-twin "$twin") ;;
       esac

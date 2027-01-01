@@ -17,7 +17,7 @@
 //   phone-client.mjs foreign --state FILE --origin https://other-host:8443
 //   phone-client.mjs post    --state FILE --body JSON
 //   phone-client.mjs fetch   --state FILE --query QUERY [--out FILE]
-//   phone-client.mjs watch   --state FILE [--query QUERY] [--timeout SECONDS] [--until EVENT[:KEY=VALUE]]
+//   phone-client.mjs watch   --state FILE [--query QUERY] [--timeout SECONDS] [--until EVENT[:KEY=VALUE]] [--rows]
 //
 // `post`, `fetch` and `watch` are the paired phone's own signed requests for what the
 // preserved client does not draw yet (chats, companies and the job on the Mac:
@@ -26,6 +26,8 @@
 // picture). `watch` opens the stream with QUERY and prints every frame as one JSON line, a
 // `hello` without its messages, until the timeout or until a frame named EVENT whose data
 // holds KEY=VALUE (a dotted key such as `job.state=stopped`) arrives: exit 1 when it never did.
+// With --rows a `hello` keeps its messages. A QUERY with `before=` is answered with a page
+// instead of a stream, printed as one line named `page`.
 //
 // `pair` prints the six words the Mac must also show, then WAITS (up to --timeout) for the
 // walker to compare them with the Mac's screen and write `match` or `mismatch` into the
@@ -49,7 +51,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const HELP = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
-  .slice(1, 44).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
+  .slice(1, 46).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOBILE = join(HERE, '..', '..', '..', 'mobile');
 
@@ -59,7 +61,7 @@ function args(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') { process.stdout.write(HELP + '\n'); process.exit(0); }
-    if (a === '--no-reply') { out[a.slice(2)] = true; continue; }
+    if (a === '--no-reply' || a === '--rows') { out[a.slice(2)] = true; continue; }
     if (a.startsWith('--')) { if (i + 1 >= argv.length) die(2, `${a} needs a value`); out[a.slice(2)] = argv[++i]; continue; }
     out._.push(a);
   }
@@ -254,6 +256,11 @@ async function main() {
     try {
       const r = await fetch(`${origin}${path}${o.query ? '&' : '?'}auth=${encodeURIComponent(authorization('GET', path, null))}`, { signal: abort.signal });
       if (r.status !== 200) { clearTimeout(timer); console.log(JSON.stringify({ ok: false, status: r.status })); process.exit(1); }
+      if (r.headers.get('content-type')?.includes('json')) {
+        clearTimeout(timer);
+        console.log(JSON.stringify({ event: 'page', data: await r.json() }));
+        process.exit(0);
+      }
       let pending = '';
       for await (const chunk of r.body) {
         pending += Buffer.from(chunk).toString('utf8');
@@ -265,7 +272,7 @@ async function main() {
           if (!event || !line) continue;
           const data = JSON.parse(line);
           frames++;
-          const shown = event === 'hello' ? { ...data, challenge: undefined, messages: (data.messages || []).length } : data;
+          const shown = event === 'hello' && !o.rows ? { ...data, challenge: undefined, messages: (data.messages || []).length } : data;
           console.log(JSON.stringify({ event, data: shown }));
           if (met(event, data)) { seen = true; abort.abort(); }
         }

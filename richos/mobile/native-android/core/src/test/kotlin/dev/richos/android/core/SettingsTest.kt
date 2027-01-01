@@ -75,6 +75,10 @@ class SettingsTest {
         assertEquals(PairingPhase.UNPAIRED, s.pairing.phase)
         assertEquals(listOf("k"), s.keptRecordings.map { it.id })
         assertEquals(Theme.LIGHT, s.theme)
+        runtime.execute(DevRequest.Restart)
+        val kept = runtime.core.state.keptRecordings.single()
+        assertEquals("general", kept.threadId)
+        assertFalse(kept.belongsTo("planning"))
     }
 
     /**

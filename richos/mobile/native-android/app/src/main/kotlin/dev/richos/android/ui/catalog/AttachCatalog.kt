@@ -2,6 +2,7 @@ package dev.richos.android.ui.catalog
 
 import dev.richos.android.core.ConnectionReason
 import dev.richos.android.core.ConnectionState
+import dev.richos.android.core.ConversationThread
 import dev.richos.android.ui.attach.Files
 import dev.richos.android.ui.attach.Photos
 import dev.richos.android.ui.model.AttachState
@@ -70,6 +71,7 @@ internal object AttachCatalog {
     private fun rich(id: String, text: String, time: String, to: Message) = Message(id, Speaker.RICH, Body.Text(text), time, ref = ref(to))
 
     // The messages the conversation screens show (attach/screens.js `M` and `RICH`).
+    private val destination = ConversationThread("meeting", "January board meeting", company = "Harbor Analytics")
     private val venue = album("a1", photos("venue"), "This is the one for the offsite.", "8:41 AM")
     private val album3 = album("a2", photos("whiteboard", "receipt", "dinner"), "", "8:41 AM")
     private val album3c = album("a2", photos("receipt", "whiteboard", "venue"), "For the offsite expenses. The whiteboard is from this morning.", "8:41 AM")
@@ -150,12 +152,12 @@ internal object AttachCatalog {
             ScreenSpec("share-host", 16, "—", "Where it starts: Share in Photos", system("any Android app's Share; drawn for review")) { convo { copy(picker = SystemPicker.SHARE_HOST) } },
             ScreenSpec("share-sheet", 16, "—", "The share sheet", system("Android's share sheet with RichOS (ACTION_SEND target); drawn for review")) { convo { copy(picker = SystemPicker.SHARE_SHEET) } },
             ScreenSpec("share-compose", 16, "—", "Send to Rich", Applies.Adapted("a translucent share-target activity with our sheet, over the app shared from")) {
-                convo { copy(share = ShareSheet(ShareKind.PHOTO, caption = "Send this to Priya for the invite.", photos = photos("venue"))) }
+                convo { copy(share = ShareSheet(ShareKind.PHOTO, destination = destination, caption = "Send this to Priya for the invite.", photos = photos("venue"))) }
             },
             ScreenSpec("share-compose-many", 16, "—", "Send to Rich: several photos") {
-                convo { copy(share = ShareSheet(ShareKind.PHOTOS, photos = photos("venue", "whiteboard", "receipt"))) }
+                convo { copy(share = ShareSheet(ShareKind.PHOTOS, destination = destination, photos = photos("venue", "whiteboard", "receipt"))) }
             },
-            ScreenSpec("share-compose-file", 16, "—", "Send to Rich: a file") { convo { copy(share = ShareSheet(ShareKind.FILE, file = Files.henderson)) } },
+            ScreenSpec("share-compose-file", 16, "—", "Send to Rich: a file") { convo { copy(share = ShareSheet(ShareKind.FILE, destination = destination, file = Files.henderson)) } },
             ScreenSpec("share-sent", 16, "—", "Sent to Rich") { convo { copy(share = ShareSheet(ShareKind.PHOTO, ShareStage.SENT, photos = photos("venue"))) } },
             ScreenSpec("share-saved", 16, "—", "Saved for Rich (offline)") { convo { copy(share = ShareSheet(ShareKind.PHOTO, ShareStage.SAVED, photos = photos("venue"))) } },
             ScreenSpec("share-landed", 16, "—", "In the conversation afterwards") {
@@ -192,7 +194,7 @@ internal object AttachCatalog {
                 convo { copy(app = app.copy(capabilities = listOf("text", "voice", "native-push")), attach = AttachState(macOffCard = true)) }
             },
             ScreenSpec("share-unpaired", 17, "—", "Share before pairing") { convo { copy(share = ShareSheet(ShareKind.PHOTO, ShareStage.UNPAIRED, photos = photos("venue"))) } },
-            ScreenSpec("share-too-large", 17, "—", "Share: too large") { convo { copy(share = ShareSheet(ShareKind.TOO_LARGE, file = Files.lease)) } },
+            ScreenSpec("share-too-large", 17, "—", "Share: too large") { convo { copy(share = ShareSheet(ShareKind.TOO_LARGE, destination = destination, file = Files.lease)) } },
         )
     }
 }

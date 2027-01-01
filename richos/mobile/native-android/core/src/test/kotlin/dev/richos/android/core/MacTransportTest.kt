@@ -179,13 +179,20 @@ class MacTransportTest {
         val mac = FakeMac { r -> if (r.url.contains("kind=attachment")) ok("{}") else ok(receipt) }
         val core = core(mac, files = mapOf("s1" to byteArrayOf(9)),
             session = Fixtures.fixture("online").session.copy(capabilities = listOf("attachments"), attachmentLimits = AttachmentLimits(), draft = "half-written"))
-        var s = core.dispatch(Action.Share("share-1", "From the browser", listOf(Attachment("s1", "page.pdf", "application/pdf", 1, "h"))))
-        assertEquals("half-written", s.draft)
+        core.dispatch(Action.OpenedFromNotification("reply", "planning"))
+        var s = core.dispatch(Action.Share("share-1", "general", "From the browser", listOf(Attachment("s1", "page.pdf", "application/pdf", 1, "h"))))
+        assertEquals("", s.draft)
+        assertEquals("half-written", s.chats.drafts["general"]?.text)
         assertTrue(s.outbox.isEmpty(), "accepted")
         assertTrue(String(mac.seen.last().body!!).startsWith("{\"client_id\":\"share-1\""))
-        s = core.dispatch(Action.Share("share-2", "just words"))
+        assertTrue(String(mac.seen.last().body!!).contains(""""thread_id":"general""""))
+        assertEquals("planning", s.selectedThreadId)
+        s = core.dispatch(Action.Share("share-2", "general", "just words"))
         assertEquals("""{"client_id":"share-2","thread_id":"general","kind":"text","text":"just words","sent_at":"2023-11-14T22:13:20.000Z"}""", String(mac.seen.last().body!!))
-        assertFailsWith<CoreError> { core.dispatch(Action.Share("share-3", "  ")) }
+        assertFailsWith<CoreError> { core.dispatch(Action.Share("share-3", "general", "  ")) }
+        assertFailsWith<CoreError> { core.dispatch(Action.Share("share-4", "removed", "private")) }
+        assertEquals("planning", core.state.selectedThreadId)
+        assertEquals("half-written", core.dispatch(Action.SelectThread("general")).draft)
     }
 
     @Test

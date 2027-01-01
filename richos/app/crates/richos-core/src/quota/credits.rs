@@ -245,13 +245,16 @@ fn review_needs_key(state: &Path, route: &str, command: &mut Command) -> io::Res
     let now = crate::util::now_millis();
     let credits = view.api_credits;
     let changed = || io::Error::other("Claude billing changed");
-    // The lease must still name the same connection. Only charging it
-    // requires that it also be available in both the published and saved state.
-    let (owner, connection) = credits.connections.iter()
-        .find(|(_, c)| is_api(route) && c.route == route).ok_or_else(changed)?;
-    let stored = saved.get(owner).filter(|c| c.route == route).ok_or_else(changed)?;
+    if !is_api(route) { return Err(changed()); }
+    // Settings can retire the lease's key while its workers finish. Only
+    // charge a live route, and refuse a change still being published.
+    if let Some((owner, connection)) = credits.connections.iter().find(|(_, c)| c.route == route) {
+        let stored = saved.get(owner).filter(|c| c.route == route).ok_or_else(changed)?;
+        if credits.selected.as_ref() == Some(owner) && connection.available(now) && stored.available(now) {
+            return Ok(true);
+        }
+    }
     match &credits.selected {
-        Some(id) if id == owner && connection.available(now) && stored.available(now) => Ok(true),
         // Pierce can inspect a handoff while the leads still have room.
         // The worker gate separately decides whether an Agent can start.
         None if command.get_args().next() == Some("--print".as_ref()) => {
@@ -1043,6 +1046,20 @@ print(json.dumps([pierce.claude_command("claude", "Inspect", ["/work"])[1:],
         assert!(review_needs_key(&state, &route, Command::new("claude").arg("-p")).is_err());
         atomic_write(&file, &json!({})).unwrap();
         assert!(review_needs_key(&state, &route, &mut review).is_err());
+
+        // Settings finished removing the key, then connected another one.
+        // Stu still names the original route while his first worker finishes.
+        s.credits.connections.lock().unwrap().clear();
+        for replaced in [false, true] {
+            if replaced { fixture(&s, "1"); }
+            atomic_write(&file, &*s.credits.connections.lock().unwrap()).unwrap();
+            s.publish().unwrap();
+            let mut next = Command::new("claude");
+            next.arg("--print").env(gate::ACCOUNT_ENV, &route);
+            assert!(!review_needs_key(&state, &route, &mut next).unwrap());
+            assert!(next.get_envs().any(|(k, v)| k == account && v == Some(work.id.as_ref())));
+            assert!(review_needs_key(&state, &route, Command::new("claude").arg("-p")).is_err());
+        }
     }
 
     #[cfg(unix)]

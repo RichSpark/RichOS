@@ -149,13 +149,13 @@ private fun Nameplate(line: Pair<String, String>?, pulse: Boolean, modifier: Mod
 
 /** The connection sentence: the plain part in ink-soft, the reassurance in ink (7.36:1 / 13.02:1). */
 @Composable
-private fun NoticeLine(line: Pair<String, String>, pulse: Boolean, modifier: Modifier) {
+internal fun NoticeLine(line: Pair<String, String>, pulse: Boolean, modifier: Modifier, centered: Boolean = false) {
     val c = Rich.colors
     val t = Rich.type
     val signal = c.signal
     val text: AnnotatedString = buildAnnotatedString {
         if (pulse) appendInlineContent("pulse", " ")
-        append(line.first)
+        if (centered && pulse) append(line.first.trimEnd() + "\n") else append(line.first)
         withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Medium)) { append(line.second) }
     }
     val inline = if (!pulse) emptyMap() else mapOf(
@@ -165,7 +165,10 @@ private fun NoticeLine(line: Pair<String, String>, pulse: Boolean, modifier: Mod
     )
     BasicText(
         text,
-        style = t.read.copy(color = c.inkSoft, lineHeight = 1.3.sp * 16),
+        style = t.read.copy(
+            color = c.inkSoft, lineHeight = 1.3.sp * 16,
+            textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else t.read.textAlign,
+        ),
         inlineContent = inline,
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite; testTag = "connection-line" },
     )
@@ -177,7 +180,7 @@ private fun NoticeLine(line: Pair<String, String>, pulse: Boolean, modifier: Mod
  * more, until the notice goes. A new "Reconnecting…" is a new dot, and it breathes again.
  */
 @Composable
-private fun PulseDot(signal: androidx.compose.ui.graphics.Color) {
+internal fun PulseDot(signal: androidx.compose.ui.graphics.Color, size: androidx.compose.ui.unit.Dp = 8.dp, gap: androidx.compose.ui.unit.Dp = 7.dp) {
     val a = remember { Animatable(0.35f) }
     LaunchedEffect(Unit) {
         // Whole legs, an odd number of them, so the last one ends at full opacity.
@@ -186,7 +189,7 @@ private fun PulseDot(signal: androidx.compose.ui.graphics.Color) {
             a.animateTo(if (leg % 2 == 0) 1f else 0.35f, tween(RichMotion.PULSE_LEG_MS, easing = RichMotion.InOut))
         }
     }
-    Box(Modifier.padding(end = 7.dp).size(8.dp).graphicsLayer { alpha = a.value }.background(signal, CircleShape))
+    Box(Modifier.padding(end = gap).size(size).graphicsLayer { alpha = a.value }.background(signal, CircleShape))
 }
 
 /** The floating Latest pill: returns the reader to the newest message and resumes following. */

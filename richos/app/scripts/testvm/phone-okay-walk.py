@@ -4,7 +4,7 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      phone-okay-walk.py --out DIR --expect-sha SHA [--steps pair,today,chats,no-chat,new-chat,once,time,always,stop]
+      phone-okay-walk.py --out DIR --expect-sha SHA [--steps pair,today,chats,no-chat,new-chat,mid-answer,once,time,always,stop]
 
 The Mac's side of design rounds 172 (version B) and 174 (docs/architecture/phone-chats-and-jobs.md), asked
 of the real app with a headless phone paired over RichConnect for RichOS (qa/phone-client.mjs). Nothing is
@@ -18,6 +18,10 @@ pressed on the Mac after the pairing but macOS's own question about reading the 
   no-chat   a message that names no chat is refused and reaches no chat
   new-chat  a chat started in the SECOND company: made once for one message id, in that company, the Mac
             still showing the chat it showed, Rich's answer in the new chat. An unknown company is refused
+  mid-answer a long answer asked from the phone, and every page that holds it read while Rich writes: the
+            hello, the recent page behind another chat's hello and the backfill say it is not finished. The open
+            chat then follows its stream from that hello: every word once, and the end. Afterward the three
+            pages hold the same words as finished
   once      a job asked from the phone: the phone is told of the okay, its chat says Needs you in the list
             and the okay is given with Allow once; the Mac's card closes and the job runs to its end
   time      the next job asks again: Allow all for the next 1 minute, chosen on the phone
@@ -43,11 +47,12 @@ jobs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(jobs)
 guest, StepFailed, mobile = jobs.guest, jobs.StepFailed, jobs.mobile
 
-STEPS = ['pair', 'today', 'chats', 'no-chat', 'new-chat', 'once', 'time', 'always', 'stop']
+STEPS = ['pair', 'today', 'chats', 'no-chat', 'new-chat', 'mid-answer', 'once', 'time', 'always', 'stop']
 SECOND = ('lumen-oak', 'Lumen & Oak')
 RUNNING = ('starting', 'working', 'waiting', 'question', 'second_okay', 'paused')
 JOB = 'On my Mac, open the Wikipedia page of %s in a new Incognito window in Chrome and save me one picture of it.'
 LONG = jobs.PHONE_LONG
+LONG_ANSWER = 'Without using any tool, write forty numbered sentences about how a letter travels from one city to another.'
 
 
 class PhoneOkayWalk(jobs.JobWalk):
@@ -174,6 +179,7 @@ class PhoneOkayWalk(jobs.JobWalk):
                              unknown.get('status') != 422 and 'an unknown company was not refused') if w]
         if not made:
             return wrong
+        self.other = made
         count = lambda m: m if isinstance(m, int) else len(m or [])  # the watch prints a hello's rows as their number
         answered = self.wait_until(lambda: count(self.hello('thread_id=' + made).get('messages')) >= 2, 180)
         hello = self.hello('thread_id=' + made)
@@ -188,6 +194,65 @@ class PhoneOkayWalk(jobs.JobWalk):
                                     answered is None and 'Rich did not answer in the new chat',
                                     times != 1 and 'the first message was received %d times' % times,
                                     not row['mac_still_shows_its_chat'] and 'the Mac opened the chat the phone started') if w]
+
+    def rich_rows(self, kind):
+        """Rich's rows of the first chat in one page: (id, words, complete, state) of each, oldest first."""
+        query, until = {'hello': ('thread_id=' + self.chat, 'hello'), 'before': ('thread_id=%s&before=100000&limit=30' % self.chat, None),
+                        'recent': ('thread_id=%s&recent=20' % self.other, 'recent:thread_id=' + self.chat)}[kind]
+        code, lines, err = self.client('watch', '--query', query, '--timeout', '30', '--rows', *(['--until', until] if until else []))
+        pages = [l['data'] for l in lines if l.get('event') == {'hello': 'hello', 'before': 'page', 'recent': 'recent'}[kind]
+                 and (kind != 'recent' or l['data']['thread_id'] == self.chat)]
+        if not pages:
+            raise StepFailed('the phone got no %s page: %s' % (kind, err))
+        return [[m['id'], m['text'], m['complete'], m['state']] for m in pages[0]['messages'] if m['role'] == 'rich' and m['kind'] == 'text']
+
+    def mid_answer(self, row):
+        known = {m[0] for m in self.rich_rows('hello')}
+        self.say(LONG_ANSWER)
+        begun = lambda: [m for m in self.rich_rows('hello') if m[0] not in known and len(m[1]) > 80]
+        end = time.monotonic() + 180
+        while not begun():
+            if time.monotonic() > end:
+                raise StepFailed('Rich never began the long answer')
+        during = {kind: [m for m in self.rich_rows(kind) if m[0] not in known] for kind in ('recent', 'before')}
+        # The open chat comes back in the middle and stays to the end of the answer.
+        code, lines, err = self.client('watch', '--query', 'thread_id=' + self.chat, '--timeout', '240', '--rows', '--until', 'message:complete=true', timeout=300)
+        frames = [l for l in lines if 'event' in l]
+        rows = {m['id']: [m['id'], m['text'], m['complete'], m['state']] for m in frames[0]['data']['messages'] if m['role'] == 'rich' and m['id'] not in known}
+        during['hello'] = [list(m) for m in rows.values()]
+        grown, deltas = {}, 0
+        for f in frames[1:]:
+            d = f['data']
+            if f['event'] == 'delta' and d['message_id'] in rows:
+                rows[d['message_id']][1] += d['text']
+                deltas += 1
+            elif f['event'] == 'message' and d['role'] == 'rich':
+                if d['complete'] and d['id'] in rows:
+                    grown[d['id']] = rows[d['id']][1]  # the words of the page and every piece after it
+                rows[d['id']] = [d['id'], d['text'], d['complete'], d['state']]
+        idle = self.wait_until(lambda: (self.turn_states() or ['working'])[-1] != 'working', 120)
+        after = {kind: [m for m in self.rich_rows(kind) if m[0] not in known] for kind in ('hello', 'recent', 'before')}
+        row.update(during=during, pieces_after_the_page=deltas, words_grown_from_the_page=grown, turn_ended_after_s=idle, after=after)
+        self.shot('mid-answer-after.png')
+        whole = {m[0]: m[1] for m in after['hello']}
+        return [w for w in ([k for k, v in during.items() if not v or v[-1][2] is not False or v[-1][3] != 'streaming'] and 'a page said the half answer was finished',
+                            code and 'the open chat never heard the end of the answer: %s' % err,
+                            not deltas and 'no piece came after the page: the answer was over before the phone came back',
+                            not grown and 'the row the page began was never finished on the stream',
+                            [1 for id, words in grown.items() if words != whole.get(id)] and 'the words grown in the open chat are not the answer',
+                            [m for m in rows.values() if not m[2]] and 'a row stayed as being written in the open chat',
+                            idle is None and 'the turn did not end',
+                            [k for k, v in after.items() if not v or v != after['hello'] or not all(m[2] for m in v)] and 'a page after the end does not hold the finished answer') if w]
+
+    def turn_states(self):
+        """Each turn of the first chat, by what the record says last: working or ended."""
+        turns = {}
+        for r in self.ledger():
+            if r.get('event') == 'PromptReceived' and r.get('thread_id') == self.chat:
+                turns[r['turn_id']] = 'working'
+            elif r.get('event') in ('TurnCompleted', 'TurnInterrupted', 'TurnStopped') and r.get('turn_id') in turns:
+                turns[r['turn_id']] = 'ended'
+        return list(turns.values())
 
     def okay(self, row, city, answer, card=True):
         """One job asked from the phone and allowed there with ANSWER."""

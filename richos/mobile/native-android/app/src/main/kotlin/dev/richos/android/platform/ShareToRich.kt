@@ -19,8 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.richos.android.app.AppPorts
 import dev.richos.android.app.AppStore
 import dev.richos.android.app.RichApplication
@@ -40,7 +40,6 @@ import dev.richos.android.ui.model.Photo
 import dev.richos.android.ui.model.ShareKind
 import dev.richos.android.ui.model.ShareSheet
 import dev.richos.android.ui.model.ShareStage
-import dev.richos.android.ui.model.YOUR_MAC
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
@@ -103,16 +102,18 @@ object ShareToRich {
      */
     suspend fun share(
         store: AppStore,
+        threadId: String,
         text: String,
         files: List<Attachment>,
         patienceMs: Long = 20_000,
+        companyId: String? = null,
         discard: (List<Attachment>) -> Unit = {},
     ): ShareOutcome {
         store.states.filterNotNull().first()
         val core = store.current ?: return ShareOutcome.REFUSED.also { discard(files) }
         val clientId = "share-" + UUID.randomUUID()
         try {
-            core.dispatch(Action.Share(clientId, text, files))
+            core.dispatch(Action.Share(clientId, threadId, text, files, companyId))
         } catch (e: CoreError) {
             discard(files)
             return if (!core.state.paired) ShareOutcome.NOT_PAIRED else ShareOutcome.REFUSED
@@ -183,6 +184,7 @@ class ShareActivity : ComponentActivity() {
                 sheet.value?.let { s ->
                     ShareSheetView(
                         s, limitMb, ::onEvent, overApp = true,
+                        chats = state?.shareChats.orEmpty(), choose = { sheet.value = s.copy(destination = it) },
                         art = { p, m -> thumbs[p.key]?.let { Image(it, contentDescription = null, modifier = m, contentScale = ContentScale.Crop) } ?: Box(m) },
                     )
                 }
@@ -204,7 +206,13 @@ class ShareActivity : ComponentActivity() {
         val state = withTimeoutOrNull(STORE_PATIENCE_MS) { app.store.states.filterNotNull().first() }
         if (state == null) return close(ShareOutcome.REFUSED.words)
         if (!state.paired) {
-            sheet.value = ShareSheet(ShareKind.PHOTO, ShareStage.UNPAIRED, macName = YOUR_MAC)
+            sheet.value = ShareSheet(ShareKind.PHOTO, ShareStage.UNPAIRED)
+            return
+        }
+        // Freeze the label and its address together, before staging anything from the other app.
+        val destination = state.shareDestination
+        if (destination == null) {
+            sheet.value = ShareSheet(ShareKind.PHOTO, ShareStage.NO_CHAT)
             return
         }
         val limits = state.attachmentLimits ?: AttachmentLimits()
@@ -215,7 +223,7 @@ class ShareActivity : ComponentActivity() {
         staged = intake.files
         if (intake.tooMany) return close("Rich takes up to ${limits.maxFilesPerMessage} files in one message. Share fewer at a time.")
         intake.refused.firstOrNull { it.reason == Stager.Reason.TOO_LARGE }?.let { big ->
-            sheet.value = ShareSheet(ShareKind.TOO_LARGE, file = fileInfo(big.name, big.bytes ?: (limits.maxFileBytes + 1)), macName = YOUR_MAC)
+            sheet.value = ShareSheet(ShareKind.TOO_LARGE, file = fileInfo(big.name, big.bytes ?: (limits.maxFileBytes + 1)), destination = destination)
             return
         }
         // Something shared could not be read: say so and send nothing, rather than show a sheet
@@ -228,11 +236,11 @@ class ShareActivity : ComponentActivity() {
         withContext(Dispatchers.IO) { images.take(3).forEach { a -> thumbnail(s, a)?.let { thumbs[a.id] = it } } }
         sheet.value = when {
             others.isNotEmpty() -> ShareSheet(
-                ShareKind.FILE, caption = text, macName = YOUR_MAC,
+                ShareKind.FILE, caption = text, destination = destination,
                 file = fileInfo(if (others.size == 1) others[0].name else "${others[0].name} and ${staged.size - 1} more", others.sumOf { it.size }, others[0].name),
             )
             else -> ShareSheet(
-                if (images.size > 1) ShareKind.PHOTOS else ShareKind.PHOTO, caption = text, macName = YOUR_MAC,
+                if (images.size > 1) ShareKind.PHOTOS else ShareKind.PHOTO, caption = text, destination = destination,
                 photos = images.map { a -> Photo(a.id, thumbs[a.id]?.width ?: 4, thumbs[a.id]?.height ?: 3, a.name, a.size) },
             )
         }
@@ -242,7 +250,7 @@ class ShareActivity : ComponentActivity() {
         when (event) {
             UiEvent.ShareSend -> send()
             UiEvent.ShareCancel -> finish()
-            UiEvent.ShareOpenToPair -> {
+            UiEvent.ShareOpenApp -> {
                 packageManager.getLaunchIntentForPackage(packageName)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 finish()
             }
@@ -254,6 +262,7 @@ class ShareActivity : ComponentActivity() {
     private fun send() {
         val current = sheet.value ?: return
         if (current.stage != ShareStage.COMPOSE || current.kind == ShareKind.TOO_LARGE || handedOver) return
+        val destination = current.destination ?: return
         handedOver = true
         sheet.value = current.copy(stage = ShareStage.SENDING)
         val app = application as RichApplication
@@ -262,7 +271,7 @@ class ShareActivity : ComponentActivity() {
         val live = app.store.states.value?.connection?.reason == ConnectionReason.CONNECTED
         // The send outlives this sheet: it runs on the app's scope, so leaving now loses nothing.
         app.appScope.launch {
-            val outcome = ShareToRich.share(app.store, text, files, patienceMs = if (live) SEND_PATIENCE_MS else OFFLINE_PATIENCE_MS, discard = discard)
+            val outcome = ShareToRich.share(app.store, destination.id, text, files, companyId = destination.companyId, patienceMs = if (live) SEND_PATIENCE_MS else OFFLINE_PATIENCE_MS, discard = discard)
             when (outcome) {
                 ShareOutcome.SENT -> done(ShareStage.SENT)
                 ShareOutcome.WAITING -> done(ShareStage.SAVED)

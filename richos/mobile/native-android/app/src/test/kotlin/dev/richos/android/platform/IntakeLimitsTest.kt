@@ -103,7 +103,7 @@ class IntakeLimitsTest {
         val store = AppStore(app.appScope)
         store.open { RichCore.open(ports(Session(paired = false))) }
         @OptIn(ExperimentalCoroutinesApi::class)
-        val outcome = app.appScope.async { ShareToRich.share(store, "", files, discard = stager::discard) }
+        val outcome = app.appScope.async { ShareToRich.share(store, "general", "", files, discard = stager::discard) }
         val deadline = System.currentTimeMillis() + 10_000
         while (!outcome.isCompleted && System.currentTimeMillis() < deadline) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
         if (!outcome.isCompleted) fail("the share did not settle")

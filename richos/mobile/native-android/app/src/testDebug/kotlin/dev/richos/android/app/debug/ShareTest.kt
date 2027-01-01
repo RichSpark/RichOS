@@ -63,21 +63,21 @@ class ShareTest {
     fun `words shared while online are sent, and the composer's draft is untouched`() {
         onMain { DevBridge.execute(app, "fixture", "online") }
         onMain { DevBridge.execute(app, "action", """{"type":"compose","text":"my draft"}""") }
-        assertEquals(ShareOutcome.SENT, onMain { ShareToRich.share(app.store, "a link worth reading", emptyList(), patienceMs = 5_000) })
+        assertEquals(ShareOutcome.SENT, onMain { ShareToRich.share(app.store, "general", "a link worth reading", emptyList(), patienceMs = 5_000) })
         assertEquals("my draft", app.store.current!!.state.draft)
     }
 
     @Test
     fun `offline, the share waits on the phone and is never called sent`() {
         onMain { DevBridge.execute(app, "fixture", "offline") }
-        assertEquals(ShareOutcome.WAITING, onMain { ShareToRich.share(app.store, "later", emptyList(), patienceMs = 200) })
+        assertEquals(ShareOutcome.WAITING, onMain { ShareToRich.share(app.store, "general", "later", emptyList(), patienceMs = 200) })
         assertEquals(1, app.store.current!!.state.outbox.size)
     }
 
     @Test
     fun `an unpaired phone is told to pair first`() {
         onMain { DevBridge.execute(app, "fixture", "unpaired") }
-        assertEquals(ShareOutcome.NOT_PAIRED, onMain { ShareToRich.share(app.store, "hello", emptyList(), patienceMs = 200) })
+        assertEquals(ShareOutcome.NOT_PAIRED, onMain { ShareToRich.share(app.store, "general", "hello", emptyList(), patienceMs = 200) })
     }
 
     @Test

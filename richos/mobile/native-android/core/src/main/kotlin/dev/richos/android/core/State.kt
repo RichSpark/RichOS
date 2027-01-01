@@ -11,8 +11,6 @@ import kotlinx.serialization.Serializable
 // Names are shared with the native iOS core (build plan §3.3: "the same type and action
 // names so a reviewer can compare them side by side").
 
-@Serializable
-data class ConversationThread(val id: String, val title: String)
 
 /** Dark "Sovereign" is what a new install opens in; light "Daybreak" is a choice (ceo-decisions §15). */
 @Serializable
@@ -80,11 +78,15 @@ data class Pairing(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val macAsks: Int = 0,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val nextAskAt: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val lastAskAt: Long? = null,
+    /** The chat named by the Mac, independent of notification taps on this phone. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val macThreadId: String? = null,
 )
 
 /** What the user owns on this phone and what survives a restart: `app.js`'s `model`, plus `theme` and `pairing`. */
 @Serializable
 data class Session(
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val chats: Chats = Chats(),
     val threads: List<ConversationThread> = emptyList(),
     val selectedThreadId: String? = null,
     val draft: String = "",
@@ -188,6 +190,9 @@ data class OutboxItem(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val echoAfterCursor: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val echoAfterMessageId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val jobId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val okayId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val startCompany: String? = null,
 )
 
 /** What one pass over the outbox did, as data (`queue.js` `flush` result). */
@@ -204,6 +209,12 @@ data class SendReport(
 
 @Serializable
 data class AppState(
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val chats: Chats = Chats(),
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val previews: Map<String, String> = emptyMap(),
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pictures: Map<String, String> = emptyMap(),
     val threads: List<ConversationThread>,
     val selectedThreadId: String?,
     val draft: String,
@@ -278,6 +289,19 @@ data class AppState(
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
     val fileFetches: Map<String, FileFetch> = emptyMap(),
 ) {
+    val shareChats: List<ConversationThread>
+        get() = threads.filter { it.canReceiveShare && it.visible(System.currentTimeMillis()) &&
+            ("chats" !in capabilities || it.companyId != null) }
+
+    /** Only the sheet falls back to the pairing choice. Leave the open conversation and draft alone. */
+    val shareDestination: ConversationThread?
+        get() {
+            val chats = shareChats
+            return chats.firstOrNull { it.id == selectedThreadId }
+                ?: chats.firstOrNull { it.id == pairing.macThreadId }
+                ?: chats.firstOrNull()
+        }
+
     /**
      * What the gold circle in the composer shows: the microphone becomes the send arrow
      * "the moment there is a draft" (round-12 `comp-typing`). A draft of only whitespace
@@ -291,6 +315,7 @@ data class AppState(
 
     companion object {
         fun of(session: Session, outbox: List<OutboxItem>, dueInMs: Long?, lastSend: SendReport?, connection: ConnectionState = ConnectionState()) = AppState(
+            chats = session.chats,
             threads = session.threads,
             selectedThreadId = session.selectedThreadId,
             draft = session.draft,

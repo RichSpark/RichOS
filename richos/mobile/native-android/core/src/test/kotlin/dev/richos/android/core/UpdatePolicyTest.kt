@@ -359,7 +359,7 @@ class UpdatePolicyTest {
         assertEquals(0, delivered(rt, "mobile-1"))
         assertEquals(listOf("mobile-1"), rt.core.state.outbox.map { it.clientId })
         assertNull(rt.core.state.dueInMs) // nothing is owed a try, so the app's timer does not spin
-        rt.core.dispatch(Action.Share("share-held", "Shared while blocked", emptyList()))
+        rt.core.dispatch(Action.Share("share-held", "general", "Shared while blocked", emptyList()))
         assertEquals(0, delivered(rt, "share-held"))
         assertTrue(rt.core.state.outbox.any { it.clientId == "share-held" })
         rt.core.dispatch(Action.Compose("Typed while blocked"))

@@ -1,6 +1,7 @@
 package dev.richos.android.ui.model
 
 import androidx.compose.runtime.Immutable
+import dev.richos.android.core.ConversationThread
 
 // Photos and files to Rich, and Share to Rich (round 12's attachments append; CEO §75: "Photos
 // and files to Rich, including sharing into Rich from other apps: yes, in the first version").
@@ -54,10 +55,10 @@ enum class SystemPicker { PHOTOS, CAMERA, CAMERA_REVIEW, FILES, SHARE_HOST, SHAR
 /** Share to Rich: our sheet over the app the user shared from. */
 enum class ShareKind { PHOTO, PHOTOS, FILE, TOO_LARGE }
 
-enum class ShareStage { COMPOSE, SENDING, SENT, SAVED, UNPAIRED }
+enum class ShareStage { COMPOSE, SENDING, SENT, SAVED, UNPAIRED, NO_CHAT }
 
 @Immutable
-data class ShareSheet(val kind: ShareKind, val stage: ShareStage = ShareStage.COMPOSE, val caption: String = "", val photos: List<Photo> = emptyList(), val file: FileInfo? = null, val macName: String = YOUR_MAC)
+data class ShareSheet(val kind: ShareKind, val stage: ShareStage = ShareStage.COMPOSE, val caption: String = "", val photos: List<Photo> = emptyList(), val file: FileInfo? = null, val destination: ConversationThread? = null)
 
 /**
  * Photos and files as the live screens draw them, from core. A photo's key says where its pixels

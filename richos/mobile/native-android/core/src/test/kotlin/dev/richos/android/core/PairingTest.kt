@@ -33,6 +33,29 @@ class PairingTest {
     }
 
     @Test
+    fun `share fallback remembers the paired chat across a restart and never sends to a call`() = runTest {
+        val runtime = DevRuntime.create()
+        runtime.execute(DevRequest.Scenario("pair-and-confirm"))
+        val paired = runtime.core.state.selectedThreadId!!
+        val list = """{"threads":[{"id":"call:1","title":"Meeting"},{"id":"another","title":"Notes"},{"id":"$paired","title":"Budget","company":"Harbor"}]}"""
+        runtime.core.dispatch(Action.Receive("event: threads\ndata: $list\n\n"))
+        runtime.core.dispatch(Action.SelectThread("call:1"))
+        val core = DevRuntime.create(DevRuntime.decodeDoc(DevRuntime.encodeDoc(runtime.export()))).core
+        assertEquals("call:1", core.state.selectedThreadId)
+        assertEquals(paired, core.state.shareDestination?.id)
+        assertFailsWith<CoreError> { core.dispatch(Action.Share("bad", "call:1", "private")) }
+
+        val remaining = """{"threads":[{"id":"call:1","title":"Meeting"},{"id":"another","title":"Notes"},{"id":"last","title":"Later"}]}"""
+        core.dispatch(Action.Receive("event: threads\ndata: $remaining\n\n"))
+        assertEquals("another", core.state.shareDestination?.id)
+        assertFailsWith<CoreError> { core.dispatch(Action.Share("stale", paired, "private")) }
+        assertTrue(core.state.outbox.isEmpty())
+        val calls = """{"threads":[{"id":"call:1","title":"Meeting"}]}"""
+        core.dispatch(Action.Receive("event: threads\ndata: $calls\n\n"))
+        assertEquals(null, core.state.shareDestination)
+    }
+
+    @Test
     fun `a good code sends the key and the platform, and the answer's route is the link's`() = runTest {
         val runtime = unpaired()
         val s = runtime.core.dispatch(Action.Pair(Fixtures.PAIR_LINK))

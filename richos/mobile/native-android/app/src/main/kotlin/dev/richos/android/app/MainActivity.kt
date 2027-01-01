@@ -30,12 +30,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +45,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -50,7 +54,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.richos.android.BuildConfig
 import dev.richos.android.core.AppState
+import dev.richos.android.core.Echoes
+import dev.richos.android.core.Session
 import dev.richos.android.core.Theme
 import dev.richos.android.design.phoneTheme
 import dev.richos.android.platform.NotificationTaps
@@ -58,12 +65,52 @@ import dev.richos.android.platform.ReadReplies
 import dev.richos.android.platform.StagedPhotos
 import dev.richos.android.ui.attach.LocalPhotoPixels
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import dev.richos.android.ui.RichApp
 import dev.richos.android.ui.model.ScreenModel
 import dev.richos.android.ui.toAction
 
+/** Counts from the cold-start files. The live connection must belong to that same pairing. */
+internal fun labState(saved: Session, live: AppState): org.json.JSONObject {
+    val origin = saved.pairing.apiBase.orEmpty().trimEnd('/')
+    val paired = saved.paired && live.paired && origin.isNotBlank() &&
+        origin == live.pairing.apiBase?.trimEnd('/') && !saved.pairing.deviceId.isNullOrBlank() &&
+        saved.pairing.deviceId == live.pairing.deviceId
+    return org.json.JSONObject()
+        .put("paired", paired)
+        .put("online", paired && live.online)
+        .put("companies", saved.chats.companies.size)
+        .put("chats", saved.threads.size)
+        .put("cachedChats", saved.cache.size)
+        .put("largestCachedRows", saved.cache.values.maxOfOrNull { it.size } ?: 0)
+        .put("showingList", saved.chats.list && live.chats.enabled && live.chats.list)
+        .put("originSha256", Echoes.sha256Hex(origin))
+}
+
 /** The single activity (build plan §3.3). Edge to edge; Compose draws everything. */
 class MainActivity : ComponentActivity() {
+    // Only a running test copy can answer the speed check. No work on launch or resume.
+    override fun dump(prefix: String, fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
+        if ((BuildConfig.DEBUG || BuildConfig.APPLICATION_ID == "dev.richos.connect.perf") &&
+            args?.contains("richconnect-lab-state") == true) {
+            if (!hasWindowFocus() || lifecycle.currentState != Lifecycle.State.RESUMED) return
+            val live = richStore.states.value ?: return
+            val saved = try {
+                kotlinx.coroutines.runBlocking { LocalSessionStore(java.io.File(filesDir, "core")).read() }
+            } catch (_: java.io.IOException) { return }
+            // Reply only to the supplied dumpsys descriptor, never to Android's log.
+            writer.write("RICHCONNECT_LAB " + labState(saved, live) + "\n")
+            return
+        }
+        super.dump(prefix, fd, writer, args)
+    }
+
     private var resumeGeneration by mutableIntStateOf(0)
     override fun onResume() {
         super.onResume()
@@ -84,7 +131,7 @@ class MainActivity : ComponentActivity() {
             // Useful content, for the launch measurement (PRD 2026-09-24 §7, J1): the platform's own
             // "fully drawn" launch event fires on the first frame drawn after the saved state is read,
             // i.e. the conversation (or, on a first install, pairing) with its composer, never the
-            // bare ground below. One report per activity; it observes nothing after that.
+            // launch icon. One report per activity; it observes nothing after that.
             ReportDrawnWhen { state != null }
             // The app follows the phone's light/dark setting (the CEO, 2026-09-24: "Follow the
             // phone"); the system bar icons with it.
@@ -157,13 +204,36 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             } else {
-                // Until the saved state is read (a few milliseconds): the ground, nothing else. Part
-                // of the splash, so never speckled (the CEO's rule, 2026-09-29; design/Speckle.kt).
-                AppRoot(null, theme, problem = refusal)
+                // Keep the launch mark until local state is ready. No network or login gate.
+                if (refusal != null) AppRoot(null, theme, problem = refusal)
+                else dev.richos.android.design.RichTheme(theme) {
+                    // Match Android's 160 dp masked launcher icon, including its contrasting ground.
+                    val icon = remember { getDrawable(applicationInfo.icon)!! }
+                    Box(Modifier.fillMaxSize().background(dev.richos.android.design.Rich.colors.ground),
+                        contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.size(160.dp)) {
+                            icon.setBounds(0, 0, size.width.toInt(), size.height.toInt())
+                            drawIntoCanvas { icon.draw(it.nativeCanvas) }
+                        }
+                    }
+                }
             }
         }
         // A reply read here leaves the shade, however the app was opened (D04, platform/ReadReplies.kt).
-        ReadReplies.follow(this, store.states)
+        // Only the visible chat's thumbnails. A new chat or a hidden activity cancels the work.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                store.states.filterNotNull().map { Triple(it.pairing.deviceId, it.online, it.pictures) }
+                    .distinctUntilChanged().collectLatest { (_, _, pictures) ->
+                        for ((id, thread) in pictures) {
+                            store.current?.dispatch(dev.richos.android.core.Action.Preview(id, thread))
+                        }
+                    }
+            }
+        }
+        ReadReplies.follow(this, store.states) { read ->
+            store.dispatch(dev.richos.android.core.Action.SeenReply(read.threadId, read.replyIds.last()))
+        }
         // A tapped reply notification opens that reply (platform/NotificationTaps.kt).
         if (savedInstanceState == null) NotificationTaps.handle(intent, store, (application as RichApplication).appScope)
     }

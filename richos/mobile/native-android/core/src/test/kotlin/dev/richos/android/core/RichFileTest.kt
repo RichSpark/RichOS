@@ -102,6 +102,21 @@ class RichFileTest {
     }
 
     @Test
+    fun thePreviewIsSignedOnceAndDoesNotOpenTheFullFile() {
+        val core = core(Kept())
+        val wire = """{"challenge":"C2","thread_id":"general","threads":[{"id":"general","title":"General"}],"capabilities":["files","file-previews"],"messages":[{"id":"rf_1","thread_id":"general","cursor":2,"role":"rich","kind":"file","file":{"id":"rf_1","name":"Photo.jpg","preview":true}}]}"""
+        runBlocking {
+            core.dispatch(Action.Receive("event: hello\ndata: $wire\n\n"))
+            repeat(2) { core.dispatch(Action.Preview("rf_1", "general")) }
+        }
+        val asked = requests.single()
+        assertEquals(Fixtures.ORIGIN + "/api/messages?kind=file&file_id=rf_1&thread_id=general&preview=1", asked.url)
+        assertTrue(asked.headers.containsKey("Authorization"))
+        assertTrue(core.state.fileFetches.isEmpty())
+        assertTrue("rf_1" in core.state.previews)
+    }
+
+    @Test
     fun `a tap brings the file over on one signed request, keeps it, and a second tap opens it at once`() {
         val kept = Kept()
         val core = core(kept)
