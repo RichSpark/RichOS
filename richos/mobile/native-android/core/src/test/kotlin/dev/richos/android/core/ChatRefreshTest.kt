@@ -209,6 +209,14 @@ class ChatRefreshTest {
         assertTrue(gets.isEmpty())
     }
 
+    @Test fun jobLinesAreNotMissingRowsOfHistory() {
+        val session = Session(selectedThreadId = a, olderAvailable = mapOf(a to true))
+        for (line in listOf("okay:once", "answer:once", "question:job")) {
+            assertFalse(session.copy(readingAnchor = ReadingAnchor(line, 40)).needsEarlierPage(a), line)
+        }
+        assertTrue(session.copy(readingAnchor = ReadingAnchor("$a-20", 40)).needsEarlierPage(a))
+    }
+
     @Test fun theSecondPhotoBelongsToItsOriginalRow() = runTest {
         mac[a] = (1..3000).map { row(a, it) }
         val (core, owner) = paired()

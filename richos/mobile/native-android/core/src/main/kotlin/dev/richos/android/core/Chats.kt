@@ -86,6 +86,8 @@ internal fun Session.anchor(id: String) = if (id == selectedThreadId) readingAnc
 
 internal fun Session.needsEarlierPage(id: String): Boolean {
     val target = anchor(id)?.messageId ?: return false
+    // Job cards and their answers are drawn on the phone, never in a Mac page.
+    if (target.startsWith("okay:") || target.startsWith("answer:") || target.startsWith("question:")) return false
     return olderAvailable[id] == true && cache[id].orEmpty().none { it.id == target || target.startsWith(it.id + "#") }
 }
 
