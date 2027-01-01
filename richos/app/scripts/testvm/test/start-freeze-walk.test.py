@@ -45,6 +45,10 @@ class Verdicts(unittest.TestCase):
                           walk.download('[richos] native splash: reached authored endpoint\n[richos] speech model small.en: downloading 0%'), walk.download('')],
                          [True, True, False, False, False])
 
+    def test_a_row_says_how_the_film_ended(self):
+        self.assertEqual([walk.ending(OPENING % (0, 'reached authored endpoint')), walk.ending(OPENING % (0, 'renderer missed the authored endpoint')), walk.ending('')],
+                         ['normal', 'fallback', None])
+
     def test_one_frozen_start_among_many_fails_the_walk(self):
         self.assertEqual(walk.exit_code(rows('answers', 'unproven', 'frozen', 'answers')), 1)
 
