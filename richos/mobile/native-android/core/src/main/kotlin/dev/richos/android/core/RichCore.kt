@@ -316,7 +316,16 @@ class RichCore private constructor(
             focusMessageId = null
             commit(session.openThread(action.threadId))
         }
-        is Action.RememberReading -> mutex.withLock { commit(session.copy(readingAnchor = action.anchor)) }
+        is Action.RememberReading -> mutex.withLock {
+            // Remember where this line came from before a receipt removes the outgoing bubble.
+            val anchor = action.anchor?.let { place ->
+                val rows = state.messages
+                val clientId = place.messageId.substringBefore('#')
+                val outgoing = state.outbox.any { it.clientId == clientId } || state.sent.any { it.clientId == clientId }
+                place.copy(phoneOnly = outgoing || (rows.isNotEmpty() && rows.none(place::onRow)))
+            }
+            commit(session.copy(readingAnchor = anchor))
+        }
         is Action.Compose -> mutex.withLock {
             val next = session.copy(draft = action.text)
             try {

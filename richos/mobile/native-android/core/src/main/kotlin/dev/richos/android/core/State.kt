@@ -348,4 +348,10 @@ data class SavedHistory(
 )
 
 @Serializable
-data class ReadingAnchor(val messageId: String, val offset: Int = 0)
+data class ReadingAnchor(
+    val messageId: String,
+    val offset: Int = 0,
+    /** A bubble the phone drew before the Mac gave it a row id. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val phoneOnly: Boolean = false,
+)

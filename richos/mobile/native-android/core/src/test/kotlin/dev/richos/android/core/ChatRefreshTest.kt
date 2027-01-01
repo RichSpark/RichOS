@@ -255,6 +255,22 @@ class ChatRefreshTest {
         assertEquals(if (offline) half.text else "The whole answer", core.words().last())
     }
 
+    @Test fun aPlaceOnThePhonesOwnLineDoesNotReadTheWholeChat() = runTest {
+        mac[a] = (1..3000).map { row(a, it) }
+        val (core, owner) = paired()
+        core.dispatch(Action.RememberReading(ReadingAnchor("client-7", 12)))
+        owner.backgrounded()
+        advanceTimeBy(1_000)
+        mac[a] = mac.getValue(a) + row(a, 3001)
+        owner.foregrounded()
+        advanceTimeBy(60_000)
+        assertTrue(gets.isEmpty())
+        core.dispatch(Action.LoadOlder)
+        advanceTimeBy(120_000)
+        assertEquals(listOf(a), gets)
+        assertEquals(12, core.state.readingAnchor?.offset)
+    }
+
     @Test fun jobLinesAreNotMissingRowsOfHistory() {
         val session = Session(selectedThreadId = a, olderAvailable = mapOf(a to true))
         for (line in listOf("okay:once", "answer:once", "question:job")) {

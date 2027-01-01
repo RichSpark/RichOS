@@ -85,11 +85,14 @@ internal fun Session.due(id: String) = if (id !in chats.loaded) this else copy(c
 
 internal fun Session.anchor(id: String) = if (id == selectedThreadId) readingAnchor else chats.drafts[id]?.anchor
 
+internal fun ReadingAnchor.onRow(row: Row) = messageId == row.id || messageId.startsWith(row.id + "#")
+
 internal fun Session.needsEarlierPage(id: String): Boolean {
-    val target = anchor(id)?.messageId ?: return false
+    val place = anchor(id)?.takeUnless { it.phoneOnly } ?: return false
+    val target = place.messageId
     // Job cards and their answers are drawn on the phone, never in a Mac page.
     if (target.startsWith("okay:") || target.startsWith("answer:") || target.startsWith("question:")) return false
-    return olderAvailable[id] == true && cache[id].orEmpty().none { it.id == target || target.startsWith(it.id + "#") }
+    return olderAvailable[id] == true && cache[id].orEmpty().none(place::onRow)
 }
 
 internal fun Session.page(id: String, rows: List<Row>, more: Boolean, hello: Boolean = false): Session {
