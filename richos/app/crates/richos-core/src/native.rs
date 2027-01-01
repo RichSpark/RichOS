@@ -4296,13 +4296,18 @@ const STOP_TASK_ENDING_WAIT: Duration = Duration::from_secs(5);
 impl NativeCancelHandle {
     /// One control request, answered by the provider or refused by name.
     fn confirmed_control(&self,what:&str,request:Value)->Result<(),String> {
+        self.control(what,request).map(|_|())
+    }
+
+    /// [`Self::confirmed_control`], with the provider's answer.
+    fn control(&self,what:&str,request:Value)->Result<Value,String> {
         let id=format!("richos_set_model_{}",self.next_id.fetch_add(1,Ordering::SeqCst));
         let (tx,rx)=channel();self.pending.lock().unwrap().insert(id.clone(),tx);
         let result=(|| {
             NativeClient::write_line(&self.stdin,&json!({"type":"control_request","request_id":id,"request":request})).map_err(|error|error.to_string())?;
             let response=rx.recv_timeout(HANDSHAKE_TIMEOUT).map_err(|error|format!("{what} was not confirmed: {error}"))?;
             if response["response"]["subtype"]!="success" {return Err(format!("{what} refused: {}",response["response"]["error"]))}
-            Ok(())
+            Ok(response["response"]["response"].clone())
         })();
         self.pending.lock().unwrap().remove(&id);result
     }
@@ -4350,6 +4355,23 @@ impl TurnCancel for NativeCancelHandle {
             "request_id": format!("richos_interrupt_{id}"),
             "request": { "subtype": "interrupt", "spare_background_tasks": true }
         })).is_ok()
+    }
+
+    fn prompt_running(&self) -> bool {
+        self.current_prompt.lock().unwrap().iter()
+            .any(|pending| matches!(pending.sink, TurnSink::Prompt(_)) && !pending.not_yet_ours())
+    }
+
+    fn withdraw(&self, id: Option<&str>) -> bool {
+        if self.reader_closed.load(Ordering::SeqCst) { return false; }
+        let waiting = self.current_prompt.lock().unwrap().iter().find(|pending| pending.not_yet_ours()
+            && !pending.awaiting_connection && match id {
+                Some(id) => pending.command_uuid == id,
+                None => matches!(pending.sink, TurnSink::Prompt(_)),
+            }).map(|pending| pending.command_uuid.clone());
+        // Claude Code names the input `cancelled` first, which ends it here, and then answers.
+        waiting.is_some_and(|uuid| self.control("Withdrawing a message",
+            json!({"subtype":"cancel_async_message","message_uuid":uuid})).is_ok_and(|answer| answer["cancelled"] == true)) // dialect-exempt: the vendor's own field name, matched verbatim
     }
 
     fn send_observed_input(&self, id: &str, text: &str, started: Option<Box<dyn FnOnce() + Send>>,
@@ -5783,6 +5805,47 @@ sys.stdin.read()
         assert!(!handle.interrupt(false), "a finished turn was interrupted");
         assert!(!handle.is_closed(), "the session did not outlive the interrupt");
         assert_eq!(client.prompt("And the list", &mut |_| {}).unwrap(), "end_turn");
+    }
+
+    /// A message waiting behind a running turn can be taken back, and that turn goes on. One
+    /// that has begun cannot.
+    #[test]
+    fn a_queued_message_is_withdrawn_and_the_running_turn_goes_on() {
+        let (client, _) = fixture_client("withdraw-queued", r#"
+exec python3 -u -c '
+import json,sys
+def read():return json.loads(sys.stdin.readline())
+def send(frame):print(json.dumps(frame),flush=True)
+read()
+send({"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}})
+first=read()
+send({"type":"command_lifecycle","command_uuid":first["uuid"],"state":"started"})
+send({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Writing."}}})
+second=read()
+send({"type":"command_lifecycle","command_uuid":second["uuid"],"state":"queued"})
+back=read()
+assert back["request"]=={"subtype":"cancel_async_message","message_uuid":"second-job"},back
+send({"type":"command_lifecycle","command_uuid":"second-job","state":"cancelled"})  # dialect-exempt: a wire value of the vendor, matched verbatim
+send({"type":"control_response","response":{"subtype":"success","request_id":back["request_id"],"response":{"cancelled":True}}})  # dialect-exempt: a wire value of the vendor, matched verbatim
+send({"type":"result","stop_reason":"end_turn"})
+sys.stdin.read()
+'
+"#);
+        let handle = client.cancel_handle();
+        assert!(!handle.prompt_running());
+        let (ended, outcome) = channel();
+        let mut ended = Some(ended);
+        let mut withdrawn = None;
+        let finished = client.prompt("Write the guide", &mut |item| if matches!(item, TurnItem::Text { .. }) {
+            let Some(ended) = ended.take() else { return };
+            assert!(handle.prompt_running());
+            assert!(!handle.withdraw(None), "the running turn was taken back");
+            assert!(handle.send_input("second-job", "Write the list", Box::new(move |outcome| ended.send(outcome.result).unwrap())).unwrap());
+            withdrawn = Some(handle.withdraw(Some("second-job")));
+        }).unwrap();
+        assert_eq!(withdrawn, Some(true));
+        assert_eq!(outcome.recv().unwrap().unwrap(), STOP_REASON_CANCELLED);
+        assert_eq!(finished, "end_turn", "the running turn was cut off");
     }
 
     /// Both ways a message reaches a lease make its commands count (`LiveLeases`).
