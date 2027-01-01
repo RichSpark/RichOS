@@ -100,7 +100,7 @@ struct Inner {
     /// Inputs accepted by this live backend. Unfinished handoffs remain durable for restart.
     // Input already delivered to this session stays delivered even when a turn fails.
     peer_active_through: Option<u64>,
-    /// The assignment being worked in the current provider turn.
+    /// The assignment of the input given as a turn, from its handover to its result.
     assignment_turn: Option<AssignmentTurn>,
     /// The job named by the message this turn was given, also when that message was given
     /// before: [`Inner::assignment_turn`] names only a first handoff.
@@ -182,14 +182,15 @@ struct Inner {
     cut_sequence: u64,
 }
 impl Inner {
-    fn end_automatic_turn(&mut self) {
+    /// Returns whether a job's sign ended with it, which the caller then publishes.
+    fn end_automatic_turn(&mut self) -> bool {
         self.automatic_turn = false;
-        self.automatic_owner = None;
         self.automatic_tasks.clear();
+        self.automatic_owner.take().is_some()
     }
 
     fn assignment_turns(&self) -> Vec<AssignmentTurn> {
-        self.assignment_turn.iter().chain(self.live_assignment_inputs.values())
+        self.assignment_turn.iter().chain(&self.automatic_owner).chain(self.live_assignment_inputs.values())
             .chain(self.reloads.values().flatten()).chain(self.pending_reload.iter()).cloned().collect()
     }
 
@@ -1966,11 +1967,8 @@ impl WorkHost {
                 // Input of ours sent during an automatic turn is folded into it, and that turn's
                 // result is then ours: it has ended with this one. Input taken back before it ran
                 // ended nothing.
-                if std::mem::take(&mut inner.prompt_withdrawn) {
-                    let owner = inner.automatic_owner.clone().filter(|_| inner.automatic_turn);
-                    self.set_assignment_turn(binding, &mut inner, owner);
-                } else {
-                    inner.end_automatic_turn();
+                if !std::mem::take(&mut inner.prompt_withdrawn) && inner.end_automatic_turn() {
+                    self.publish_assignment_activity(binding, &inner);
                 }
                 // The turn ran to a result, so this session has the input whatever that result
                 // was: it is not given to it again in this process ([`Inner::delivered`]).
@@ -2200,10 +2198,6 @@ impl WorkHost {
                     Some(backend) => {
                         host.observe_automatic_turn(&backend, &binding, &session, &result);
                         host.note_automatic_turn(&backend, &session, false);
-                        let mut inner = backend.inner.lock().unwrap();
-                        if inner.assignment_turn.as_ref().is_some_and(|turn| turn.session == session) {
-                            host.set_assignment_turn(&binding, &mut inner, None);
-                        }
                     }
                     None => if let Err(error) = host.observe_turn_result(&binding,None,None,&session,&result) {
                         eprintln!("[richos] native turn status: {error}");
@@ -2265,6 +2259,7 @@ impl WorkHost {
                 inner.reloads.clear();
                 inner.pending_reload.clear();
                 inner.assignment_turn = None;
+                inner.end_automatic_turn();
                 self.publish_assignment_activity(binding, &inner);
             }
             self.notifier.assignment_activity_changed();
@@ -2282,7 +2277,11 @@ impl WorkHost {
         let mut inner = backend.inner.lock().unwrap();
         if inner.lease_session.as_deref() != Some(session) { return; }
         let began = running && !inner.automatic_turn;
-        if running { inner.automatic_turn = true; } else { inner.end_automatic_turn(); }
+        if running {
+            inner.automatic_turn = true;
+        } else if inner.end_automatic_turn() {
+            if let Some(binding) = inner.binding.clone() { self.publish_assignment_activity(&binding, &inner); }
+        }
         if !running {
             inner.move_check = Some(true);
             backend.wake.notify_all();
@@ -2299,24 +2298,20 @@ impl WorkHost {
         if tasks.is_empty() { return; }
         let mut inner = backend.inner.lock().unwrap();
         if inner.lease_session.as_deref() != Some(session) { return; }
-        let fresh = || AssignmentTurn {
+        if inner.automatic_tasks.len() < 256 { inner.automatic_tasks.push(tasks.clone()); }
+        // Kept apart from the input given as a turn: one that waits behind this turn takes no
+        // sign from its job and keeps its own when this turn ends.
+        let owner = inner.automatic_owner.get_or_insert_with(|| AssignmentTurn {
             session: session.into(),
             started_at: crate::util::now_millis(),
             cause: Cause::WorkerResult(Vec::new()),
-        };
-        if inner.automatic_tasks.len() < 256 { inner.automatic_tasks.push(tasks.clone()); }
-        if let Cause::WorkerResult(ids) = &mut inner.automatic_owner.get_or_insert_with(fresh).cause {
-            for id in &tasks {
-                if ids.len() < 256 && !ids.contains(id) { ids.push(id.clone()); }
-            }
-        }
-        let mut turn = inner.assignment_turn.clone().filter(|turn| turn.session == session).unwrap_or_else(fresh);
-        if let Cause::WorkerResult(ids) = &mut turn.cause {
+        });
+        if let Cause::WorkerResult(ids) = &mut owner.cause {
             for id in tasks {
                 if ids.len() < 256 && !ids.contains(&id) { ids.push(id); }
             }
-            self.set_assignment_turn(binding, &mut inner, Some(turn));
         }
+        self.publish_assignment_activity(binding, &inner);
     }
 
     /// **Stu moves to the account in use at the next boundary of his work** (review
@@ -8103,6 +8098,40 @@ pub(crate) mod tests {
         row["request"]["obligation_id"] = job.obligation_id.clone().into();
         row["tool_use_id"] = "toolu_helper".into();
         std::fs::write(&file, row.to_string()).unwrap();
+    }
+
+    /// **Each of two jobs keeps its own sign**: the one Stu works on in an automatic turn while
+    /// the other waits behind it, and the other one when that turn ends and its own begins.
+    #[test]
+    fn a_job_waiting_behind_an_automatic_turn_takes_no_sign_and_keeps_its_own() {
+        let h = harness(0);
+        let (first, _) = screen_job(&h, "guide", "Write the care guide", false);
+        let (stu, host) = stu_writing(&h);
+        stu_helper_receipt(&h, &first);
+        stu.end("end_turn");
+        assert!(host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+        stu.own_turn.store(true, Ordering::SeqCst);
+        let sink = stu.sink.lock().unwrap().clone().unwrap();
+        sink(vec![serde_json::json!({"type":"system","subtype":"task_notification","tool_use_id":"toolu_helper","task_id":"ahelper","status":"completed"}),
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"The helper is done. Writing the guide."}]}})]);
+        let works = |id: &str| {
+            let rows = assignment::read_all(&h.state, "depot", "thread-one").unwrap();
+            rows.iter().zip(host.assignment_activity(&rows)).any(|(row, activity)| row.id == id && activity.working_since.is_some())
+        };
+        assert!(works(&first.id));
+        let (second, _) = screen_job(&h, "list", "Write the supplier list", false);
+        host.wake_messages(&h.binding);
+        until("the second job was not handed over", || stu.given("supplier list").len() == 1 && works(&second.id));
+        assert!(works(&first.id), "the waiting job took the sign of the one Stu works on");
+
+        stu.own_turn.store(false, Ordering::SeqCst);
+        sink(vec![serde_json::json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"})]);
+        assert!(!works(&first.id), "the first job's sign outlived its turn");
+        assert!(works(&second.id), "the second job began without its sign");
+        stu.end("end_turn");
+        until("the second job's sign outlived its turn", || !works(&second.id));
+        host.shutdown();
+        std::fs::remove_dir_all(&h.root).unwrap();
     }
 
     /// **A stopped job that still waits behind another one never starts, and the running one is
