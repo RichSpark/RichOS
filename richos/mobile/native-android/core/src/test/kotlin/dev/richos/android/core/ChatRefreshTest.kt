@@ -14,6 +14,7 @@ class ChatRefreshTest {
     private fun at(n: Int) = isoMillis(Fixtures.EPOCH + n * 1000L)
     private fun row(t: String, n: Int, text: String = "m$n") = Row("$t-$n", t, n.toLong(), "rich", text = text, createdAt = at(n))
     private val mac = mutableMapOf(a to listOf(row(a, 1)), b to (1..3).map { row(b, it) })
+    private var needsYou = false
     private var jobChat: String? = null
     private val gets = mutableListOf<String>()
     private var failOnce = false
@@ -34,6 +35,7 @@ class ChatRefreshTest {
         put("id", id); put("title", id); put("last_at", text.createdAt); put("last_words", text.text)
         if (!id.startsWith("call:")) put("company_id", "north")
         put("state", when {
+            id == jobChat && needsYou -> "needs_you"
             id == jobChat || rows.any { !it.complete } -> "working"
             id.startsWith("call:") -> "needs_you"
             else -> "new"
@@ -209,6 +211,25 @@ class ChatRefreshTest {
         assertTrue(gets.isEmpty())
     }
 
+    @Test fun switchingDoesNotReloadAJobPageDuringItsMinute() = runTest {
+        val c = "thr_c"
+        mac[c] = listOf(row(c, 1))
+        val (phone, _) = paired()
+        jobChat = b
+        repeat(2) { n ->
+            mac[b] = mac.getValue(b) + row(b, 4 + n)
+            live.send(ev("chats", 910 + n, buildJsonObject { put("chats", list()) }))
+            advanceTimeBy(1_000)
+        }
+        assertEquals(listOf(b), gets)
+        phone.dispatch(Action.SelectThread(c))
+        advanceTimeBy(1_000)
+        assertFalse("recent=20" in lastPath, lastPath)
+        advanceTimeBy(60_000)
+        assertEquals(listOf(b, b), gets)
+        assertEquals(mac[b], saved.cache[b])
+    }
+
     @Test fun jobLinesAreNotMissingRowsOfHistory() {
         val session = Session(selectedThreadId = a, olderAvailable = mapOf(a to true))
         for (line in listOf("okay:once", "answer:once", "question:job")) {
@@ -284,6 +305,30 @@ class ChatRefreshTest {
         runCurrent()
         assertEquals(mac[b], core().dispatch(Action.SelectThread(b)).messages)
         assertTrue(b in phone.state.chats.loaded)
+    }
+
+    @Test fun needsYouAndWorkingShareTheSameMinute() = runTest {
+        paired()
+        gets.clear()
+        jobChat = b
+        suspend fun change(n: Int, question: Boolean) {
+            needsYou = question
+            mac[b] = mac.getValue(b) + row(b, n)
+            live.send(ev("chats", 900 + n, buildJsonObject { put("chats", list()) }))
+            advanceTimeBy(1_000)
+        }
+        change(4, true)
+        assertEquals(mac[b], saved.cache[b])
+        change(5, false)
+        change(6, true)
+        advanceTimeBy(57_000)
+        assertEquals(listOf(b), gets)
+        advanceTimeBy(1_000)
+        assertEquals(listOf(b, b), gets)
+        assertEquals(mac[b], saved.cache[b])
+        jobChat = null
+        change(7, false)
+        assertEquals(mac[b], saved.cache[b])
     }
 
     @Test fun jobKeepsFinishedWordsWhileTheTeamWorksAndWhenItStops() = runTest {
@@ -521,7 +566,7 @@ class ChatRefreshTest {
             phone.dispatch(Action.SelectThread(if (id == target) other else target))
             connect(emptyList())
         }
-        advanceTimeBy(30_000); runCurrent()
+        advanceTimeBy(65_000); runCurrent() // Allow the last 1.5 s reconnect and one Needs you minute.
         checkOpen()
         service!!.cancelAndJoin()
         assertTrue(saved.online)

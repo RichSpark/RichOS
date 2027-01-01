@@ -521,9 +521,9 @@ class RichCore private constructor(
         } ?: s
         "recent" -> decode(Recent.serializer(), frame.data)?.let { recent ->
             if ("chats" !in s.capabilities || s.threads.none { it.id == recent.thread }) return@let s
-            // A page carried by the stream also counts toward the working chat's minute.
-            if (s.threads.any { it.id == recent.thread && it.state == "working" })
-                workingRead += recent.thread to ports.clock.now()
+            // A page carried by the stream also counts toward the job's minute.
+            if (s.threads.any { it.id == recent.thread && it.activeJob })
+                jobRead += recent.thread to ports.clock.now()
             s.page(recent.thread, recent.messages, recent.more)
         } ?: s
         "message" -> decode(Row.serializer(), frame.data)?.let { row ->
@@ -836,7 +836,14 @@ class RichCore private constructor(
 
     // Owned by the foreground connection. Remove before reading so even a completion
     // arriving during the GET can invalidate it. A failed read never queues itself.
-    private var workingRead = emptyMap<String, Long>()
+    @Volatile private var jobRead = emptyMap<String, Long>()
+
+    // recent=20 is all or nothing. While one of those pages is rate limited,
+    // let the foreground queue fetch the other changed chats individually.
+    internal fun allowRecent(): Boolean {
+        val now = ports.clock.now()
+        return jobRead.values.none { now - it in 0L until 60_000 }
+    }
     private var pendingPages: MutableStateFlow<Set<String>>? = null
 
     internal suspend fun refreshChats(onFailure: (java.io.IOException) -> Unit = { throw it }) = coroutineScope {
@@ -848,13 +855,13 @@ class RichCore private constructor(
                 delay(250) // Coalesce a burst, including recent frames just behind hello.
                 for (id in pending.value) {
                     historyJob?.join()
-                    // Only wait on a changed working chat. Finishing the job
+                    // Working and Needs you share one minute. Finishing the job
                     // queues it immediately, even if its minute has not elapsed.
                     val wait = mutex.withLock {
-                        val last = workingRead[id] ?: return@withLock false
+                        val last = jobRead[id] ?: return@withLock false
                         val age = ports.clock.now() - last
                         if (age !in 0L until 60_000 || id !in session.duePages() ||
-                            session.threads.none { it.id == id && it.state == "working" }) return@withLock false
+                            session.threads.none { it.id == id && it.activeJob }) return@withLock false
                         pending.value -= id
                         if (waiting.add(id)) launch {
                             delay(60_000 - age)
@@ -897,7 +904,7 @@ class RichCore private constructor(
             }
             if (newest) {
                 entry = session.threads.find { it.id == thread }
-                if (entry?.state == "working") workingRead += thread to ports.clock.now()
+                if (entry?.activeJob == true) jobRead += thread to ports.clock.now()
             }
             refreshing = refresh
             historyJob = operation
@@ -916,7 +923,7 @@ class RichCore private constructor(
                     if (thread !in session.duePages()) return@withLock
                     val page = session.page(thread, answer.messages, answer.more)
                     val current = session.threads.find { it.id == thread }
-                    if (current?.lastAt != entry?.lastAt || entry?.state == "working" && current?.state != "working")
+                    if (current?.lastAt != entry?.lastAt || entry?.activeJob == true && current?.activeJob != true)
                         page.due(thread) else page
                 } else {
                     val held = session.cache[thread].orEmpty()
@@ -1652,8 +1659,8 @@ class RichCore private constructor(
         // Every challenge the phone holds came from the Mac, which minted it moments before (a
         // response header, a `hello`, a pairing answer): its age is counted from here.
         if (next.pairing.challenge != session.pairing.challenge) challengeLearnedAt = next.pairing.challenge?.let { ports.clock.now() }
-        if (workingRead.isNotEmpty() && next.threads !== session.threads)
-            workingRead = workingRead.filterKeys { id -> next.threads.any { it.id == id && it.state == "working" } }
+        if (jobRead.isNotEmpty() && next.threads !== session.threads)
+            jobRead = jobRead.filterKeys { id -> next.threads.any { it.id == id && it.activeJob } }
         pendingPages?.let { pages ->
             if (session.online != next.online) pages.value = next.duePages()
             if (next.online && (!session.online || session.cache !== next.cache)) {

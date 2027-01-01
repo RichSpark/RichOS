@@ -25,6 +25,7 @@ data class ConversationThread(
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("later_until") val laterUntil: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("last_words") val lastWords: String? = null,
 ) {
+    internal val activeJob get() = state == "working" || state == "needs_you"
     val canReceiveShare get() = id.isNotBlank() && !id.startsWith("call:") && name.isNotBlank() &&
         (!local || companyId != null)
     val name get() = if (titled) title else "New chat"
@@ -136,7 +137,7 @@ internal fun Session.updateChats(change: ChatChanges, replace: Boolean): Session
     val loaded = chats.loaded.filterTo(mutableSetOf()) { id ->
         id !in gone && id in cache && (!replace && id == selectedThreadId ||
             incoming[id]?.lastAt.orEmpty() <= previous[id]?.lastAt.orEmpty() &&
-                !(id in incoming && previous[id]?.state == "working" && incoming[id]?.state != "working") &&
+                !(id in incoming && previous[id]?.activeJob == true && incoming[id]?.activeJob != true) &&
                 cache[id].orEmpty().all { it.complete })
     }
     val entries = threads.filter { it.id !in gone && it.id !in incoming } + incoming.values
