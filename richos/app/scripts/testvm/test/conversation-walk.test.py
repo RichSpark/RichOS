@@ -308,6 +308,21 @@ class Actors(unittest.TestCase):
                 requests.join = lambda timeout: None  # its thread was never started here
                 self.assertEqual(requests.finish(Path(d)), ends_well)
 
+    def test_a_stopped_job_whose_read_still_opens_a_browser_fails(self):
+        for started, ends_well in ((False, True), (True, False)):
+            did = []
+            fake = type('W', (), {'vm': 'g', 'out': Path('/tmp'), 'clock': lambda s: 1794304800000.0, 'shot': lambda s, name: None,
+                                  'ax': lambda s, mode, *args, app=None: [],
+                                  'stop_job': lambda s: did.append('stopped') or {'title': 'Research'},
+                                  'browser_starts': lambda s, seconds: started})()
+            requests = walk.AccessibilityRequests(fake, deny=False, allow_after=0, stop_job=True)
+            requests.allow_by_hand = lambda steps: (did.append('allowed'), setattr(requests, 'allowed', True))
+            requests.look(['715'])
+            self.assertEqual((did, requests.settled.is_set()), (['stopped', 'allowed'], True))
+            requests.join = lambda timeout: None  # its thread was never started here
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(requests.finish(Path(d)), ends_well)
+
     def test_a_walk_whose_grant_failed_fails_although_rich_replied(self):
         for allowed, code in ((False, 1), (True, 0)):
             with tempfile.TemporaryDirectory() as scratch:
