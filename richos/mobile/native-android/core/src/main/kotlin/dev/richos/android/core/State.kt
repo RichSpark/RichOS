@@ -94,7 +94,7 @@ data class Session(
     val paired: Boolean = false,
     val theme: Theme = Theme.DARK,
     val pairing: Pairing = Pairing(),
-    /** The bounded message cache, per conversation, newest [CACHE_ROWS] rows (contract §2.2). */
+    /** Newest [CACHE_ROWS] saved rows per chat, plus live rows and history being read while open. */
     val cache: Map<String, List<dev.richos.android.core.protocol.Row>> = emptyMap(),
     /** What the Mac said it can do in its last `hello`; replaced, never merged (contract §5.4). */
     val capabilities: List<String> = emptyList(),

@@ -26,6 +26,8 @@ class ChatRefreshTest {
     private var deliver: (suspend (ByteArray) -> Unit)? = null
     private var writing: CompletableDeferred<Unit>? = null
     private var lastPath = ""
+    private var fullHello = false
+    private val openings = mutableListOf<Int>()
     private val live = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
     private fun json(rows: List<Row>) = Json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Row.serializer()),
@@ -40,10 +42,17 @@ class ChatRefreshTest {
             id.startsWith("call:") -> "needs_you"
             else -> "new"
         }) }) }
-    private fun hello(t: String) = "id: 900\nevent: hello\ndata: " + buildJsonObject {
+    private fun hello(t: String, path: String) = "id: 900\nevent: hello\ndata: " + buildJsonObject {
         put("challenge", "c"); put("thread_id", t); put("capabilities", JsonArray(listOf("text", "chats").map(::JsonPrimitive)))
         put("companies", buildJsonArray { add(buildJsonObject { put("id", "north"); put("name", "North") }) })
-        put("chats", list()); put("messages", json(mac.getValue(t))) } + "\n\n"
+        put("chats", list())
+        val rows = mac.getValue(t)
+        put("latest_cursor", rows.size)
+        if (!fullHello && "hello_limit=100" in path) {
+            put("more", rows.size > 100)
+            put("messages", json(rows.takeLast(100)))
+        } else put("messages", json(rows))
+    } + "\n\n"
 
     private val http = object : Http {
         override suspend fun send(request: HttpRequest): HttpResponse {
@@ -72,7 +81,7 @@ class ChatRefreshTest {
         lastPath = path
         delay(openingMs)
         onOpen(200)
-        onBytes(hello(t).toByteArray())
+        onBytes(hello(t, path).toByteArray().also { openings += it.size })
         if ("recent=20" in path) for ((id, rows) in mac) if (id != t) onBytes(("event: recent\ndata: " + buildJsonObject {
             put("thread_id", id); put("messages", json(rows.takeLast(30))); put("more", rows.size > 30) } + "\n\n").toByteArray())
         deliver = onBytes
@@ -424,6 +433,86 @@ class ChatRefreshTest {
         assertTrue("thread_id=call:a%26b%3Fc%3Dx" in encoded, encoded)
     }
 
+    @Test fun tenSwitchesOnlyTransferTheNewestRowsOnANewMac() = runTest {
+        val text = "x".repeat(400)
+        for (id in listOf(a, b)) mac[id] = (1..3000).map { row(id, it, text) }
+        for (n in 3..20) mac["thr_$n"] = (1..40).map { row("thr_$n", it, text) }
+        val (core, _) = paired()
+        suspend fun switches(oldMac: Boolean): Long {
+            fullHello = oldMac
+            openings.clear()
+            repeat(10) {
+                val id = if (it % 2 == 0) b else a
+                core.dispatch(Action.SelectThread(id))
+                advanceTimeBy(1000)
+                assertEquals(mac.getValue(id).takeLast(100), core.state.messages)
+                assertTrue(core.state.olderAvailable)
+                assertFalse("recent=" in lastPath)
+            }
+            assertEquals(10, openings.size)
+            assertTrue(gets.isEmpty())
+            return openings.sumOf { it.toLong() }
+        }
+        val full = switches(true)
+        val limited = switches(false)
+        println("Ten switches, 3000 rows, SSE bytes: full=$full limited=$limited")
+        assertTrue(limited < full / 20)
+        val resume = ConnectionOwner.eventsPath(core.state.copy(streamCursor = 412))
+        assertTrue("hello_limit=100" in resume && "since=411" in resume, resume)
+    }
+
+    @Test fun newPageDoesNotJoinAnOlderIslandOfSavedRows() = runTest {
+        mac[a] = (1..40).map { row(a, it) }
+        val (core, owner) = paired()
+        owner.backgrounded()
+        advanceTimeBy(1000)
+        mac[a] = (1..200).map { row(a, it) }
+        openingMs = 500
+        owner.foregrounded()
+        advanceTimeBy(200)
+        assertEquals((1..40).map { "m$it" }, core.words())
+        advanceTimeBy(1000)
+        assertEquals((101..200).map { "m$it" }, core.words())
+        assertTrue(gets.isEmpty())
+        core.dispatch(Action.LoadOlder)
+        assertEquals((51..200).map { "m$it" }, core.words())
+        core.dispatch(Action.LoadOlder)
+        assertEquals(mac[a], core.state.messages)
+        assertFalse(core.state.olderAvailable)
+    }
+
+    @Test fun newestHundredRowsFromARunningJobIncludeTheLiveAnswer() = runTest {
+        jobChat = a
+        val partial = row(a, 201, "First").copy(complete = false, state = "streaming")
+        mac[a] = (1..200).map { row(a, it) } + partial
+        val (core, _) = paired()
+        assertTrue("hello_limit=100" in lastPath)
+        assertEquals(mac.getValue(a).takeLast(100), core.state.messages)
+        assertFalse(a in saved.chats.loaded)
+        live.send(ev("delta", 901, buildJsonObject {
+            put("message_id", partial.id); put("thread_id", a); put("cursor", 901); put("text", " part")
+        }))
+        runCurrent()
+        assertEquals("First part", core.words().last())
+        live.send(ev("message", 901, Json.encodeToJsonElement(Row.serializer(), row(a, 201, "First part"))))
+        runCurrent()
+        assertTrue(a in saved.chats.loaded)
+        assertTrue(gets.isEmpty())
+    }
+
+    @Test fun scrollBackAfterMoreThanAHundredLiveRows() = runTest {
+        mac[a] = (1..150).map { row(a, it) }
+        val (core, _) = paired()
+        for (n in 151..260) {
+            mac[a] = mac.getValue(a) + row(a, n)
+            live.send(ev("message", 5000 + n, Json.encodeToJsonElement(Row.serializer(), row(a, n).copy(cursor = 5000L + n))))
+        }
+        runCurrent()
+        core.dispatch(Action.LoadOlder)
+        assertEquals((1..260).map { "m$it" }, core.words())
+        assertFalse(core.state.olderAvailable)
+    }
+
     @Test fun chatsConvergeAfterShortWalks() = runTest {
         val initial = Fixtures.fixture("offline").session
         val ids = listOf(a, b, "call:planning") + (4..20).map { "thr_$it" }
@@ -497,7 +586,7 @@ class ChatRefreshTest {
                         for (row in tail) { hub++; message(row) }
                         directory()
                     } else {
-                        onBytes(hello(id).toByteArray())
+                        onBytes(hello(id, path).toByteArray())
                         if ("recent=20" in path) for ((t, rows) in mac) if (t != id) {
                             onBytes(("event: recent\ndata: " + buildJsonObject {
                                 put("thread_id", t); put("messages", json(rows)); put("more", false)

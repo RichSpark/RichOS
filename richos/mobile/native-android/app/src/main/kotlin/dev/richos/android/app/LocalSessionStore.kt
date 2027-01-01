@@ -44,8 +44,11 @@ class LocalSessionStore(dir: File, private val clock: Clock = Clock { System.cur
             val count = if (index == null) Session.CACHE_ROWS else maxOf(Session.CACHE_ROWS, rows.size - index + 20).coerceAtMost(READING_CACHE_ROWS)
             rows.takeLast(count)
         }
-        val cache = SavedHistory(identity(session), rows,
-            session.olderAvailable + session.cache.filter { (thread, original) -> original.size > rows[thread].orEmpty().size }.mapValues { true }, session.streamCursor)
+        val trimmed = session.cache.filter { (thread, original) -> original.size > rows[thread].orEmpty().size }
+        // The disk window might now start at a live hub ID. On restart ask the
+        // stream for a page before using its first row for history.
+        val resume = session.streamCursor.takeUnless { "chats" in session.capabilities && session.selectedThreadId in trimmed }
+        val cache = SavedHistory(identity(session), rows, session.olderAvailable + trimmed.mapValues { true }, resume)
         val now = clock.now()
         // Only a reply's words arriving are coalesced. Whatever ends a burst is written at once,
         // because nothing comes back later for a skipped write: this store has no timer, by design
