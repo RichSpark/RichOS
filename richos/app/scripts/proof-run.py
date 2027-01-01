@@ -23,7 +23,7 @@
                            10800 s; see RUNS SHARE THE MAC below)
       --budget S           a check running past S seconds is named while the run goes (600)
       --deadline S         a check still running at max(S, 3 x its expected seconds), capped
-                           at an hour, is stopped with its whole tree and fails (1800)
+                           at an hour except for the two iOS devices, is stopped with its tree (1800)
       --cap S              a HARD cap instead: every check, engine units included, is stopped
                            with its whole tree at S seconds, whatever it was expected to take
                            (TIMED-OUT, "stopped at its S s cap"). The merge gate passes 600.
@@ -228,11 +228,10 @@ KEEP_RUNS = 3
 # because a kill at exactly ten minutes under a contended Mac would fail healthy checks.
 BUDGET_SECONDS = 600
 DEFAULT_WEIGHTS = (("native-ios", 900), ("native-android", 600), ("cargo", 300), ("engine", 300))
-# A check whose measured time does not fit the hour ceiling gets its own deadline. native-ios-ui
-# runs its two simulators one after the other, each the whole selection: in proof run
-# 20261023T044649Z-3za63spa (2026-10-23) device 1 took 2234 s (124 cases, 0 failures) and device 2,
-# at the same pace, was stopped at 2700 s. Two devices of about 2230 s plus a margin.
-SUITE_DEADLINES = {"native-ios-ui": 5400.0}
+# The two serial iOS devices enforce their own 5400 s limits and case progress.
+# Keep an outer bound for setup, build and cleanup. The old single 5400 s limit
+# interrupted the last healthy case in 20270101T143140Z-jolrlopd.
+SUITE_DEADLINES = {"native-ios-ui": 1800.0 + 2 * 5400}
 
 
 def git_root():
@@ -1909,6 +1908,9 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
                 it.rc, it.ended = rc, time.monotonic()
                 if rc == 127:
                     it.notes.append("could not start; see command log")
+                if rc == 124 and it.label == "native-ios-ui" and it.state != "timed-out":
+                    it.state = "timed-out"
+                    it.notes.append("Simulator reached its case progress or device limit. See the UI log.")
                 if it.state != "timed-out":
                     it.state = "passed" if rc == 0 else "failed"
                 if it.state == "passed" or (it.state == "failed" and rc == 2):

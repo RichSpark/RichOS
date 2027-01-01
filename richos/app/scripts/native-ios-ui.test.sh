@@ -863,7 +863,8 @@ fi
 xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLocale -string en_US
 xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLanguages -array en-US
 xcrun simctl privacy "$udid" grant microphone dev.richos.connect >/dev/null 2>&1 || true
-TZ=UTC python3 "$RICHOS_NATIVE_WORK" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "id=$udid" \
+TZ=UTC python3 "$DIR/lib/ios_ui_shards.py" watch "$WORK/test-$i.log" \
+  python3 "$RICHOS_NATIVE_WORK" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "id=$udid" \
   -derivedDataPath "$WORK/dd-$i" -resultBundlePath "$WORK/result-$i.xcresult" \
   "${ARGS[@]}"
 SIMULATOR
@@ -884,6 +885,10 @@ SIMULATOR
          --id "${SIM_UDID[$i]}" --owner-pid $$ --lost-file "$WORK/test-$i.lost" -- bash "$WORK/run-simulator.sh" "$WORK" "$XCTESTRUN" "$i" \
          "${SIM_UDID[$i]}" "$DIR" "$PREVIOUS" "${SELECT[@]}" > "$WORK/test-$i.log" 2>&1; then rc=0; else rc=$?; fi
     echo "$rc" > "$WORK/test-$i.rc"; echo $(( $(date +%s) - T0 )) > "$WORK/test-$i.secs" )
+  if [ "$(cat "$WORK/test-$i.rc")" = 124 ]; then
+    echo "  TIMEOUT  native-ios-ui: ${SIM_DEV[$i]}: $(tail -1 "$WORK/test-$i.log")"
+    exit 124
+  fi
 done
 wait
 

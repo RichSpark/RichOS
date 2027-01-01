@@ -482,6 +482,49 @@ def cmd_name_shots(src, out):
     return 0
 
 
+def device_timeout(run, log, now):
+    """Only a finished case resets the ten-minute stall guard. Keep a hard per-device end."""
+    started = now()
+    last = None
+    while True:
+        try:
+            run.wait(timeout=2)
+            return None
+        except subprocess.TimeoutExpired:
+            pass
+        tick = now()
+        # Start the stall guard after native-work admits Xcode, never in its CPU queue.
+        for line in log:
+            if last is None and line.startswith(b"native-work: ") and b"admitted after" in line:
+                last = tick
+            if re.match(rb"Test Case '.*' (passed|failed|skipped) ", line):
+                last = tick
+        if tick - started >= 5400:
+            return "device limit of 5400 s reached"
+        if last is not None and tick - last >= 600:
+            return "no case finished in 600 s"
+
+
+def watch_device(path, command):
+    # The lease and native worker still own the process tree and its cleanup.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "engine/scripts/lib"))
+    import proc_tree
+    with open(path, "rb") as log:
+        log.seek(0, os.SEEK_END)
+        run = subprocess.Popen(command)
+        reason = device_timeout(run, log, proc_tree.HeldClock().now)
+        if reason is None:
+            return run.returncode
+        print("native-ios-ui: timeout: " + reason, flush=True)
+        run.terminate()
+        try:
+            run.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc_tree.kill_tree(run.pid)
+            run.wait(timeout=5)
+        return 124
+
+
 def selftest():
     ok = bad = 0
 
@@ -493,6 +536,34 @@ def selftest():
         else:
             bad += 1
             print("  FAIL  shards: %s" % what, file=sys.stderr)
+    # Simulate two devices and a delayed CPU admission without spending wall time.
+    def simulate(entries):
+        log = io.BytesIO()
+        ticks = iter(entries)
+        class Run:
+            now = 0
+            def wait(self, timeout):
+                event = next(ticks, None)
+                if event is None:
+                    return 0
+                self.now, line = event
+                log.write(line + b"\n")
+                log.seek(-len(line) - 1, 1)
+                raise subprocess.TimeoutExpired("fixture", timeout)
+        run = Run()
+        return device_timeout(run, log, lambda: run.now)
+
+    admitted = b"native-work: 1 core; admitted after 3 s"
+    passed = b"Test Case '-[App.Suite testOne]' passed (123.4 seconds)."
+    healthy = [(800, admitted)] + [(t, passed) for t in range(1200, 5400, 500)]
+    check(simulate(healthy) is None and simulate(healthy) is None,
+          "each device has its own clock and admission is not a stalled case")
+    check(simulate([(0, admitted), (599, passed), (1198, b"Waiting")]) is None,
+          "a completed case gives the next case its full time")
+    check("no case" in simulate([(0, admitted), (400, b"Testing started"), (601, b"Waiting")]),
+          "busy output without a finished case cannot hide a hang")
+    check("limit" in simulate(healthy + [(5401, passed)]), "even a progressing device has a finite limit")
+
     ids = ["B/C/t%d" % n for n in range(7)] + ["U/S/u()"]
     bins, load = split(ids, 2, {"B/C/t0": 30, "B/C/t1": 20, "B/C/t2": 10})
     flat = [t for b in bins for t in b]
@@ -710,6 +781,8 @@ def main(argv):
         print(__doc__)
         return 2
     cmd, rest = argv[0], argv[1:]
+    if cmd == "watch":
+        return watch_device(rest[0], rest[1:])
     if cmd == "retry":
         return cmd_retry(*rest)
     if cmd == "identity":
