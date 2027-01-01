@@ -254,6 +254,11 @@ function createStubMac(options) {
 		}
 	}
 
+	// The paired chat lab holds several conversations in one ledger.
+	function history(id) {
+		return opts.chatList ? state.ledger.filter(row => row.thread_id === id) : state.ledger;
+	}
+
 	function appendRow(row) {
 		state.ledger.push(row);
 		broadcast('message', row);
@@ -360,13 +365,14 @@ function createStubMac(options) {
 			state.streams.add(res);
 			req.on('close', () => state.streams.delete(res));
 
+			const opened = opts.chatList && url.searchParams.get('thread_id') || threadId;
 			res.write(`event: hello\ndata: ${JSON.stringify({
 				challenge: liveChallenge(who.deviceId),
 				api_base: opts.apiBase || null,
-				thread_id: threadId,
+				thread_id: opened,
 				latest_cursor: state.nextCursor - 1,
 				threads: state.threads,
-				...(opts.chatList && { ...opts.chatList, messages: state.ledger }),
+				...(opts.chatList && { ...opts.chatList, messages: history(opened) }),
 				vapid_public_key: state.vapidPublicKey,
 				// WHAT THIS STUB CAN ACTUALLY DO, and it advertises it because it can: the
 				// `/api/messages` handler below takes an `audio/wav` body and files it as a voice
@@ -378,7 +384,20 @@ function createStubMac(options) {
 				build: state.build
 			})}\n\n`);
 
-			if (opts.chatList) return; // The complete history was in hello, including on reconnect.
+			if (opts.chatList) {
+				// phone/routes.rs sends recent only behind hello and only on request.
+				const count = Number(url.searchParams.get('recent'));
+				if (!Number.isSafeInteger(count) || count <= 0) return;
+				const chats = opts.chatList.chats
+					.filter(chat => chat.id !== opened && !chat.archived && !chat.later_until)
+					.sort((a, b) => b.last_at.localeCompare(a.last_at));
+				for (const chat of chats.slice(0, Math.min(count, 20))) {
+					const rows = history(chat.id);
+					const page = { thread_id: chat.id, messages: rows.slice(-30), more: rows.length > 30 };
+					res.write(`event: recent\ndata: ${JSON.stringify(page)}\n\n`);
+				}
+				return;
+			}
 			const since = Number(url.searchParams.get('since'));
 			const from = Number.isFinite(since) && since > 0 ? since : state.nextCursor - 12;
 			state.ledger.filter((row) => row.cursor > from).forEach((row) => {
@@ -398,7 +417,7 @@ function createStubMac(options) {
 			if (awaitingMac(res, who)) return;
 			const before = Number(url.searchParams.get('before'));
 			const limit = Number(url.searchParams.get('limit')) || 40;
-			const older = state.ledger.filter((row) => row.cursor < before).sort((a, b) => a.cursor - b.cursor);
+			const older = history(url.searchParams.get('thread_id') || threadId).filter((row) => row.cursor < before).sort((a, b) => a.cursor - b.cursor);
 			const page = older.slice(-limit);
 			send(res, 200, { messages: page, more: page.length < older.length },
 				{ 'X-RichOS-Challenge': newChallenge(who.deviceId) });
