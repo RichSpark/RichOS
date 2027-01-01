@@ -71,12 +71,14 @@ def download(log):
 
 def ending(log):
     """How the opening film came to its end, by the app's own lines."""
-    return 'normal' if 'native splash: reached authored endpoint' in log else 'fallback' if 'native splash: renderer missed' in log else None
+    if 'native splash: reached authored endpoint' in log:
+        return 'normal'
+    return 'fallback' if re.search(r'native splash: (renderer missed|renderer failed|timed out waiting for the renderer)', log) else None
 
 
 # Waits for the next start's first picture, then stops the decoder processes that came with it; for a
-# delay of "warm-up" it stops the first one that appears. Leftover waits end with the guest.
-STOPPER = r'''logs=" $(ls {payload}/relaunch-*.log 2>/dev/null | tr '\n' ' ')"; old=" $(pgrep -x VTDecoderXPCService | tr '\n' ' ')"
+# delay of "warm-up" it stops the first one that appears. `stopped` ends the wait before it counts.
+STOPPER = r'''echo $$ >{watcher}; logs=" $(ls {payload}/relaunch-*.log 2>/dev/null | tr '\n' ' ')"; old=" $(pgrep -x VTDecoderXPCService | tr '\n' ' ')"
 stop() {
   for pid in $(pgrep -x VTDecoderXPCService); do
     case "$old" in *" $pid "*) ;; *) sudo -n kill -STOP $pid && echo $pid && found=yes;; esac
@@ -94,14 +96,21 @@ for i in $(seq 3000); do
   sleep 0.02
 done'''
 STOPPED = '/tmp/start-freeze-stopped'
+WATCHER = '/tmp/start-freeze-watcher'
 
 
 def stop_decoder(vm, payload, delay):
-    script = STOPPER.replace('{payload}', payload).replace('{delay}', str(delay))
+    script = STOPPER.replace('{payload}', payload).replace('{delay}', str(delay)).replace('{watcher}', WATCHER)
     guest(vm, 'rm -f %s; (nohup bash -c %s >%s 2>/dev/null </dev/null &); sleep 0.5' % (STOPPED, q(script), STOPPED))
 
 
+def stopped(vm):
+    """How many decoders this start's watcher stopped. It is ended first, so it can stop none of the next start's."""
+    return len(guest(vm, 'kill $(cat {w}) 2>/dev/null; rm -f {w}; cat {s} 2>/dev/null || true'.format(w=WATCHER, s=STOPPED)).split())
+
+
 def end_decoder(vm):
+    stopped(vm)
     guest(vm, 'for pid in $(cat %s 2>/dev/null); do sudo -n kill -9 $pid; done; rm -f %s' % (STOPPED, STOPPED))
 
 
@@ -178,11 +187,11 @@ def one_start(vm, n, build, app, environment, out, models_anew=False, delay=None
         there = '/tmp/start-freeze-%d.txt' % pid
         sample = guest(vm, 'rm -f {0}; sample {1} 1 -file {0} >/dev/null 2>&1; cat {0} 2>/dev/null || true'.format(there, pid), 120)
     text = guest(vm, 'cat %s 2>/dev/null || true' % log)
-    stopped = None if delay is None else len(guest(vm, 'cat ' + STOPPED).split())
-    row = {'n': n, 'build': build, 'pid': pid, 'verdict': verdict(finished(text), answered, stuck(sample, pid), stopped), 'download': download(text),
+    decoders = None if delay is None else stopped(vm)
+    row = {'n': n, 'build': build, 'pid': pid, 'verdict': verdict(finished(text), answered, stuck(sample, pid), decoders), 'download': download(text),
            'end': ending(text), 'asked_for_s': round(time.monotonic() - began, 1)}
     if delay is not None:
-        row.update(stopped_at_s=delay, decoders_stopped=stopped, answered=answered)
+        row.update(stopped_at_s=delay, decoders_stopped=decoders, answered=answered)
     (out / (name + '.log')).write_text(text)
     if not answered:
         (out / (name + '.sample.txt')).write_text(sample)
