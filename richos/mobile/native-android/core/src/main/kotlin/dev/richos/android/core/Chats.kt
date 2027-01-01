@@ -68,6 +68,21 @@ val AppState.newChat get() = currentChat?.local == true && outbox.none { it.thre
 val AppState.missingHistory get() = chats.enabled && !chats.list && currentChat?.local == false &&
     selectedThreadId !in cachedChats && sent.isEmpty()
 
+/** Only the open chat asks. Both timestamps come from the Mac in UTC with milliseconds. */
+val AppState.newestPageRequest: Action.RefreshChat?
+    get() {
+        if (!online || chats.list) return null
+        val chat = currentChat?.takeUnless { it.local } ?: return null
+        if (!missingHistory) {
+            if ("chats" !in capabilities) return null
+            val at = chat.lastAt ?: return null
+            val saved = messages.lastOrNull()?.createdAt
+            if (saved == null && chat.lastWords.isNullOrEmpty()) return null
+            if (saved != null && saved >= at) return null
+        }
+        return Action.RefreshChat(chat.id)
+    }
+
 fun AppState.chatList(company: String?, search: String?, now: Long): List<ConversationThread> {
     val term = search?.trim().orEmpty()
     return threads.filter { chat ->

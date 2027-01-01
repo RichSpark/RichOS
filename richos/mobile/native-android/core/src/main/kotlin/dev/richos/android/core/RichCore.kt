@@ -180,7 +180,8 @@ class RichCore private constructor(
             }
         }
         is Action.PushToken -> pushToken(action)
-        Action.LoadOlder -> loadOlder()
+        Action.LoadOlder -> loadHistory()
+        is Action.RefreshChat -> loadHistory(action)
         is Action.SendAttachments -> sendAttachments(action)
         is Action.Share -> {
             mutex.withLock {
@@ -818,14 +819,17 @@ class RichCore private constructor(
         return state
     }
 
-    private suspend fun loadOlder(): AppState = coroutineScope {
+    private suspend fun loadHistory(refresh: Action.RefreshChat? = null): AppState = coroutineScope {
         val operation = currentCoroutineContext()[Job]!!
         var mine = 0
         val request = mutex.withLock {
             val thread = session.selectedThreadId
             val p = session.pairing
-            val oldest = if (state.missingHistory) Long.MAX_VALUE else thread?.let { session.cache[it] }?.minOfOrNull { it.cursor }
-            if (!visible || !session.online || loadingOlder || thread == null || oldest == null || (!state.missingHistory && !hasOlder(thread)) || !session.paired ||
+            // A live frame or a switch after composition may already have answered the request.
+            if (refresh != null && refresh != state.newestPageRequest) return@withLock null
+            val newest = refresh != null || state.missingHistory
+            val oldest = if (newest) Long.MAX_VALUE else thread?.let { session.cache[it] }?.minOfOrNull { it.cursor }
+            if (!visible || !session.online || loadingOlder || thread == null || oldest == null || (!newest && !hasOlder(thread)) || !session.paired ||
                 p.apiBase == null || p.deviceId == null || p.challenge == null
             ) {
                 return@withLock null
@@ -840,13 +844,16 @@ class RichCore private constructor(
         try {
             val result = withTimeoutOrNull(10_000) { historyPage(p, thread, oldest) }
             if (result != null) mutex.withLock {
-                if (!visible || generation != mine || session.pairing.apiBase != p.apiBase) return@withLock
+                if (!visible || historyJob !== operation || generation != mine || session.pairing.apiBase != p.apiBase) return@withLock
                 val (answer, challenge) = result
                 val held = session.cache[thread].orEmpty()
-                val merged = bounded(answer.messages + held, held.size + answer.messages.size)
+                val merged = if (oldest == Long.MAX_VALUE) {
+                    if (answer.messages.isEmpty() && held.isNotEmpty()) return@withLock
+                    newestPage(held, answer.messages)
+                } else bounded(answer.messages + held, held.size + answer.messages.size)
                 commit(Echoes.reconcile(session.copy(
                     cache = session.cache + (thread to merged),
-                    olderAvailable = session.olderAvailable + (thread to answer.more),
+                    olderAvailable = session.olderAvailable + (thread to (answer.more && merged.firstOrNull()?.cursor != 1L)),
                     pairing = session.pairing.copy(challenge = challenge),
                 )))
             }
@@ -870,7 +877,7 @@ class RichCore private constructor(
             if (!visible || !session.online) return null
             try { return api.backfill(pairing.apiBase!!, pairing.deviceId!!, pairing.challenge!!, thread, oldest) }
             catch (failure: TransportFailure) {
-                if (!failure.retryable || attempt == 3) return null
+                if (oldest == Long.MAX_VALUE || !failure.retryable || attempt == 3) return null
                 delay(Outbox.retryDelayMs(attempt))
             }
         }
@@ -886,6 +893,9 @@ class RichCore private constructor(
     private var replyAsk = 0
 
     private suspend fun leaveChat() {
+        historyJob?.cancel()
+        historyJob = null
+        loadingOlder = false
         if (voiceSession != null) voiceLocked(Action.VoiceInterrupted(ports.clock.now()))
         if (playingRecordingId != null || reply != null) ports.recorder.stopPlayback()
         playingRecordingId = null

@@ -273,6 +273,10 @@ sealed interface Action {
     @Serializable @SerialName("push-token")
     data class PushToken(val token: String, val previewKey: String? = null) : Action
 
+    /** The visible conversation has no saved page or its list entry is ahead of it. */
+    @Serializable @SerialName("refresh-chat")
+    data class RefreshChat(val threadId: String) : Action
+
     /** Scrolled to the top: fetch the next older chunk (contract §5.5; no pagination, chunked loading). */
     @Serializable @SerialName("load-older")
     data object LoadOlder : Action

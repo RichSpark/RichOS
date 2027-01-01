@@ -11,6 +11,7 @@ import androidx.compose.runtime.derivedStateOf
 import dev.richos.android.ui.conversation.MacLine
 import dev.richos.android.core.currentChat
 import dev.richos.android.core.missingHistory
+import dev.richos.android.core.newestPageRequest
 import dev.richos.android.core.newChat
 import dev.richos.android.ui.conversation.ChatList
 import dev.richos.android.ui.conversation.ChatHeader
@@ -415,8 +416,9 @@ private fun Conversation(model: ScreenModel, menuOpen: Boolean, onEvent: (UiEven
         val maxAbove = CardsRoom.maxHeight(maxHeight, headerDp, composerRowDp, keyboardDp)
         val app = model.app
         val freshArea = Modifier.padding(top = headerDp + 18.dp, bottom = zoneDp + 14.dp)
-        LaunchedEffect(app.selectedThreadId, app.online, app.missingHistory) {
-            if (app.online && app.missingHistory) onEvent(UiEvent.NearOldest)
+        val request = app.newestPageRequest
+        LaunchedEffect(request) {
+            if (request != null) onEvent(UiEvent.Chat(request))
         }
         if (app.newChat && app.chats.companies.size > 1) {
             CompanyPicker(app, onEvent, freshArea)
