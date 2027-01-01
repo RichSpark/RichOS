@@ -677,7 +677,8 @@ class AccessibilityRequests(threading.Thread):
     """With --no-accessibility: each time macOS's Accessibility request for RichOS comes up (the
     window of `universalAccessAuthWarn`), its guest time, a screenshot and its words, kept as
     accessibility-requests.json; with --deny-accessibility it is answered Deny, as a user who
-    refuses would. A request is counted when its window appears after a look without it, so a
+    refuses would; with --allow-accessibility SECONDS the first one is answered that long after it
+    came, as a user who allows it would (`allow_by_hand`). A request is counted when its window appears after a look without it, so a
     second request after a refusal, or a second process asking, is a second entry: the record
     of whether the user was asked again. Looks every 3 s from the guest's ssh session."""
     OWNER = 'universalAccessAuthWarn'
@@ -687,9 +688,10 @@ class AccessibilityRequests(threading.Thread):
     # it, as ax.py sees SecurityAgent's window.
     PIDS = 'pgrep -x universalAccessAuthWarn || true'
 
-    def __init__(self, walk, deny):
+    def __init__(self, walk, deny, allow_after=None):
         super().__init__(daemon=True)
         self.walk, self.deny, self.seen, self.done, self.up = walk, deny, [], threading.Event(), set()
+        self.allow_after = allow_after
 
     def run(self):
         while not self.done.wait(3):
@@ -735,6 +737,55 @@ class AccessibilityRequests(threading.Thread):
                 entry['answered'] = 'Deny failed: %s' % str(exc)[-200:]
         self.seen.append(entry)
         print('Accessibility request %d at guest %s: %s' % (n, iso_utc(entry['at_ms']), entry.get('answered', 'left up')), flush=True)
+        if n == 1 and self.allow_after is not None and not self.done.wait(self.allow_after):
+            entry['steps'] = []
+            try:
+                self.allow_by_hand(entry['steps'])
+            except Exception as exc:  # whatever failed, the walk goes on and its record says so
+                entry['allow_failed'] = str(exc)[-400:]
+                print('allow FAILED: %s' % entry['allow_failed'], flush=True)
+
+    def allow_by_hand(self, steps):
+        """The two steps macOS asks of the user: the request's own Open System Settings, then
+        RichOS's switch in the list that opens and the Mac password, by dictation-sheet-walk.py's
+        helpers (loaded, never copied). Each step and its guest time goes into STEPS. Ends on
+        RichOS's row in macOS's own record, or raises."""
+        sheet = load('dictation_sheet_walk', HERE / 'dictation-sheet-walk.py')
+        settings = object.__new__(sheet.SheetWalk)  # only its System Settings helpers are used
+        settings.vm, settings.out = self.walk.vm, self.walk.out
+
+        def note(what):
+            steps.append({'at_ms': self.walk.clock(), 'what': what})
+            print('allow: %s at guest %s' % (what, iso_utc(steps[-1]['at_ms'])), flush=True)
+
+        self.walk.ax('click', '--title', 'Open System Settings', '--role', 'AXButton', '--first', app=self.OWNER)
+        note('pressed Open System Settings')
+        switch, last, end = None, '', time.monotonic() + 60
+        while not switch and time.monotonic() < end:
+            time.sleep(0.5)
+            try:  # System Settings is in front before its window is drawn
+                if settings.front_bundle() == 'com.apple.systempreferences':
+                    names = [node for node in settings.ax('find', '--value', 'RichOS', '--role', 'AXStaticText',
+                                                          app=sheet.SYSTEM_SETTINGS) if not node.get('meta')]
+                    switch = (sheet.switch_on_the_row(names, settings.settings_find('AXCheckBox')) or [None])[0]
+            except (sheet.StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
+                last = str(exc)[-200:]
+        self.walk.shot('allow-list.png')
+        if not switch:
+            raise StepFailed("no RichOS switch in the Accessibility list within 60 s: %s" % last)
+        x, y = sheet.center_of(switch)
+        settings.ax('click', '--at', '%.0f,%.0f' % (x, y), app=sheet.SYSTEM_SETTINGS)
+        note("pressed RichOS's switch")
+        time.sleep(1.5)
+        if settings.password_sheet_up():
+            self.walk.shot('allow-password.png')
+            note('macOS asked for the Mac password; pressed %s' % settings.enter_password())
+            time.sleep(1)
+        rows = self.walk.accessibility_rows()
+        self.walk.shot('allow-on.png')
+        if not rows.endswith('|2'):
+            raise StepFailed("RichOS is not allowed in macOS's record after the steps: %s" % (rows or 'no row'))
+        note("RichOS is allowed in macOS's record: %s" % rows)
 
     def finish(self, out):
         self.done.set()
@@ -784,6 +835,9 @@ def main():
                    'up during the walk is kept (accessibility-requests.json, a screenshot each)')
     p.add_argument('--deny-accessibility', action='store_true', help='with --no-accessibility: answer each '
                    'request Deny, as a user who refuses it')
+    p.add_argument('--allow-accessibility', type=float, metavar='SECONDS', help='with --no-accessibility: allow the '
+                   'first request that many seconds after it came, by hand as a user does: Open System Settings, '
+                   "RichOS's switch, the Mac password (0: at once)")
     p.add_argument('--shot-each-step', action='store_true', help='a frame of the screen after each step\'s reply, '
                    'step-<n>.png in --out (what shows between turns is not in the ledger)')
     p.add_argument('--memory', action='store_true', help='answer the memory question "Set it up" and count the user\'s '
@@ -812,10 +866,12 @@ def main():
         p.error('%s is in a message but there is no --reader-site to name it' % READER_PLACEHOLDER)
     if a.deny_accessibility and not a.no_accessibility:
         p.error('--deny-accessibility answers the request --no-accessibility leaves RichOS to raise')
+    if a.allow_accessibility is not None and (a.deny_accessibility or not a.no_accessibility):
+        p.error('--allow-accessibility answers the request --no-accessibility leaves RichOS to raise, without --deny-accessibility')
     ok = True
     requests = None
     if a.no_accessibility:
-        requests = AccessibilityRequests(walk, a.deny_accessibility)  # from the first look: one at launch counts
+        requests = AccessibilityRequests(walk, a.deny_accessibility, a.allow_accessibility)  # from the first look: one at launch counts
         requests.start()
     try:
         walk.setup()
