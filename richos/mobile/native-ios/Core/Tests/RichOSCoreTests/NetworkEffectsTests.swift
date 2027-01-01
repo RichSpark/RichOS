@@ -161,3 +161,27 @@ actor RoutedMac: HTTPTransport {
         #expect(await mac.requests.isEmpty, "nothing was signed with a key the Mac has never seen")
     }
 }
+
+struct ShareSigningTests {
+    private let original = SoftwareSigner()
+
+    @Test func shareOnlyUsesACopyThatSignedAsThePairedDevice() async throws {
+        let device = DeviceIdentity(publicPoint: original.publicPoint()).deviceID
+        let verified = await KeychainIdentityStore.verifyShareCopy(deviceID: device) { original }
+        #expect(verified)
+        let missing = await KeychainIdentityStore.verifyShareCopy(deviceID: device) { nil }
+        #expect(!missing)
+        let locked = await KeychainIdentityStore.verifyShareCopy(deviceID: device) { throw CoreError("locked") }
+        #expect(!locked)
+        let stale = await KeychainIdentityStore.verifyShareCopy(deviceID: device) { SoftwareSigner() }
+        #expect(!stale)
+        let broken = await KeychainIdentityStore.verifyShareCopy(deviceID: device) { BrokenCopy(point: original.publicPoint()) }
+        #expect(!broken)
+    }
+
+    private struct BrokenCopy: Signer {
+        let point: Data
+        func publicPoint() -> Data { point }
+        func sign(_ message: Data) throws -> Data { try SoftwareSigner().sign(message) }
+    }
+}

@@ -354,7 +354,8 @@ data class SavedHistory(
     val rows: Map<String, List<dev.richos.android.core.protocol.Row>> = emptyMap(),
     val older: Map<String, Boolean> = emptyMap(),
     val cursor: Long? = null,
-    val pagedRows: Map<String, Int> = emptyMap(),
+    /** Absent in older files. An empty map written by this build still permits replay. */
+    val pagedRows: Map<String, Int>? = null,
 )
 
 @Serializable

@@ -24,12 +24,40 @@ extension APIClient: MacRequests {
     }
 }
 
+/// Created only for a verified pairing. Open its existing key on the first upload,
+/// inside the sheet's three-second allowance. Only the app may pair or make a key.
+actor ShareConnection: MacRequests {
+    let pair: SharePairing
+    let keys: any IdentityStore
+    private let transport: any HTTPTransport
+    private var client: APIClient?
+
+    init(pair: SharePairing, keys: any IdentityStore, transport: any HTTPTransport = URLSessionTransport(requestTimeout: 3)) {
+        self.pair = pair
+        self.keys = keys
+        self.transport = transport
+    }
+
+    func send(_ method: String, _ target: String, body: Data, contentType: String) async throws -> HTTPResponse {
+        if let client { return try await client.signed(method, target, body: body, contentType: contentType) }
+        guard let key = try? await keys.existingSigner(for: pair.origin),
+              let point = try? await key.publicPoint(), DeviceIdentity(publicPoint: point).deviceID == pair.deviceID
+        else { throw ShareInboxError.notPaired }
+        let verified = APIClient(origin: pair.origin, deviceID: pair.deviceID, challenge: nil,
+                                 signer: key, transport: transport)
+        client = verified
+        return try await verified.signed(method, target, body: body, contentType: contentType)
+    }
+}
+
 enum AttachmentDelivery {
     enum Outcome: Equatable, Sendable {
         /// Every message's commit answered 200 (including `duplicate: true`).
         case accepted
+        case created(String)
         /// No answer, 404, 429, or 503 `retry:true`: send again later with the same bytes.
         case retryLater
+        case offline, cannotSendHere
         /// A final answer that needs the person, in the Mac's words when it gave any.
         case refused(reason: String?)
         /// 403: this phone was removed from the Mac.
@@ -43,15 +71,26 @@ enum AttachmentDelivery {
     /// Delivers every message of the share, in order. Stops at the first message that is not
     /// accepted: a later message must never overtake an earlier one (the reference outbox's rule 2).
     static func deliver(_ envelope: ShareEnvelope, inbox: ShareInbox, via transport: any MacRequests) async -> Outcome {
-        for message in envelope.messages {
-            let outcome = await deliver(message, envelope: envelope, inbox: inbox, via: transport)
-            guard outcome == .accepted else { return outcome }
+        var current = envelope
+        for index in current.messages.indices where current.messages[index].accepted != true {
+            guard !Task.isCancelled else { return .retryLater }
+            let message = current.messages[index]
+            let creates = index == 0 && current.companyID != nil
+            let answer = await deliver(message, envelope: current, inbox: inbox, via: transport, creates: creates)
+            let thread: String?
+            switch answer {
+            case .accepted: thread = nil
+            case .created(let id): thread = id
+            default: return answer
+            }
+            do { current = try inbox.accepted(current, index: index, thread: thread) }
+            catch { return .retryLater }
         }
         return .accepted
     }
 
     private static func deliver(_ message: ShareMessage, envelope: ShareEnvelope, inbox: ShareInbox,
-                                via transport: any MacRequests) async -> Outcome {
+                                via transport: any MacRequests, creates: Bool) async -> Outcome {
         let items = message.itemIDs.compactMap { id in envelope.items.first { $0.id == id } }
         guard items.count == message.itemIDs.count else { return .refused(reason: nil) }
         var toUpload = items
@@ -62,11 +101,18 @@ enum AttachmentDelivery {
                 let uploaded = await upload(item, clientID: message.clientID, inbox: inbox, via: transport)
                 guard uploaded == .accepted else { return uploaded }
             }
-            guard let answer = try? await transport.send("POST", "/api/messages", body: Data(message.commitBody.utf8),
-                                                         contentType: "application/json") else { return .retryLater }
+            let answer: HTTPResponse
+            do {
+                try Task.checkCancellation()
+                answer = try await transport.send("POST", "/api/messages", body: Data(message.commitBody.utf8),
+                                                  contentType: "application/json")
+            } catch { return failure(error) }
             switch answer.status {
             case 200:
-                return .accepted
+                guard creates else { return .accepted }
+                guard let receipt = try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any],
+                      let id = receipt["thread_id"] as? String, !id.isEmpty else { return .retryLater }
+                return .created(id)
             case 422:
                 let refusal = Refusal(answer.body)
                 guard refusal.retry == true, let missing = refusal.missing, !missing.isEmpty else {
@@ -86,9 +132,18 @@ enum AttachmentDelivery {
         guard let url = inbox.fileURL(for: item), let bytes = try? Data(contentsOf: url) else {
             return .refused(reason: "This file is no longer on your iPhone.")
         }
-        guard let answer = try? await transport.send("POST", uploadPath(clientID: clientID, item: item), body: bytes,
-                                                     contentType: item.mediaType) else { return .retryLater }
-        return answer.status == 200 ? .accepted : classify(answer)
+        do {
+            try Task.checkCancellation()
+            let answer = try await transport.send("POST", uploadPath(clientID: clientID, item: item), body: bytes,
+                                                  contentType: item.mediaType)
+            return answer.status == 200 ? .accepted : classify(answer)
+        } catch { return failure(error) }
+    }
+
+    private static func failure(_ error: Error) -> Outcome {
+        if (error as? APIError)?.reason == .unreachable { return .offline }
+        if (error as? ShareInboxError) == .notPaired { return .cannotSendHere }
+        return .retryLater
     }
 
     /// The core's classification (`ClientAction`, stream I1), in the share's terms. A 403/404 that
@@ -128,7 +183,7 @@ enum ShareOutcome: Equatable, Sendable {
         case offline
         /// No acceptance within the wait (round-12 gap A6: 3 s), or no answer at all.
         case notConfirmed
-        /// This build cannot send from the extension (no signed connection to the Mac yet).
+        /// The app has earlier work to send or the verified copy is unavailable.
         case cannotSendHere
         /// The Mac gave a final answer; the app shows it on the message.
         case refused(String?)
@@ -142,7 +197,7 @@ enum ShareAttempt {
 
     static func run(_ envelope: ShareEnvelope, inbox: ShareInbox, transport: (any MacRequests)?,
                     online: Bool, waitMs: Int64 = waitMs) async -> ShareOutcome {
-        guard envelope.localChat != true else { return .saved(.cannotSendHere) }
+        guard envelope.localChat != true || envelope.companyID?.isEmpty == false else { return .saved(.cannotSendHere) }
         guard online else { return .saved(.offline) }
         guard let transport else { return .saved(.cannotSendHere) }
         // Whichever finishes first answers. Not a task group: a group waits for every child, so a
@@ -166,6 +221,9 @@ enum ShareAttempt {
     static func outcome(_ delivery: AttachmentDelivery.Outcome) -> ShareOutcome {
         switch delivery {
         case .accepted: return .sent
+        case .created: return .saved(.notConfirmed)
+        case .offline: return .saved(.offline)
+        case .cannotSendHere: return .saved(.cannotSendHere)
         case .refused(let reason): return .saved(.refused(reason))
         case .retryLater, .revoked: return .saved(.notConfirmed)
         }

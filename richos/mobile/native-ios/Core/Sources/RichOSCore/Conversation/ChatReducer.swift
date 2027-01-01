@@ -57,7 +57,7 @@ extension ConversationReducer {
             let rows = recent.messages.suffix(30).filter(\.complete).map(\.message)
             if !complete {
                 s.book?.loaded.remove(id)
-                if s.book?.entry(id)?.state == "working", s.book?.newest.contains(id) == true {
+                if s.book?.entry(id)?.limitsPageReads == true, s.book?.newest.contains(id) == true {
                     refreshPages(s, [id], &effects)
                 }
                 if rows.isEmpty { return }

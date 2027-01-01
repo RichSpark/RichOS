@@ -217,6 +217,7 @@ public final class AppStore {
             return commitSend(next, effects: effects)
         }
         if !next.linkOpen && state.linkOpen { cancelPages() }
+        pendingPages.observe(action, in: next)
         if next != state { state = next }
         return perform(effects, snapshot: next)
     }
@@ -753,22 +754,44 @@ struct RecentPages {
     }
 
     private var pending: [String: Read] = [:]
+    private var lastRead: [String: ContinuousClock.Instant] = [:]
     var next: Read? { pending.values.min { $0.deadline < $1.deadline } }
 
-    mutating func request(_ id: String, in state: AppState, at now: ContinuousClock.Instant) {
-        let working = state.book?.entry(id)?.state == "working"
-        if working, pending[id]?.working == true { return }
-        let delay: Duration = working ? .seconds(60) : .milliseconds(250)
-        pending[id] = Read(id: id, deadline: now + delay, retry: false, working: working)
+    mutating func observe(_ action: Action, in state: AppState, at now: ContinuousClock.Instant = .now) {
+        switch action {
+        case .chat(.recent(let page)):
+            // A reconnect can supply the unfinished page with hello, before our
+            // pending GET starts. That page is already the first look.
+            let id = page.thread_id
+            guard lastRead[id] == nil, state.book?.entry(id)?.limitsPageReads == true,
+                  page.messages.contains(where: { !$0.complete }) else { return }
+            lastRead[id] = now
+            pending[id] = nil
+        case .chat(.changes), .chat(.snapshot):
+            guard !lastRead.isEmpty else { return }
+            lastRead = lastRead.filter { state.book?.entry($0.key)?.limitsPageReads == true }
+        default: break
+        }
     }
 
-    mutating func begin(_ read: Read, in state: AppState) -> Bool {
+    mutating func request(_ id: String, in state: AppState, at now: ContinuousClock.Instant) {
+        let working = state.book?.entry(id)?.limitsPageReads == true
+        if working, pending[id]?.working == true { return }
+        // Let the first read through during a short visit. Count the minute
+        // from the actual request, never from a word arriving on the stream.
+        var deadline = now + .milliseconds(250)
+        if working, let last = lastRead[id] { deadline = max(deadline, last + .seconds(60)) }
+        pending[id] = Read(id: id, deadline: deadline, retry: false, working: working)
+    }
+
+    mutating func begin(_ read: Read, in state: AppState, at now: ContinuousClock.Instant = .now) -> Bool {
         let id = read.id
         guard pending[id] == read else { return false }
         pending[id] = nil
         guard state.linkOpen, let book = state.book, book.canCreate, id != state.mac?.threadID,
-              !book.loaded.contains(id) else { return false }
-        return book.newest.contains(id)
+              !book.loaded.contains(id), book.newest.contains(id) else { return false }
+        if read.working { lastRead[id] = now }
+        return true
     }
 
     mutating func receive(_ actions: [Action], for read: Read, lastAt: String?,

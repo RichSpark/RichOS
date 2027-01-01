@@ -20,6 +20,8 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
 	</dict>
+	<key>RichOSShareSigningGroup</key>
+	<string>$(AppIdentifierPrefix)$(RICHOS_BUNDLE_ID).signing</string>
 	<key>RichOSAppGroup</key>
 	<string>$(RICHOS_APP_GROUP)</string>
 </dict>

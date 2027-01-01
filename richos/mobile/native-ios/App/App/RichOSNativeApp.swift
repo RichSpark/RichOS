@@ -15,6 +15,7 @@ struct RichOSNativeApp: App {
     @UIApplicationDelegateAdaptor(PlatformAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: AppStore?
+    @State private var verifiedShare: SharePairing?
     @State private var pendingTarget: NotificationTarget?
 
     private func openNotification(_ store: AppStore) {
@@ -63,7 +64,8 @@ struct RichOSNativeApp: App {
     /// before the store has loaded. Small and cheap to compare, unlike the whole state.
     private var shareContext: ShareContext? {
         guard let state = store?.state else { return nil }
-        return SharePlatform.context(for: state, macAcceptsAttachments: state.attachmentLimits != nil, limits: state.attachmentLimits)
+        return SharePlatform.context(for: state, macAcceptsAttachments: state.attachmentLimits != nil,
+                                     limits: state.attachmentLimits, verified: verifiedShare)
     }
 
     /// The replies the person has read in the open conversation, only while the app is on screen
@@ -235,12 +237,14 @@ struct RichOSNativeApp: App {
                 openNotification(store)
                 NotificationPlatform.shared.mirrorCompanies(chats, host: store.state.notifications.hostID)
             }
-            .onChange(of: shareContext) { _, _ in
-                // Only when what the Share extension reads changed (pairing, the Mac, appearance,
-                // limits). Keyed on the whole state, this read and decoded the context file on the
-                // main thread on every keystroke, streamed word and voice tick (Sage's review T3).
-                guard let state = store?.state else { return }
-                SharePlatform.mirror(state, macAcceptsAttachments: state.attachmentLimits != nil, limits: state.attachmentLimits)
+            .onChange(of: shareContext) { _, context in
+                if let context { SharePlatform.mirror(context) }
+            }
+            .task(id: shareContext?.pairing) {
+                verifiedShare = nil
+                guard let pair = shareContext?.pairing, ShareInbox.shared != nil else { return }
+                let ready = await PlatformEffects.identityStore().prepareShare(origin: pair.origin, deviceID: pair.deviceID)
+                if ready && !Task.isCancelled { verifiedShare = pair }
             }
         }
     }

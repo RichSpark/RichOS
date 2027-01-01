@@ -130,7 +130,20 @@ def declared_output(path):
 
 def excluded(path):
     """Output, never input: a tagged build cache or a declared test-output directory."""
-    return build_cache(path) or declared_output(path) or bytecode_cache(path)
+    return build_cache(path) or declared_output(path) or bytecode_cache(path) or empty_swiftpm_output(path)
+
+
+def empty_swiftpm_output(path):
+    """On a fresh checkout Xcode creates Core/.swiftpm/xcode during the iOS proof.
+    Only that empty scaffolding is output. Bind every file, link and other directory."""
+    if path.parts[-5:] != ("richos", "mobile", "native-ios", "Core", ".swiftpm"):
+        return False
+    if path.is_symlink() or not path.is_dir():
+        return False
+    xcode = path / "xcode"
+    entries = list(path.iterdir())
+    return not entries or (entries == [xcode] and not xcode.is_symlink()
+                           and xcode.is_dir() and not any(xcode.iterdir()))
 
 
 def bytecode_cache(path):

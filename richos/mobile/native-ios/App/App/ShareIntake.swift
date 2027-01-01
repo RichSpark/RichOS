@@ -32,7 +32,7 @@ enum ShareIntake {
             guard items.count == message.itemIDs.count else { throw CoreError("share \(envelope.id) names a file it does not hold") }
             let files = try items.map { item -> OutboxFile in
                 let path = storedPath(clientID: message.clientID, item: item)
-                if !accepted {
+                if !accepted && message.accepted != true {
                     guard let source = inbox.fileURL(for: item) else { throw CoreError("share file outside the inbox") }
                     let target = directory.appendingPathComponent(path)
                     // A copy already made for this attachment id is the same file, and the courier may
@@ -49,11 +49,16 @@ enum ShareIntake {
                                   sha256: item.sha256, path: path)
             }
             let body = (try? JSONSerialization.jsonObject(with: Data(message.commitBody.utf8))) as? [String: Any]
-            return SharedIntake.Item(clientID: message.clientID, commitBody: message.commitBody,
-                                     text: body?["text"] as? String, files: files)
+            var item = SharedIntake.Item(clientID: message.clientID, commitBody: message.commitBody,
+                                         text: body?["text"] as? String, files: files)
+            item.accepted = message.accepted
+            return item
         }
-        return SharedIntake(messages: messages, createdAt: envelope.createdAtMs, alreadyAccepted: accepted,
-                            chatID: envelope.threadID)
+        var intake = SharedIntake(messages: messages, createdAt: envelope.createdAtMs, alreadyAccepted: accepted,
+                                  chatID: envelope.threadID)
+        intake.newCompanyID = envelope.companyID
+        intake.createdThreadID = envelope.createdThreadID
+        return intake
     }
 
     /// One pass at a time: launch and becoming active can both ask at once.
@@ -71,7 +76,8 @@ enum ShareIntake {
         defer { taking = false }
         for envelope in SharePlatform.waiting(nowMs: nowMs, inbox: inbox) {
             // Never use a local ID as a Mac address, even if the window changed before intake.
-            if envelope.localChat == true, store.state.shareDestination(envelope.threadID) == nil { continue }
+            if let pair = envelope.pairing, pair != SharePairing(store.state) { continue }
+            if envelope.localChat == true, envelope.companyID == nil, store.state.shareDestination(envelope.threadID) == nil { continue }
             let before = store.state.shareIDs(in: envelope.threadID)
             guard let intake = try? intake(for: envelope, inbox: inbox, directory: directory) else { continue }
             store.send(.takeShare(intake, at: nowMs))
