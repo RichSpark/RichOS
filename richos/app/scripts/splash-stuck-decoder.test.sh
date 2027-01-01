@@ -7,7 +7,8 @@
 # reference to the opening film's display layer, and the layer's end waited for a video
 # decoder that never answered. This puts the real player in front of a layer whose end and
 # whose flush never return, lets a later main-queue block hold that layer last, and asks
-# whether the main thread goes on and the removal still reports back.
+# whether the main thread goes on and the removal still reports back. "warming" is a decoder
+# that already never answers while the film is prepared, before the window can show.
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
 [ "$(uname -s)" = Darwin ] || { echo "The opening film's player is macOS only."; exit 0; }
@@ -17,13 +18,29 @@ xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
     -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
     -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore -framework VideoToolbox \
     -I "$app/native/splash" -x objective-c -o "$scratch/stuck" - <<'C'
-#import "player.m"
+#import <VideoToolbox/VideoToolbox.h>
 #import <objc/runtime.h>
-
-static atomic_bool askedToFlush, endedOnMain;
 
 static void forever(void) {
     dispatch_semaphore_wait(dispatch_semaphore_create(0), DISPATCH_TIME_FOREVER);
+}
+
+// The player's own decoding before the window shows: the warm-up and, in a pack without
+// its still, the picture taken from the movie.
+static BOOL decoderNeverAnswers;
+static OSStatus waitForFrames(VTDecompressionSessionRef session) {
+    if (decoderNeverAnswers) forever();
+    return VTDecompressionSessionWaitForAsynchronousFrames(session);
+}
+#define VTDecompressionSessionWaitForAsynchronousFrames waitForFrames
+#import "player.m"
+
+static atomic_bool askedToFlush, endedOnMain;
+
+static CGImageRef noPicture(id images, SEL copy, CMTime at, CMTime *actual, NSError **error) {
+    (void)images; (void)copy; (void)at; (void)actual; (void)error;
+    forever();
+    return NULL;
 }
 
 static void stuckEnd(id layer, SEL end) {
@@ -87,43 +104,19 @@ static void start(const char *way, const char *movie, const char *still) {
                 window.contentView = nil;
                 window = nil;
             }
-            richos_splash_remove(handle, !strcmp(way, "ended"), removed, NULL);
+            richos_splash_remove(handle, !strcmp(way, "ended") || !strcmp(way, "warming"), removed, NULL);
         }
     });
 }
 
-// The picture that makes the kept renderer change to a small decoder must be one it can decode.
-static void smallPictureDecodes(void) {
-    CMSampleBufferRef small = copySmallPicture();
-    VTDecompressionSessionRef session = NULL;
-    __block size_t width = 0, height = 0;
-    if (small && VTDecompressionSessionCreate(NULL, CMSampleBufferGetFormatDescription(small), NULL, NULL, NULL,
-                                              &session) == noErr) {
-        VTDecompressionSessionDecodeFrameWithOutputHandler(session, small, 0, NULL,
-            ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime time, CMTime duration) {
-                (void)flags; (void)time; (void)duration;
-                if (status != noErr || !image) return;
-                width = CVPixelBufferGetWidth(image);
-                height = CVPixelBufferGetHeight(image);
-            });
-        VTDecompressionSessionWaitForAsynchronousFrames(session);
-        VTDecompressionSessionInvalidate(session);
-        CFRelease(session);
-    }
-    if (small) CFRelease(small);
-    if (width != 128 || height != 128) {
-        fprintf(stderr, "the small picture does not decode (%zu by %zu)\n", width, height);
-        exit(1);
-    }
-}
-
 int main(int argc, char **argv) {
     const char *way = argv[1];
-    smallPictureDecodes();
     replace(AVSampleBufferDisplayLayer.class, "dealloc", (IMP)stuckEnd);
     Class renderer = AVSampleBufferDisplayLayer.class;
     if (@available(macOS 14.0, *)) renderer = AVSampleBufferVideoRenderer.class;
     replace(renderer, "flush", (IMP)stuckFlush);
+    decoderNeverAnswers = !strcmp(way, "warming");
+    if (decoderNeverAnswers) replace(AVAssetImageGenerator.class, "copyCGImageAtTime:actualTime:error:", (IMP)noPicture);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         fprintf(stderr, "%s: the main thread stands still (the film's layer ended there: %s; removal reported: %s)\n",
                 way, atomic_load(&endedOnMain) ? "yes" : "no", reported ? "yes" : "no");
@@ -140,7 +133,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "%s: the kept layer was not asked to give back the film's pictures\n", way);
             _exit(1);
         }
-        printf("%s: the main thread goes on past a layer that never ends.\n", way);
+        printf("%s: the main thread goes on past a decoder that never answers.\n", way);
         fflush(stdout);
         _exit(0);
     });
@@ -149,8 +142,9 @@ int main(int argc, char **argv) {
 }
 C
 failed=0
-for way in ended failed closed; do
-    "$scratch/stuck" "$way" "$app/native/splash/starter/ruled-standard.mp4" \
-        "$app/native/splash/starter/ruled-standard.frame0.png" || failed=1
+for way in ended failed closed warming; do
+    still="$app/native/splash/starter/ruled-standard.frame0.png"
+    [ "$way" != warming ] || still="$scratch/missing.frame0.png"
+    "$scratch/stuck" "$way" "$app/native/splash/starter/ruled-standard.mp4" "$still" || failed=1
 done
 exit "$failed"

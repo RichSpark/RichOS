@@ -623,25 +623,37 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     // Load the decoder while the still is read, not after the window shows: a cold
     // decoder held the movie's clock about 90 ms (median) behind the window in the
     // test VM, a warm one about 20 ms (launch-speed walks of nightlies 149 and 151).
-    dispatch_group_t warming = dispatch_group_create();
-    CMSampleBufferRef first = _preroll[0];
-    dispatch_group_async(warming, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    // The window waits for none of it, so a decoder that never answers cannot keep
+    // RichOS from showing; the film then fails to its fallback.
+    CMSampleBufferRef first = (CMSampleBufferRef)CFRetain(_preroll[0]);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         warmDecoder(first);
+        CFRelease(first);
     });
     _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
     if (!_stillImage) {
         // A downloaded pack without its still decodes the keyframe once and keeps
         // the result beside itself. A bundled pack is never written to.
-        _stillImage = CFBridgingRelease(copyStillFromMovie(_reader.asset));
-        id image = _stillImage;
-        if (image && keep && stillPath) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                writeStill((__bridge CGImageRef)image, stillPath);
-            });
-        }
+        AVAsset *asset = _reader.asset;
+        __weak RichSplashPlayer *weak = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            id image = CFBridgingRelease(copyStillFromMovie(asset));
+            if (!image) return;
+            dispatch_async(dispatch_get_main_queue(), ^{ [weak showStill:image]; });
+            if (keep && stillPath) writeStill((__bridge CGImageRef)image, stillPath);
+        });
     }
-    dispatch_group_wait(warming, DISPATCH_TIME_FOREVER);
     return YES;
+}
+
+// A still decoded from the movie, before or after the cover was attached.
+- (void)showStill:(id)image {
+    _stillImage = image;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.still.contents = image;
+    if (self.status == VideoPreroll && !self.restartButton) self.loading.hidden = YES;
+    [CATransaction commit];
 }
 
 - (void)attach:(NSView *)view {
