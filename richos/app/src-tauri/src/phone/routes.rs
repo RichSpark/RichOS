@@ -1129,7 +1129,8 @@ fn events(channel: &Channel, request: &Incoming) -> Outcome {
         }
         Replay::Hello => {
             let list = channel.bridge.chat_list();
-            let Ok(hello) = hello_frame(channel, &thread_id, list.as_ref()) else { return Outcome::NotFound };
+            let paged = query_value(&request.query, "hello_limit") == Some("100");
+            let Ok(hello) = hello_frame(channel, &thread_id, list.as_ref(), paged) else { return Outcome::NotFound };
             opening.push(hello.to_wire());
             // `recent=<n>`: the last messages of the newest chats, once, behind the `hello`, so
             // they open at once and can be read without the Mac (round 174, point 7).
@@ -1182,11 +1183,14 @@ fn annotate_voice_notes(channel: &Channel, rows: &mut [Value]) {
 
 /// The `hello` the phone opens on: the challenge, the API base, the thread list and everything
 /// that is already true. Built from the gated projection and nothing else.
-fn hello_frame(channel: &Channel, thread_id: &str, list: Option<&Value>) -> Result<Frame, ()> {
+fn hello_frame(channel: &Channel, thread_id: &str, list: Option<&Value>, paged: bool) -> Result<Frame, ()> {
     let mut rows = page(channel, thread_id).map_err(|e| {
         eprintln!("[richos] the phone channel could not read the thread: {e}");
     })?;
-    annotate_voice_notes(channel, &mut rows);
+    // Slice after projection so page cursors, completion marks and the hub's
+    // starting point are identical for a new phone and a phone asking for all rows.
+    let start = if paged { rows.len().saturating_sub(100) } else { 0 };
+    annotate_voice_notes(channel, &mut rows[start..]);
     // Seed the live cursor from the projection, so a live row continues the conversation's own
     // numbering rather than starting a second sequence.
     channel.hub.seed_cursor(rows.len() as u64);
@@ -1216,8 +1220,11 @@ fn hello_frame(channel: &Channel, thread_id: &str, list: Option<&Value>) -> Resu
         "oxford_comma": channel.bridge.oxford_comma(),
         // The rows themselves ride along, so the first paint needs no second request. The phone
         // merges them by cursor exactly as it merges a live `message`.
-        "messages": rows,
+        "messages": rows[start..],
     });
+    if paged {
+        data["more"] = json!(start > 0);
+    }
     // Round 174: the companies in the sidebar's order and every chat with its state. Absent
     // on a Mac that cannot read them, so a phone offers nothing it was not given.
     if let Some(list) = list {
@@ -3091,6 +3098,49 @@ mod tests {
         assert!(!hello["capabilities"].as_array().unwrap().iter().any(|c| c == "chats" || c == "jobs"));
     }
 
+    #[test]
+    fn hello_limit_pages_the_open_chat_without_changing_cursors_or_old_phones() {
+        let f = fixture_with("hello-limit", false, true, 3000);
+        let open = |query: &str| {
+            let out = dispatch(&f.channel, &signed_stream(&f, query));
+            let Outcome::Stream { opening, .. } = &out else { panic!("stream refused") };
+            let bytes = opening[0].len();
+            (frames(out).remove(0).1, bytes)
+        };
+        let (page, small) = open("thread_id=thr_5c1e&hello_limit=100");
+        assert_eq!(page["latest_cursor"], 3000);
+        assert_eq!(f.channel.hub.cursor_now(), 3000);
+        let (old, full) = open("thread_id=thr_5c1e");
+        println!("3000 rows, hello bytes: full {full}, limited {small}");
+        assert_eq!(old["messages"].as_array().unwrap().len(), 3000);
+        assert!(old.get("more").is_none());
+        let rows = page["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 100);
+        assert_eq!(page["more"], true);
+        assert_eq!(rows[0]["cursor"], 2901);
+        assert_eq!(rows, &old["messages"].as_array().unwrap()[2900..]);
+        let (status, earlier) = json_of(dispatch(&f.channel, &signed_stream(&f,
+            "thread_id=thr_5c1e&before=2901&limit=50")));
+        assert_eq!(status, 200);
+        assert_eq!(earlier["messages"][49]["cursor"], 2900);
+        assert!(small < full / 20);
+
+        f.channel.hub.publish("message", 3001, json!({"n": 3001}).to_string()).unwrap();
+        let tail = frames(dispatch(&f.channel, &signed_stream(&f, "thread_id=thr_5c1e&hello_limit=100&since=3000")));
+        assert_eq!(tail, vec![("message".into(), json!({"n": 3001}))]);
+    }
+
+    #[test]
+    fn hello_limit_marks_only_a_truncated_page_as_having_more() {
+        for count in [0, 100, 101] {
+            let f = fixture_with("hello-boundary", false, true, count);
+            let (kind, hello) = frames(dispatch(&f.channel, &signed_stream(&f, "hello_limit=100&since=99999"))).remove(0);
+            assert_eq!(kind, "hello");
+            assert_eq!(hello["more"], count > 100);
+            assert_eq!(hello["messages"].as_array().unwrap().len(), count.min(100));
+        }
+    }
+
     /// Round 174, point 7: asked for once with the stream, the newest chats' last messages
     /// come behind the `hello`: not the chat it already carries, none archived or put off.
     #[test]
@@ -3210,7 +3260,7 @@ mod tests {
             messages.as_array().unwrap().iter().filter(|row| row["role"] == "rich")
                 .map(|row| (row["text"].as_str().unwrap().into(), row["complete"].as_bool().unwrap(), row["state"].as_str().unwrap().into())).collect()
         };
-        let hello = frames(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}", bridge.chat))));
+        let hello = frames(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}&hello_limit=100", bridge.chat))));
         let behind = frames(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}&recent=20", bridge.other))));
         let recent = behind.iter().find(|(event, data)| event == "recent" && data["thread_id"] == bridge.chat.as_str()).expect("no recent page for the chat");
         let (status, before) = json_of(dispatch(&f.channel, &signed_stream(f, &format!("thread_id={}&before=1000&limit=30", bridge.chat))));
