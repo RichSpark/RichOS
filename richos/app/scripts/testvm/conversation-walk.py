@@ -687,6 +687,7 @@ class AccessibilityRequests(threading.Thread):
     # no-grant walks of 2026-11-12, their final.png). Accessibility from the ssh session does see
     # it, as ax.py sees SecurityAgent's window.
     PIDS = 'pgrep -x universalAccessAuthWarn || true'
+    allowed = False  # RichOS's row says allowed after --allow-accessibility's steps
 
     def __init__(self, walk, deny, allow_after=None):
         super().__init__(daemon=True)
@@ -786,12 +787,19 @@ class AccessibilityRequests(threading.Thread):
         if not rows.endswith('|2'):
             raise StepFailed("RichOS is not allowed in macOS's record after the steps: %s" % (rows or 'no row'))
         note("RichOS is allowed in macOS's record: %s" % rows)
+        self.allowed = True
 
     def finish(self, out):
+        """Stop looking and save the record. False when --allow-accessibility asked for the permission
+        and it was not given: the walk then proves nothing, whatever Rich answered."""
         self.done.set()
         self.join(timeout=60)
         (out / 'accessibility-requests.json').write_text(json.dumps(self.seen, indent=2) + '\n')
         print('Accessibility requests while RichOS had no permission: %d' % len(self.seen), flush=True)
+        if self.allow_after is not None and not self.allowed:
+            print("Accessibility was to be allowed and RichOS is not in macOS's record as allowed - FAILED", flush=True)
+            return False
+        return True
 
 
 def actors(a, since_ms=None):
@@ -933,8 +941,8 @@ def main():
         ok = False
     finally:
         (a.out / 'turns.json').write_text(json.dumps(walk.records, indent=2) + '\n')
-        if requests:
-            requests.finish(a.out)
+        if requests and not requests.finish(a.out):
+            ok = False
         try:
             walk.pull()
             if a.action and not actors(a, walk.began_ms):
