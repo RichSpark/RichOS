@@ -143,6 +143,51 @@ function mediaMomentsFixture() {
   };
 }
 
+// Two files of one piece of work, as Rich names them: only the end tells them apart.
+const TWINS = ["a-home-for-work-music-and-guests-the-whole-plan.pdf", "a-home-for-work-music-and-guests-the-whole-plan-for-print.pdf"];
+const ALIKE = '.tl-rfile-main[title^="a-home-for-work"]';
+
+/// The conversation with the twins put under Rich's reply, at a theme, a window width and a text size.
+async function openTwins(browser, { theme, width, scale }) {
+  const p = await openApp(browser, { theme });
+  await p.setViewportSize({ width, height: 900 });
+  await p.evaluate(({ names, scale }) => {
+    window.RichTheme.setScale(scale);
+    const turn = document.querySelector(".tl-rfiles").closest(".tl-turn").dataset.turnId;
+    for (const name of names) window.__RICHOS_MOCK__.richFileArrive("acme", turn, name);
+  }, { names: TWINS, scale });
+  await p.waitForFunction((alike) => document.querySelectorAll(alike).length === 2 &&
+    !document.querySelector(".tl-rfile.is-arriving"), ALIKE);
+  await nextFrame(p);
+  return p;
+}
+
+const nextFrame = (p) => p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+/// Every card's name as the eye has it: the letters with a place on the line, left to right, how much
+/// of the line they fill, and what a pointer, VoiceOver and a copied selection give.
+async function namesShown(p) {
+  return p.evaluate(() => [...document.querySelectorAll(".tl-rfile")].map((card) => {
+    const line = card.querySelector(".tl-rfile-name");
+    const main = card.querySelector(".tl-rfile-main");
+    const range = document.createRange();
+    let shown = "", right = 0;
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      range.selectNodeContents(text);
+      const box = range.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) { shown += text.data; right = Math.max(right, box.right); }
+    }
+    const selection = getSelection();
+    selection.selectAllChildren(line);
+    const copied = selection.toString();
+    selection.removeAllRanges();
+    const box = line.getBoundingClientRect();
+    return { shown, left: box.right - right, size: parseFloat(getComputedStyle(line).fontSize), width: box.width,
+      name: main.title, spoken: main.getAttribute("aria-label"), copied };
+  }));
+}
+
 /// The cards as the user sees them, read from the DOM.
 async function cards(page) {
   return page.evaluate(() =>
@@ -292,6 +337,136 @@ async function main() {
       return failures;
     });
     assertEqual(failures, [], "clipped file controls");
+  });
+
+  // CEO 2027-01-02: "when there isn't enough room, a long name is cut in the middle instead of at the
+  // end, the way the Finder does it, so the difference stays visible."
+  await run.check("two long names that differ only at the end read apart: each keeps its beginning and its end, at two widths, at 150% text, and as the window changes", async () => {
+    const said = [];
+    const read = async (p, where) => {
+      const all = await namesShown(p);
+      for (const n of all) {
+        assertEqual(n.copied, n.name, where + ": a copied selection gives the whole name");
+        assert(n.spoken.startsWith("Open " + n.name + " in "), where + ": VoiceOver reads the whole name: " + n.spoken);
+        assert(n.left >= 0, where + ": " + n.shown + " runs " + -n.left + " px past its line, so its end is not seen");
+        if (n.shown === n.name) continue;
+        const [start, end, ...more] = n.shown.split("…");
+        assert(end && !more.length && n.name.startsWith(start) && n.name.endsWith(end) && end.length > ".pdf".length &&
+          Math.abs(start.length - end.length) <= 1, where + ": not the beginning, one … and the end: " + n.shown);
+        // One more letter would not fit: what is left of the line is less than the widest letter here.
+        assert(n.left < n.size, where + ": " + n.left + " px are left beside " + n.shown);
+      }
+      const twins = all.filter((n) => TWINS.includes(n.name));
+      assertEqual(twins.length, 2, where + ": the two cards");
+      assert(twins[0].shown !== twins[1].shown, where + ": both cards read " + twins[0].shown);
+      assertEqual(all[0].shown, "Acme-counteroffer.pdf", where + ": a name that fits is whole");
+      said.push(where + " (" + Math.round(twins[0].width) + " px): " + twins.map((n) => n.shown).join(" | "));
+      return twins;
+    };
+    const p = await openTwins(browser, { theme: "dark", width: 1440, scale: 100 });
+    const first = await read(p, "1440 wide");
+    assert(first.every((n) => n.shown.includes("…")), "the names must not fit at 1440 for this to say anything");
+    // The same cards, never drawn again: the Output panel, the window and then the text size change
+    // under them. The panel slides, so its end is the cards' width holding still for ten frames.
+    const slid = (was) => p.waitForFunction((was) => {
+      const width = document.querySelector(".tl-rfile").getBoundingClientRect().width;
+      window.__still = width === window.__width ? window.__still + 1 : 0;
+      window.__width = width;
+      return (width < 640) === was && window.__still >= 10;
+    }, was, { polling: "raf" });
+    await p.click("#out-top");
+    await slid(true);
+    assert((await read(p, "1440 wide with Output open"))[0].shown !== first[0].shown, "the name did not follow the panel");
+    await p.click("#out-top");
+    await slid(false);
+    await p.setViewportSize({ width: 1000, height: 900 });
+    await nextFrame(p);
+    const narrow = await read(p, "1000 wide");
+    assert(narrow[0].shown !== first[0].shown, "the name did not follow the window");
+    await p.evaluate(() => window.RichTheme.setScale(150));
+    await nextFrame(p);
+    const large = await read(p, "1000 wide at 150% text");
+    assert(large[0].shown !== narrow[0].shown, "the name did not follow the text size");
+    await p.setViewportSize({ width: 1440, height: 900 });
+    await nextFrame(p);
+    await read(p, "1440 wide at 150% text");
+    await p.evaluate(() => window.RichTheme.setScale(100));
+    await nextFrame(p);
+    assertEqual((await read(p, "1440 wide again")).map((n) => n.shown), first.map((n) => n.shown), "back as it was");
+    // A long ending is whole too, and two versions that differ just before one word at the end read apart.
+    const others = await p.evaluate(async () => {
+      const list = window.RichFiles.render(["Weekly Research Summary - November.webarchive", "quarterly-financial-review-v1-executed.pdf",
+        "quarterly-financial-review-v2-executed.pdf"].map((name, i) => ({ id: "x" + i, file: { id: "x" + i, name, app: "Preview" } })));
+      const shown = () => [...list.querySelectorAll(".tl-rfile-name")].map((line) =>
+        [...line.childNodes].filter((part) => part.className !== "tl-rfile-rest").map((part) => part.textContent).join(""));
+      const at = async (width) => {
+        list.style.width = width + "px";
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return shown();
+      };
+      document.querySelector(".tl-rfiles").after(list);
+      const got = { narrow: await at(600), wide: await at(640) };
+      list.remove();
+      return got;
+    });
+    assert(/^Weekly.*….*\.webarchive$/.test(others.narrow[0]), "the ending is not whole: " + others.narrow[0]);
+    assertEqual(others.wide.slice(1), ["quarterly-fin…1-executed.pdf", "quarterly-fin…2-executed.pdf"], "two versions");
+    assertEqual(p.__errors, [], "the page reported errors");
+    await p.context().close();
+    return said.join("; ");
+  });
+
+  await run.check("a cut name taken with its look, as a mail or a document takes it, is the whole name with every letter to be seen", async () => {
+    // A drag of the selection: WebKit writes it down as it writes a copy, and the Mac's clipboard is
+    // not touched. The selection runs from Rich's words over the cards, and is held by the words.
+    const p = await openTwins(browser, { theme: "dark", width: 1440, scale: 100 });
+    const from = await p.evaluate(() => {
+      const list = document.querySelector(".tl-rfiles");
+      const walker = document.createTreeWalker(list.closest(".tl-lane"), NodeFilter.SHOW_TEXT);
+      let words = walker.nextNode();
+      while (!words.data.includes("Here they are.")) words = walker.nextNode();
+      const range = document.createRange();
+      range.setStart(words, 0);
+      range.setEndAfter(list);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      const drop = Object.assign(document.createElement("div"), { id: "drop-here" });
+      drop.style.cssText = "position:fixed;right:0;top:80px;width:140px;height:140px;z-index:9999";
+      drop.addEventListener("dragover", (event) => event.preventDefault());
+      drop.addEventListener("drop", (event) => {
+        event.preventDefault();
+        window.__taken = { plain: event.dataTransfer.getData("text/plain"), rich: event.dataTransfer.getData("text/html") };
+      });
+      document.body.appendChild(drop);
+      const line = range.getClientRects()[0];
+      return { x: line.left + 30, y: line.top + line.height / 2 };
+    });
+    await p.mouse.move(from.x, from.y);
+    await p.mouse.down();
+    await p.waitForTimeout(300); // WebKit drags a selection that is held, and starts a new one under a quick move
+    await p.mouse.move(from.x + 40, from.y + 20, { steps: 4 });
+    await p.mouse.move(1370, 130, { steps: 6 });
+    await p.mouse.move(1370, 160, { steps: 3 }); // a place takes a drop once the drag has moved over it
+    await p.mouse.up();
+    await p.waitForFunction(() => window.__taken);
+    const taken = await p.evaluate(async () => {
+      const paper = document.createElement("div");
+      paper.innerHTML = window.__taken.rich;
+      document.body.appendChild(paper);
+      const unseen = [...paper.querySelectorAll("*")].filter((el) => parseFloat(getComputedStyle(el).fontSize) === 0).map((el) => el.textContent);
+      const rich = paper.textContent;
+      paper.remove();
+      await new Promise((done) => setTimeout(done));
+      return { plain: window.__taken.plain, rich, unseen, after: getComputedStyle(document.querySelector(".tl-rfile-rest")).fontSize };
+    });
+    for (const name of TWINS) {
+      assert(taken.plain.includes(name), "as plain text: " + taken.plain);
+      assert(taken.rich.includes(name), "with its look: " + taken.rich);
+    }
+    assertEqual(taken.unseen, [], "letters pasted with no size");
+    assertEqual(taken.after, "0px", "the card is as it was");
+    assertEqual(p.__errors, [], "the page reported errors");
+    await p.context().close();
   });
 
   await run.check("a click anywhere on the card opens it through the opener; Show in Finder shows it", async () => {
@@ -648,6 +823,18 @@ async function main() {
       }
       await p.context().close();
       return lines.join(" | ");
+    });
+
+    await run.check(theme + " — pictures of two long names cut in the middle, for a person to look at", async () => {
+      const kept = [];
+      for (const [width, scale] of [[1440, 100], [1000, 100], [1440, 150]]) {
+        const p = await openTwins(browser, { theme, width, scale });
+        await p.locator(ALIKE).last().scrollIntoViewIfNeeded();
+        kept.push((await shot(p, ["files-long", width, scale, theme].join("-"), { fullPage: false, parkPointer: true })).file);
+        assertEqual(p.__errors, [], "the page reported errors");
+        await p.context().close();
+      }
+      return kept.join(", ");
     });
 
     await run.check(theme + " — the committed pictures: the cards, and a file that is gone", async () => {

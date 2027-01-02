@@ -508,7 +508,11 @@ Bash)
     . "$_GJ_LIB"
 
     COMMAND="$(printf '%s' "$INPUT" | python3 -c "$_PR_COMMAND" 2>/dev/null || true)"
-    printf '%s' "$COMMAND" | grep -qE '\bgit\b[^\n;|&]*\bcommit\b' || exit 0
+    # grep reads the command to its end: one that leaves at its match (-q) ends the
+    # printf of a long command by SIGPIPE, and pipefail calls the match no match.
+    # It reads line by line, so the class names no newline: in macOS's grep
+    # "\n" inside brackets is the letter n, and nearly every path has one.
+    printf '%s' "$COMMAND" | grep -E >/dev/null '\bgit\b[^;|&]*\bcommit\b' || exit 0
 
     _GJ="$(richos_git_anchor "$INPUT" "commit" 2>/dev/null || true)"
     ANCHOR="$(printf '%s' "$_GJ" | cut -f2)"

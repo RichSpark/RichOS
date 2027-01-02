@@ -128,6 +128,18 @@ mutant commit-refuses-to-refuse "B1 " "$G" \
     '        echo "      git commit ...   # public-record-ack: <why it belongs in public history>"\n        echo ""\n        echo "  Accepted uses are appended to .claude/state/public-record-acks.log."\n        echo "(hook: scripts/hooks/guard-public-record-repo.sh)"\n    } >&2\n    exit 0' \
     "the last gate before history would print a warning and write the file into the published repository anyway. Only a commit that never happens is free; a move afterwards is a rewrite of main."
 
+# --- 2b. A COMMIT IS SEEN WHATEVER ITS LENGTH AND ITS LETTERS ---------------
+# TWO DEFECTS THIS GUARD HAD until 2027-01-02.
+mutant early-leaving-reader "B10 " "$G" \
+    "| grep -E >/dev/null '\\bgit\\b" \
+    "| grep -qE '\\bgit\\b" \
+    "a long command that names the commit on its first line would end the printf by SIGPIPE, pipefail would call the match no match, and the record would go into public history."
+
+mutant letter-n-excluded "B11 " "$G" \
+    "'\\bgit\\b[^;|&]*" \
+    "'\\bgit\\b[^n;|&]*" \
+    "every commit with an n between git and commit, which is nearly every git -C <path> commit, would read as no commit."
+
 # --- 3. A PREFIXED PATH IS SOMEBODY ELSE'S --------------------------------
 mutant bare-path-not-required "A4 " "$G" \
     'PATH_RE = re.compile(r"(?<![\w/.-])docs/(research|briefs|plans)/(\S+)")' \

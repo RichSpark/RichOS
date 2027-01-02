@@ -133,11 +133,12 @@ print(json.dumps({"session_id": "s1", "tool_name": "Agent",
 '
 }
 
+# The command arrives on stdin: a long one does not fit an environment entry.
 bash_payload() {
-    CMD="$1" CWD="$2" python3 -c '
-import json, os
+    printf '%s' "$1" | CWD="$2" python3 -c '
+import json, os, sys
 print(json.dumps({"session_id": "s1", "cwd": os.environ["CWD"], "tool_name": "Bash",
-                  "tool_input": {"command": os.environ["CMD"]}}))
+                  "tool_input": {"command": sys.stdin.read()}}))
 '
 }
 
@@ -232,6 +233,23 @@ run_bash B2 0 "the same commit with a 30+ character public-record-ack passes" \
 run_bash B3 2 "a BARE public-record-ack exempts nothing" \
     "git commit -m 'the read'   # public-record-ack: because" "$PUBLIC"
 saw B3a "under 30 characters" "and the refusal says why"
+
+# A COMMIT IS A COMMIT WHATEVER ITS LENGTH AND ITS LETTERS. Until 2027-01-02 the
+# guard missed a long command that names the commit first, and any command with an
+# "n" between git and commit.
+LONG_MESSAGE="$(python3 -c 'print("\n".join("Filler %d." % i for i in range(30000)))')"
+run_bash B10 2 "a LONG command whose first line is the commit is REFUSED" \
+    "git commit -F - <<'MSG'
+$LONG_MESSAGE
+MSG" "$PUBLIC"
+saw B10a "docs/research/x.md" "the refusal names the file being added"
+ln -s "$PUBLIC" "$SB/main"
+run_bash B11 2 "git -C <a path with an n in it> commit is REFUSED" \
+    "git -C $SB/main commit -m 'the read'" "$PRIVATE"
+saw B11a "docs/research/x.md" "the refusal names the file being added"
+run_bash B12 0 "a long command that is no commit passes, the record still staged" \
+    "git -C $SB/main log; echo commit
+$LONG_MESSAGE" "$PRIVATE"
 git -C "$PUBLIC" reset -q
 
 printf 'an audit\n' >"$PUBLIC/docs/verification/y.md"

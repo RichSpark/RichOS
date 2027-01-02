@@ -1550,6 +1550,7 @@ async function main() {
         return { px: parseFloat(v.match(/^calc\(\s*([0-9.]+)px/)[1]), unit: "root" };
       }
       if (v === "inherit") return { px: null, inherits: true };
+      if (v === "0") return { px: 0, unit: "none" };
       // `clamp(MINpx, preferred, MAXpx)` paints at least its first argument at every window
       // size, and the floor is a question about the least it paints: resolved to MIN. (Round 74's
       // milestone number and its line on the opening screen are sized this way, by the window's
@@ -1591,6 +1592,8 @@ async function main() {
     ///   `mono`  the monogram in the rail's identity circle — two uppercase initials, and
     ///           `config.rs`'s `initials_from` is what makes that true rather than this list.
     ///
+    ///   `unseen` letters the screen does not show at all. The rule answers it: its size is 0.
+    ///
     /// An undeclared size under the floor fails. A declaration for a size that is no longer
     /// under the floor fails as STALE — which is what would have caught this list going quiet
     /// after the three labels raised in the commit before this one.
@@ -1601,6 +1604,7 @@ async function main() {
       ".tl-activity-mark": { kind: "glyph", why: "the activity row's status shape, beside 16px text that says the state" },
       ".tl-tech-chevron": { kind: "glyph", why: "the technical row's expand chevron. Its ink is measured on the painted glass, on the plain ground with the speckle hidden, by contrast.js check 17 (6.46:1 dark, 5.14:1 light) against a 4.5:1 floor, which is stricter than the 3:1 a non-text indicator owes" },
       ".chrome-select-chevron": { kind: "glyph", why: "the `this opens a list` cue on a <select>; aria-hidden and pointer-events:none, so the control's own accessible name is the whole of what is read" },
+      ".tl-rfile-rest": { kind: "unseen", why: "the letters a long file name leaves out of its card, where the … stands: kept only so that a copied selection carries the whole name" },
     };
 
     const below = resolved.filter((r) => r.px !== null && r.px < 14);
@@ -1629,6 +1633,7 @@ async function main() {
             "declare `text-transform: uppercase`. The exemption is the claim; this is the claim's proof."
         );
       }
+      if (dec.kind === "unseen") assertEqual(r.px, 0, r.d.selector + " is excused as letters nobody sees and has a size");
     }
 
     // ---- and the glyphs are checked WHERE THEY ARE PAINTED ------------------------------
@@ -1651,7 +1656,7 @@ async function main() {
     await page.click('.nav-thread[data-thread-id="hiring"] + .nav-thread-more');
     await page.click('#thread-menu .menu-item:has-text("Archive")');
     await page.waitForSelector(".nav-group--archived .nav-disclosure");
-    const glyphSelectors =Object.keys(BELOW_FLOOR).filter((s) => BELOW_FLOOR[s].kind !== "caps");
+    const glyphSelectors =Object.keys(BELOW_FLOOR).filter((s) => !["caps", "unseen"].includes(BELOW_FLOOR[s].kind));
     const painted = await page.evaluate((sels) => {
       const out = {};
       for (const sel of sels) {
@@ -1714,7 +1719,8 @@ async function main() {
       below.filter((r) => BELOW_FLOOR[r.d.selector].kind === "mono").length + " monogram, read off the page as " +
       glyphCount + " painted instance(s) carrying no word; " +
       below.filter((r) => BELOW_FLOOR[r.d.selector].kind === "caps").length +
-      " all-caps micro-label(s), each proven uppercase by its own rule. " +
+      " all-caps micro-label(s), each proven uppercase by its own rule, and " +
+      below.filter((r) => BELOW_FLOOR[r.d.selector].kind === "unseen").length + " with no size, never seen. " +
       inherited.length + " `inherit`, which introduces no size of its own"
     );
   });

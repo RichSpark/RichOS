@@ -12114,6 +12114,7 @@ body.bp-narrow #out-bottom .out-word {
 
 .tl-rfile-text {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
   gap: 1px;
@@ -12126,6 +12127,17 @@ body.bp-narrow #out-bottom .out-word {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A name cut in the middle (`rich-files.js` `fitName`): the "…" is not part of a copied selection,
+   and the letters it stands for are, with no room of their own. */
+.tl-rfile-dots {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tl-rfile-rest {
+  font-size: 0;
 }
 
 .tl-rfile-meta {

@@ -273,11 +273,12 @@ window.RichVideoAnywhere = (function () {
   // webview answers for the first word after a line break with two boxes, the first an empty one
   // at the end of the line before; taken for the word's place, it cost every such line its first
   // letter and started the line a letter in (CEO 2026-11-17: "the second text line seems to be
-  // adding one space in front of it").
+  // adding one space in front of it"). And it gives letters of no size (the ones a long file name
+  // leaves out, `rich-files.js`) a box a hundredth of a pixel wide and of no height.
   function boxes(rg) {
     var all = rg.getClientRects();
     var out = [];
-    for (var i = 0; i < all.length; i++) if (all[i].width > 0) out.push(all[i]);
+    for (var i = 0; i < all.length; i++) if (all[i].width > 0 && all[i].height > 0) out.push(all[i]);
     return out;
   }
   function paintText(cx, node, s, alpha, R, ink) {

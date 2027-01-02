@@ -2818,7 +2818,7 @@
     },
     "scripts/hooks/guard-public-record-repo.sh": {
       "source": "scripts/hooks/guard-public-record-repo.sh",
-      "sha256": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+      "sha256": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
       "evidence": "Reads PUBLIC_RECORD_REPO_GUARD and the publication-declaration path through the finite declaration helper. Inline Python parses payload/delivery text and command operands without executing them. Git commands inspect only candidate repository state.",
       "keys": [
         "PUBLIC_RECORD_REPO_GUARD"
@@ -2846,7 +2846,7 @@
     },
     "scripts/hooks/guard-public-record-repo.test.sh": {
       "source": "scripts/hooks/guard-public-record-repo.test.sh",
-      "sha256": "18dda9392e1faba296f83dd6add6ac4ccaa4ae7090c3c85e6291aceb9adc4b95",
+      "sha256": "2f9c61a23680f6cbcac3100b18e7ab14146494d15c8df7c0e5aced933f76c1b2",
       "evidence": "Each call targets a private generated entity config and private Git/publication declaration. All payload command strings remain guard input. The fixed nested mutations rerun the same literal configuration constructor.",
       "keys": [],
       "edges": [
@@ -2861,7 +2861,7 @@
     },
     "scripts/hooks/public-record-repo.mutation.sh": {
       "source": "scripts/hooks/public-record-repo.mutation.sh",
-      "sha256": "bd18d80d64d05868c5434c130f19091e2744f10b0e1418ff8b5b90a729e28d8a",
+      "sha256": "a430b6f4b877d01745c033a5cf3deb5f7b06b30706b07b5f63e9b13ba500a5d9",
       "evidence": "Ten literal source-needle mutants copy the hook, test, libraries and config; only the named test executes. That test creates replacement entity settings before reading configuration. Copying the engine config does not add value dependencies. The scratch allocator is now sourced before copying; the caller never sources the transported config and passes only environment/default TTL, so this edge consumes no shipped config values.",
       "keys": [],
       "edges": [
@@ -7024,7 +7024,7 @@
     },
     "scripts/hooks/guard-public-record-repo.sh#benign-bash": {
       "source": "scripts/hooks/guard-public-record-repo.sh",
-      "sha256": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+      "sha256": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
       "evidence": "Fixed dispatcher D21 payload: Bash echo hello with cwd pointing to a new non-Git engine fixture. Only bootstrap and the rejecting/not-applicable classifier path run. Source config reads before classification are retained. No commit, publication scan, remote CI, lease or live operator predicate is reached.",
       "keys": [
         "PUBLIC_RECORD_REPO_GUARD"
@@ -9824,7 +9824,7 @@
     },
     "scripts/hooks/guard-public-record-repo.sh#operator-lease-payload": {
       "source": "scripts/hooks/guard-public-record-repo.sh",
-      "sha256": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+      "sha256": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
       "evidence": "Operator-leads D1 supplies land-lease acquire, not a Git operation, scan or filesystem mutation. Reviewed classifier prefix is the same as the benign payload path; all settings read before classification remain. The suite explicitly supplies its literal entity config.",
       "keys": [
         "PUBLIC_RECORD_REPO_GUARD"
@@ -11974,7 +11974,7 @@
           "default": "/Users/alex/ab/femcboost",
           "path": "scripts/hooks/guard-brief-verification-scope.sh",
           "optional_file": true,
-          "sha256": "c72be19d93dc46ee6d2e020ab3b368bf56d6528495265b255dce09c5e944cc3e",
+          "sha256": "b8c3ebcb6f364adc29111064d42a8d6c7d6f40207fd0554711006bbb7051eabd",
           "evidence": "Full external guard reviewed: parses a literal Agent prompt through stdlib Python and grep, no config/import/source. The fixed test prompt has no full-suite-ack so no state write. Changed bytes require review; absent file is an explicit skipped case, not a pass. Renewed 2026-10-24 (femcboost f6eed65ba, 3619a35d7): the FULL_SELECTION --working pattern accepts only argument tokens between the selector and --working (a new ARG regex); no new config, import, source or state write."
         },
         {
@@ -11983,7 +11983,7 @@
           "default": "/Users/alex/ab/femcboost",
           "path": "scripts/hooks/guard-brief-verification-scope.sh",
           "optional_file": true,
-          "sha256": "c72be19d93dc46ee6d2e020ab3b368bf56d6528495265b255dce09c5e944cc3e",
+          "sha256": "b8c3ebcb6f364adc29111064d42a8d6c7d6f40207fd0554711006bbb7051eabd",
           "evidence": "Full external guard reviewed: parses a literal Agent prompt through stdlib Python and grep, no config/import/source. The fixed test prompt has no full-suite-ack so no state write. Changed bytes require review; absent file is an explicit skipped case, not a pass. Reviewed 2026-10-24: committed R3 changes only literal selector argument and prohibition matching. Execution/readers remain stdlib Python, grep and the existing acknowledgement log; no new configuration, import or source edge. Qualification renewed against the actual already-committed reader so pins remain truthful."
         },
         {
@@ -11992,7 +11992,7 @@
           "default": "/Users/alex/ab/femcboost",
           "path": "scripts/hooks/guard-brief-verification-scope.sh",
           "optional_file": true,
-          "sha256": "c72be19d93dc46ee6d2e020ab3b368bf56d6528495265b255dce09c5e944cc3e",
+          "sha256": "b8c3ebcb6f364adc29111064d42a8d6c7d6f40207fd0554711006bbb7051eabd",
           "evidence": "Full external guard reviewed: parses a literal Agent prompt through stdlib Python and grep, no config/import/source. The fixed test prompt has no full-suite-ack so no state write. Changed bytes require review; absent file is an explicit skipped case, not a pass."
         }
       ]
@@ -15317,7 +15317,7 @@
     },
     "scripts/hooks/guard-public-record-repo.sh#find-payload": {
       "source": "scripts/hooks/guard-public-record-repo.sh",
-      "sha256": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+      "sha256": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
       "evidence": "Source-bound foreign-app-data D1 dispatcher payload is exactly Bash find ~ -name x. Reviewed classifier exits before Git/commit/lease/publication operations; same prefix and helper set as existing benign contract. Retain all settings read before classification. Full file hash protects this boundary.",
       "keys": [
         "PUBLIC_RECORD_REPO_GUARD"
@@ -18584,7 +18584,7 @@
         "scripts/owned-state-checks/staging-current.sh": "f1de2edf6f6a329bbcf0a8684bf998cad00f26d6f09ff79edc0538957ba677e9",
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/owned-state-checks/registered-executables.py": "cc79f6eed01ccc73a862f201bfae2257d7f36e305c183a6d3095a3a2b6202421",
-        "scripts/hooks/guard-public-record-repo.sh": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+        "scripts/hooks/guard-public-record-repo.sh": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
         "scripts/hooks/guard-publication-commits.sh": "a7550a70f8956358278d6c18f1ead1203b7629df2b2a5a0169f4d513ffe204ec",
         "scripts/hooks/guard-reference-ledger.sh": "42bad6106b7f7b8a772713d3725711bf29ce645b59bab1b081594edce1ba2333",
         "scripts/hooks/guard-row-currency-commits.sh": "07e76b7854f576e17335d065ec4f509ac2ca7bb4da5fb5dbe6c4e2c8c18e5474",
@@ -18877,7 +18877,7 @@
         "scripts/hooks/guard-no-home-network-phone.sh": "4c0d7394f9e211ed6732c423491a0040614076fb97b339c96d3a2f96b94daae6",
         "scripts/hooks/guard-operator-claim.sh": "fc0f6336fc68b89fc66927b4ba863c8155c25254847ef1e5ad6f1bdecf4c4cd9",
         "scripts/lib/operator-mode.sh": "c9b25dd5eaef11ac02dc34ac11a6997404966ddb0dcd14cf019d83065b71ba6e",
-        "scripts/hooks/guard-public-record-repo.sh": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+        "scripts/hooks/guard-public-record-repo.sh": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
         "scripts/hooks/guard-publication-commits.sh": "a7550a70f8956358278d6c18f1ead1203b7629df2b2a5a0169f4d513ffe204ec",
         "scripts/hooks/guard-publication-writes.sh": "b9a13097f1023f8e1e5ebd2a78ee804c73bc6b1953db37727c3ecddcde7de67e",
         "scripts/hooks/guard-row-currency-commits.sh": "07e76b7854f576e17335d065ec4f509ac2ca7bb4da5fb5dbe6c4e2c8c18e5474",
@@ -19106,7 +19106,7 @@
         "scripts/hooks/guard-hook-registration-commits.sh": "8b4ce304f7eb8c72ea729612ec2f9fef78b3d52db57fead7d5f879fd53402b7c",
         "scripts/hooks/guard-ci-red-lands.sh": "4b22b2af8f72f4d19753b587aeb4b0c76a5e6183c27e3b979f35a025ee5ece32",
         "scripts/hooks/guard-host-display-power.sh": "27c1e2c03d2cf2fcf6838b664a6d534e8694376ff553adf51b520ad56a63f0ab",
-        "scripts/hooks/guard-public-record-repo.sh": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+        "scripts/hooks/guard-public-record-repo.sh": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
         "scripts/hooks/guard-land-lease-commands.sh": "2156203295cbfcc8000ea30ccef483617645ae9d230e914fdb45b38f9541781a",
         "scripts/hooks/guard-foreign-app-data.sh": "8345d4a510edef2a3285402a76b37abe2f3a4e86ac19828989137dfcbc8a2b5c",
         "scripts/hooks/guard-main-checkout-writes.sh": "ed183324a1c39824c4d03e6f66f6fb1dca6349d0d83b3559d74d8dc5a5a6f1ca",
@@ -19262,7 +19262,7 @@
         "scripts/unlanded-branches-lint.sh": "c65f6be6da126b18127b28f36860c213c9649e843831ae4c0ee1f393cc52971f",
         "scripts/lib/unlanded-branches.py": "2aa9d32b80809d78c10c9571a91c4bdbb58c7cf22197b6398fd1239b481b1810",
         "scripts/owned-state-checks/registered-executables.py": "cc79f6eed01ccc73a862f201bfae2257d7f36e305c183a6d3095a3a2b6202421",
-        "scripts/hooks/guard-public-record-repo.sh": "a01a080c7f91a20f9b031cf51546861d04a49ae7c2a3815c9b827ac72dd6539b",
+        "scripts/hooks/guard-public-record-repo.sh": "89c1c53d0e0173441e219e41c16adc89230b67fb6b0c31761c95acea4d0d03bc",
         "scripts/lib/publication-boundary.sh": "b8e3d8f8b80e0048174b55ca2a479f0030e7b1c6f03caae6e7aa14def514ab4f",
         "scripts/lib/declaration-path.sh": "7e2801b579928d127486fb272a07e38ad54e3b12580678a4c1d6fdaa343b4205",
         "scripts/lib/git-jurisdiction.sh": "807f6081cce2e884b4e4e11bfd390e6fa4eaeb3b3c78a5fcb7e43e2868865c23",
