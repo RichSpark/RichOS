@@ -576,25 +576,31 @@ mod tests {
     }
 
     /// A permission given while the reader runs is seen only when macOS's notice is taken in
-    /// from the run loop ([`take_in_notices`]). A grant cannot be made in a test, so a timer that
-    /// is due stands for the notice: it runs when, and only when, the question turns the loop.
+    /// from the run loop ([`take_in_notices`]). A grant cannot be made in a test, so a signaled
+    /// source stands for the notice: it runs when, and only when, the question turns the loop. (A
+    /// timer that is due does not do: the kernel sends its message a moment after it is set, and a
+    /// turn of zero seconds on a busy Mac is over before.)
     #[test]
     fn asking_for_the_permission_takes_in_what_macos_has_sent_this_process() {
-        use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, CFRunLoopTimerRef};
+        use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext,
+            CFRunLoopSourceCreate, CFRunLoopSourceSignal};
         use std::sync::atomic::{AtomicBool, Ordering};
-        extern "C" fn told(_: CFRunLoopTimerRef, info: *mut c_void) {
-            // SAFETY: `info` is the flag below, alive until the timer is gone.
+        extern "C" fn told(info: *const c_void) {
+            // SAFETY: `info` is the flag below, alive until the source is gone.
             unsafe { &*(info as *const AtomicBool) }.store(true, Ordering::SeqCst);
         }
         let flag = AtomicBool::new(false);
-        let mut context = CFRunLoopTimerContext { version: 0, info: &flag as *const _ as *mut c_void,
-            retain: None, release: None, copyDescription: None };
-        let notice = CFRunLoopTimer::new(0.0, 0.0, 0, 0, told, &mut context);
-        // SAFETY: a constant CoreFoundation exports.
-        let mode = unsafe { kCFRunLoopDefaultMode };
-        CFRunLoop::get_current().add_timer(&notice, mode);
+        let mut context = CFRunLoopSourceContext { version: 0, info: &flag as *const _ as *mut c_void, retain: None,
+            release: None, copyDescription: None, equal: None, hash: None, schedule: None, cancel: None, perform: told };
+        // SAFETY: documented CoreFoundation calls on a source made here, and a constant it exports.
+        let (notice, mode) = unsafe {
+            let notice = CFRunLoopSource::wrap_under_create_rule(CFRunLoopSourceCreate(std::ptr::null(), 0, &mut context));
+            CFRunLoopSourceSignal(notice.as_concrete_TypeRef());
+            (notice, kCFRunLoopDefaultMode)
+        };
+        CFRunLoop::get_current().add_source(&notice, mode);
         MacBrowser::default().trusted();
-        CFRunLoop::get_current().remove_timer(&notice, mode);
+        CFRunLoop::get_current().remove_source(&notice, mode);
         assert!(flag.load(Ordering::SeqCst), "the notice was never taken in, so a grant would stay unseen");
     }
 
