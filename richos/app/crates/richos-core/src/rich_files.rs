@@ -102,6 +102,26 @@ pub fn list(root: &Path, entity_id: &str, thread_id: &str) -> Vec<Row> {
         .collect()
 }
 
+// A stopped producer has no delivery authority. Rich can still answer a
+// later request in the same chat, without starting a production to read a file.
+fn later_request(root: &Path, entity: &str, thread: &str, turn: &str, stopped: u64) -> bool {
+    let Some(folder) = root.parent() else { return false };
+    let Ok(file) = std::fs::File::open(folder.join("conversation-ledger.jsonl")) else { return false };
+    let mut current = None;
+    for line in io::BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("PromptReceived") && !line.contains("TurnReplayed") { continue }
+        let Ok(row) = serde_json::from_str::<Value>(&line) else { continue };
+        if row["event"] == "PromptReceived" && row["entity_id"] == entity && row["thread_id"] == thread
+            && matches!(row["source"].as_str(), Some("text" | "jam"))
+            && row["at"].as_u64().is_some_and(|at| at > stopped) && row["text"].is_string() {
+            current = row["turn_id"].as_str().map(str::to_owned);
+        } else if row["event"] == "TurnReplayed" && current.is_some() && row["turn_id"].as_str() == current.as_deref() {
+            current = row["by_turn_id"].as_str().map(str::to_owned);
+        }
+    }
+    current.as_deref() == Some(turn)
+}
+
 /// Write down one file for a turn. The path must be absolute and name a regular file that is
 /// there now; a symbolic link is refused, because the card would open whatever it points at
 /// later. Returns the row, or the existing one when this file is already on this turn.
@@ -124,6 +144,8 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
         return Err("That is a folder or a special file. Attach one regular file at a time.".into());
     }
     let canonical = std::fs::canonicalize(given).map_err(|e| format!("I could not resolve that path: {e}."))?;
+    let mut production_lock = None;
+    let mut stopped = None;
     // A project belongs to the conversation that supplied its private material.
     // Open the actual file without consulting the team's working notes.
     if let Ok(receipts) = root.join("work-receipts").canonicalize() {
@@ -133,18 +155,34 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
             let partition = format!("{:x}", Sha256::digest(identity));
             let mut parts = relative.iter();
             let owner = parts.next();
-            if parts.next().is_some_and(|p| p.to_string_lossy().starts_with("place-")) {
+            if let Some(project) = parts.next().and_then(|p| p.to_str()).and_then(|p| p.strip_prefix("place-")) {
                 if owner != Some(std::ffi::OsStr::new(&partition)) {
                     return Err("This project belongs to another conversation.".into());
                 }
+                if parts.any(|part| part.to_string_lossy().starts_with('.')) {
+                    return Err("Choose a finished file outside the project records.".into());
+                }
+                // Project paths belong to one assignment. A retry can arrive on
+                // a new turn after restart or through the other teammate.
+                production_lock = Some(crate::work_status::lock_receipts(root, entity_id, thread_id)?);
+                let jobs = crate::assignment::read_all(root, entity_id, thread_id).map_err(|e| e.to_string())?;
+                stopped = jobs.iter().find(|job|
+                    format!("{:x}", Sha256::digest(job.obligation_id.as_bytes())) == project)
+                    .and_then(|job| job.user_stop_requested_at_ms);
                 std::fs::File::open(&canonical).map_err(|e| format!("Could not open the project file: {e}"))?;
             }
         }
     }
     let canonical = canonical.to_string_lossy().into_owned();
     let id = attachment_id(thread_id, turn_id, &canonical);
-    if let Some(existing) = all(root).into_iter().find(|row| row.id == id) {
+    if let Some(existing) = all(root).into_iter().find(|row| row.id == id || (production_lock.is_some()
+        && row.entity_id == entity_id && row.thread_id == thread_id && row.path == canonical)) {
         return Ok(existing);
+    }
+    if let Some(at) = stopped {
+        if asker != "front_desk" || !later_request(root, entity_id, thread_id, turn_id, at) {
+            return Err("This project was stopped. Only Rich answering a new user request can show saved files.".into());
+        }
     }
     let name = Path::new(&canonical)
         .file_name()
@@ -168,6 +206,7 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
     // One `write` of one line in append mode: two attachments at once cannot interleave.
     let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| e.to_string())?;
     out.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    if production_lock.is_some() { out.sync_data().map_err(|e| e.to_string())?; }
     Ok(row)
 }
 
@@ -395,8 +434,12 @@ pub fn call(scope_path: &Path, name: &str, args: Value) -> Result<Value, String>
     // A background job's file belongs to its job, the way its question does.
     let turn = s.obligation_id.as_deref().unwrap_or(&s.turn_id);
     let row = attach(&s.root, &s.entity_id, &s.thread_id, turn, &s.asker, path)?;
-    Ok(json!({"attached": true, "id": row.id, "name": row.name,
-        "shown": "The user sees this file as a card under your reply and can open it."}))
+    let shown = if row.turn_id == turn {
+        "The user sees this file as a card under your reply and can open it."
+    } else {
+        "This project file already has a card in this chat. The original card was kept."
+    };
+    Ok(json!({"attached": true, "id": row.id, "name": row.name, "shown":shown}))
 }
 
 pub fn run_stdio(scope_path: &Path) -> io::Result<()> {
@@ -512,7 +555,54 @@ mod tests {
         assert!(attach_to("b").is_err());
         std::fs::write(&file, "Keep the shelves.").unwrap();
         assert!(attach_to("other").is_err());
-        assert!(attach_to("b").is_ok());
+        let first = attach_to("b").unwrap();
+        let second = attach(root, "a", "b", "recovery", "front_desk", file.to_str().unwrap()).unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(list(root,"a","b").len(),1);
+        assert_eq!(now(&locate(root, "b", &first.id).unwrap()), Now::Here { bytes: 17 });
+        let private = folder.join(".richplace");
+        std::fs::create_dir(&private).unwrap();
+        let note = private.join("checkpoint.json");
+        std::fs::write(&note, "{}").unwrap();
+        assert!(attach(root,"a","b","other","stu",note.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_stopped_production_cannot_deliver_late_cards() {
+        use sha2::{Digest, Sha256};
+        let dir = Dir::new("stopped");
+        let root = &dir.0.join("engine-state");
+        let row = crate::assignment::register(root, &crate::assignment::Registration {
+            entity_id:"depot".into(), thread_id:"thread-one".into(), obligation_id:"saved-job".into(),
+            title:"Design a home".into(), instruction_ledger_ref:"ledger:thread-one:turn".into(),
+            instruction_sha256:"a".repeat(64), repositories:vec![], needs_screen:false,
+        }).unwrap();
+        let folder = root.join("work-receipts").join(format!("{:x}", Sha256::digest(br#"["depot","thread-one"]"#)))
+            .join(format!("place-{:x}", Sha256::digest(b"saved-job")));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Views.zip");
+        std::fs::write(&file, "a collection").unwrap();
+        let photo = folder.join("Picture.png");
+        std::fs::write(&photo, "preview").unwrap();
+        let deliver = |turn: &str, who: &str, path: &Path| attach(root, "depot", "thread-one", turn, who, path.to_str().unwrap());
+        let original = deliver("before", "stu", &photo).unwrap();
+        let stopped = crate::assignment::record_user_stop(root,"depot","thread-one",&row.id).unwrap()
+            .user_stop_requested_at_ms.unwrap();
+        assert_eq!(deliver("after", "front_desk", &photo).unwrap().id, original.id);
+        let result = attach(root, "depot","thread-one","late","front_desk",file.to_str().unwrap());
+        assert!(result.unwrap_err().contains("stopped"));
+        let prompt = |turn: &str, at: u64, thread: &str| json!({"event":"PromptReceived","entity_id":"depot",
+            "thread_id":thread,"turn_id":turn,"at":at,"source":"text","text":"Show the pictures saved so far."});
+        std::fs::write(dir.0.join("conversation-ledger.jsonl"), format!("{}\n{}\n{}\n",
+            prompt("old", stopped-1, "thread-one"), prompt("other", stopped+1, "thread-two"),
+            prompt("show", stopped+2, "thread-one"))).unwrap();
+        for turn in ["old", "other", "late"] {
+            assert!(deliver(turn, "front_desk", &file).is_err());
+        }
+        assert!(deliver("show", "stu", &file).is_err());
+        assert_eq!(all(root).len(), 1);
+        assert!(deliver("show", "front_desk", &file).is_ok());
+        assert_eq!(all(root).len(), 2);
     }
 
     #[test]

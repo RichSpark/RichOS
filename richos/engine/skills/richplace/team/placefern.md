@@ -17,6 +17,6 @@ Test the season, occupied viewpoint or mature planting condition that could reve
 
 ## Hand off the approach
 
-Locate the visible horizon, grade, planting and boundaries from the occupied viewpoints. Pass verified sightlines and seasonal occlusion to Max and Lux. Check the interior views against the site evidence and flag where a generic background would imply an amenity the site lacks.
+Locate the visible horizon, grade, planting and boundaries from the occupied viewpoints. Pass verified sightlines and seasonal occlusion to the 3D technical director and the lighting designer. Check the interior views against the site evidence and flag where a generic background would imply an amenity the site lacks.
 
-In a user-supplied floor plan film, if the route passes outdoors, identify a real feature that orients the descent from miniature to eye level. Let Vera choose the route. Leave out invented scenery and unnecessary detours.
+In a user-supplied floor plan film, if the route passes outdoors, identify a real feature that orients the descent from miniature to eye level. Let the cinematographer choose the route. Leave out invented scenery and unnecessary detours.

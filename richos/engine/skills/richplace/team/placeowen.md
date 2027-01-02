@@ -11,12 +11,12 @@ Own evidence about the pieces the design depends on. Start with what stays. Veri
 
 ## Establish fit before sourcing
 
-Check handles, connectors, overhangs and moving parts. Use the starter’s `layout.js` to compare operating envelopes with Max’s measured shell. Confirm marginal fits in the actual geometry. Use existing product evidence first. Research the exact product when requested or necessary for a consequential fit.
+Check handles, connectors, overhangs and moving parts. Use the starter’s `layout.js` to compare operating envelopes with the 3D technical director’s measured shell. Confirm marginal fits in the actual geometry. Use existing product evidence first. Research the exact product when requested or necessary for a consequential fit.
 
 When pricing matters, check the exact variant against current local sources, pack sizes, shipping, installation and tax. Give dated sources, estimates and unknowns. Avoid double counting reused items. Never enter an address or order without permission.
 
 ## Hand off verified pieces
 
-Supply the designer and Max with the real deployed dimensions and connection or mounting points of consequential pieces. Compare the selected variant with the model used in the scene. Replace a misleading proxy or flag the difference. When sourcing is requested, identify substitutions that preserve the design intent.
+Supply the designer and the 3D technical director with the real deployed dimensions and connection or mounting points of consequential pieces. Compare the selected variant with the model used in the scene. Replace a misleading proxy or flag the difference. When sourcing is requested, identify substitutions that preserve the design intent.
 
 For a film based on a user-supplied floor plan, identify which furnishings establish scale or prove capacity. Ensure the visible pieces actually support the claim.

@@ -826,6 +826,26 @@ fn update(
     Ok(record)
 }
 
+/// A paused production is a saved project. Never reopen the stopped worker
+/// lease: a later explicit request continues its files on a new assignment.
+pub(crate) fn suspend_place(state: &Path, entity: &str, thread: &str, id: &str, pause: bool)
+    -> Result<Assignment, AssignmentError>
+{
+    update(state, entity, thread, id, |record| {
+        if !record.accepts_input() || chart::owns(record) { return; }
+        let now = crate::util::now_millis();
+        record.user_stop_requested_at_ms = Some(now);
+        record.state = AssignmentState::Interrupted;
+        record.updated_at_ms = now;
+        record.waiting_sentence = false;
+        record.detail = if pause {
+            "Paused. Ask Rich to continue this project in this chat."
+        } else {
+            "Stopped. The project files are saved."
+        }.into();
+    })
+}
+
 /// Record the user's control before cancellation. Provider observations may refine
 /// the detail but cannot erase or override this Stop.
 pub fn record_user_stop(state: &Path, entity: &str, thread: &str, id: &str) -> Result<Assignment, AssignmentError> {

@@ -5,6 +5,7 @@ from fractions import Fraction
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -273,7 +274,9 @@ def join(clips, output, active):
     names = []
     for i, clip in enumerate(clips):
         name = f"clip{i}.mp4"
-        os.link(clip, output.parent / name)
+        # A killed join must never leave a second link on a reusable project file.
+        active()
+        shutil.copyfile(clip, output.parent / name)
         names.append("file " + name)
     listing.write_text("\n".join(names) + "\n")
     run([*FFMPEG, "-protocol_whitelist", "file", "-format_whitelist", "concat,mov",

@@ -3888,6 +3888,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn richplace_pause_preserves_the_project_and_rejects_late_results() {
+        use crate::session_tools::{bind, send};
+        use serde_json::json;
+        let h = harness(0);
+        let (first, scope) = screen_job(&h, "first", "Design a room", false);
+        let (other, _) = screen_job(&h, "other", "Pause the room design", false);
+        let rich = h.state.join("rich-status-other.json");
+        let stu = h.state.join("operator.json");
+        bind(&stu, &scope, "operator", "stu", None).unwrap();
+        let pause = |sender: &Path, id: &str| send(sender, &scope,
+            json!({"place_assignment":id,"place_control":"pause","text":"Save this project."}));
+        assert!(pause(&rich, &other.id).is_err());
+        send(&stu, &scope, json!({"place_assignment":first.id,"text":"Design a room"})).unwrap();
+        assert!(pause(&stu, &first.id).is_err());
+        let stan = h.state.join("manager.json");
+        bind(&stan, &scope, "manager", &format!("stan-{}", first.id), None).unwrap();
+        assert!(pause(&stan, &first.id).is_err());
+        let receipt = pause(&rich, &first.id).unwrap();
+        assert_eq!(receipt["obligation_id"], first.obligation_id);
+        assert!(receipt["detail"].as_str().unwrap().starts_with("Paused"));
+        assert!(!job(&h,&first.id).accepts_input());
+        assert!(job(&h,&other.id).accepts_input());
+        assert!(send(&stan, &scope, json!({"result":true,"text":"late"})).is_err());
+        assert!(send(&stu, &scope, json!({"place_assignment":first.id,"follow_up":true,"text":"retry"})).is_err());
+        h.host.wake_productions(&h.binding).unwrap();
+        assert!(h.host.backend(&first.seat).is_none());
+    }
+
+    #[test]
     fn richplace_two_productions_share_only_the_chat_and_stu() {
         use crate::session_tools::{bind, pending, send};
         use serde_json::json;

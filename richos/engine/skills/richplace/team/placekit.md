@@ -19,4 +19,4 @@ Test approach, transfer, working height, glare, movement and return under simult
 
 Test the integrated model with the actual equipment and use states. Show the lead where reach, support, clearance or transfer fails and which adjustment fixes it. Retest the revised arrangement for the same person and for anyone sharing the space.
 
-For a film based on a supplied floor plan, compare the eye-level experience with the working model. Flag a move that conceals a blocked route or implies an impossible reach. A camera’s passage alone cannot establish human access.
+For a film based on a user-supplied floor plan, compare the eye-level experience with the working model. Flag a move that conceals a blocked route or implies an impossible reach. A camera’s passage alone cannot establish human access.

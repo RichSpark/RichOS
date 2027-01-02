@@ -213,6 +213,7 @@ pub fn send(scope_path: &Path, scope: &StatusToolScope, args:Value) -> Result<Va
     struct SendArgs {
         text: String,
         place_assignment: Option<String>,
+        place_control: Option<String>,
         #[serde(default)] follow_up: bool,
         #[serde(default)] result: bool,
     }
@@ -220,6 +221,31 @@ pub fn send(scope_path: &Path, scope: &StatusToolScope, args:Value) -> Result<Va
     if args.text.trim().is_empty() || args.text.len()>128*1024 {return Err("Message must contain 1–131072 bytes".into())}
     let sender:Session=serde_json::from_slice(&std::fs::read(scope_path.with_extension("session.json")).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     if sender.entity_id!=scope.entity_id || sender.thread_id!=scope.thread_id {return Err("Message scope changed".into())}
+    if let Some(action) = args.place_control {
+        if sender.role != "rich" || args.follow_up || args.result || !matches!(action.as_str(), "pause" | "stop") {
+            return Err("Only Rich can pause or stop a production at the user's request".into());
+        }
+        let instruction = sender.instruction.ok_or("No user request for this turn")?;
+        crate::work_host::verified_instruction(&scope.state_root, &scope.entity_id, &scope.thread_id,
+            &instruction.ledger_ref, &instruction.sha256)?;
+        let id = args.place_assignment.as_deref().ok_or("Select the user's current RichPlace assignment")?;
+        let role = format!("stan-{id}");
+        production_id(&role).ok_or("Invalid production")?;
+        if !inbox(scope, &role)?.metadata().is_ok_and(|meta| meta.len() > 0) {
+            return Err("No RichPlace production for that assignment".into());
+        }
+        let row = crate::assignment::suspend_place(&scope.state_root, &scope.entity_id, &scope.thread_id,
+            id, action == "pause").map_err(|e| e.to_string())?;
+        let at = row.user_stop_requested_at_ms.ok_or("The production already ended")?;
+        // The same inbox watcher shuts down Stan on the durable user stop.
+        // No follow-up to Stan can start this assignment again.
+        observe_user_stop(scope, id, &row.obligation_id, at)?;
+        crate::questions::Store::new(&scope.state_root).close(
+            &scope.entity_id, &scope.thread_id, Some(&row.obligation_id), &row.detail, false,
+        )?;
+        crate::question_work::discard(&scope.state_root, &scope.entity_id, &scope.thread_id, &row.obligation_id)?;
+        return Ok(json!({"saved":true,"assignment_id":id,"obligation_id":row.obligation_id,"detail":row.detail}));
+    }
     if args.place_assignment.is_some() || production_id(&sender.role).is_some() {
         let (id, from, returning) = match (sender.role.as_str(), args.place_assignment.as_deref()) {
             ("stu", Some(id)) if !args.result => (id, if args.follow_up { "stu-update" } else { "stu" }, false),

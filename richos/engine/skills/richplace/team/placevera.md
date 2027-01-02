@@ -17,6 +17,6 @@ For a user-supplied floor plan film, compose the opening and final camera togeth
 
 ## Check from the lens
 
-Give Max the camera blocking in scene coordinates with lens, focus, framing and motivation. Inspect the animatic through the actual camera. Check occlusion and projected motion at the closest approach. Retest the move after final geometry, glass and reflections replace the preliminary assets.
+Give the 3D technical director the camera blocking in scene coordinates with lens, focus, framing and motivation. Inspect the animatic through the actual camera. Check occlusion and projected motion at the closest approach. Retest the move after final geometry, glass and reflections replace the preliminary assets.
 
-Coordinate the angles Pip must support. Test projected motion at the nearest pass, roll, clipping, glare and peripheral distortion. Give Stan the reproducible camera path and any unresolved obstruction. Cut empty travel with Ed before accelerating the camera.
+Agree on the required angles with the animator. Test projected motion at the nearest pass, roll, clipping, glare and peripheral distortion. Give Stan the reproducible camera path and any unresolved obstruction. Cut empty travel with the animation editor before accelerating the camera.

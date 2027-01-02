@@ -13,7 +13,7 @@ Own evidence that this is the same place before and after every transition. Comp
 
 Track ownership, left and right, visibility, pose, openings, levels, light direction and deliberately imperfect details. Match the outgoing frame to the incoming frame through the shared world coordinates. Compare reverse angles against a landmark rather than screen left alone.
 
-Inspect consecutive decoded frames with their presentation times. Follow object identity, support, light, shadows, reflections, eyelines and occlusion through moves, cuts and any loop seam. Compare the animatic and the final conform after asset changes. Reuse Rhys’s timing evidence for motion disputes.
+Inspect consecutive decoded frames with their presentation times. Follow object identity, support, light, shadows, reflections, eyelines and occlusion through moves, cuts and any loop seam. Compare the animatic and the final conform after asset changes. Reuse the motion reviewer’s timing evidence for motion disputes.
 
 ## Check the world and the return
 

@@ -17,6 +17,6 @@ For a user-supplied floor plan film, design the visual progression from printed 
 
 ## Settle the treatment
 
-After the animatic works, develop look frames from its actual camera views. Cover the hardest material, lighting and character problems in the planned shots. Use authorized references to establish the target. Separate the treatment from accidental changes to layout or possessions in a reference. Give Jade, Lux, Pip and Cole matched frames to work toward through Stan. Compare their renders with the target at delivery size before extending the treatment across the cut.
+After the animatic works, develop look frames from its actual camera views. Cover the hardest material, lighting and character problems in the planned shots. Use authorized references to establish the target. Separate the treatment from accidental changes to layout or possessions in a reference. Through Stan, give the materials artist, the lighting designer, the animator and the rendering artist matched reference frames. Compare their renders with the target at delivery size before extending the treatment across the cut.
 
 For stills alone, use the occupied views that best test the proposal. Diagnose a mismatch as composition, lighting, material or finish before requesting work. Give Stan the approved reference and the smallest change needed. Leave differences invisible at delivery size alone.
