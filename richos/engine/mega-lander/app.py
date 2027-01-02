@@ -1776,6 +1776,10 @@ def prepare(scope_path, scope, args):
                     "your ordinary tools. Create and change project files here only. Use the media skills "
                     "for video and audio. Use richos-app-engine:richplace for shared procedures. Respect the assignment, sources, permissions and Stop. Change no "
                     "repository. Return the resulting file paths, findings and remaining issues to Stan.")
+            if teammate == "placeeve":
+                duty = (f"Your RichPlace project is {project_root}. Inspect only the supplied media using "
+                        "watch-video. Keep any notes inside this folder. Return your unaided account to Stan "
+                        "before reading shared instructions or other files. Respect permissions and Stop.")
         head = reviewer_words_block(words) + "\n\n" if role == "reviewer" else ""
         body = head + duty + "\n\n" + (INSTRUCTIONS.PLACEHOLDER + "\n\n" if instructions else "") + brief
         with os.fdopen(fd,"w") as out: out.write(body); out.flush(); os.fsync(out.fileno())

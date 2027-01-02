@@ -341,6 +341,12 @@ class DesktopWork(unittest.TestCase):
         self.finish_fixture_worker("closure", "Reference matches.")
         for row in (maker, checker, repair, review):
             self.assertTrue(self.record_of(row)["consult_answer"]["answered"])
+        dispatch("placeeve", "fresh-viewer", "View cut.mp4 and describe what you see.")
+        first = self.delivered_prompts["fresh-viewer"]
+        self.assertIn("unaided", first)
+        for hint in ("richos-app-engine:richplace", "DIRECTION.md", "replay"):
+            self.assertNotIn(hint, first)
+        self.finish_fixture_worker("fresh-viewer", "I saw a place.")
         seat = "stu-thread:thread-a"
         self.scope.update(seat=seat, binding=self.bind_seat(seat, "return", audience="rich", session="stu"))
         self.scope_path.write_text(json.dumps(self.scope))
