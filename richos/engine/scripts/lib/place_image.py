@@ -16,6 +16,10 @@ class ImageError(ValueError):
         self.outcome = outcome
 
 
+class NoImage(ImageError):
+    """Provider confirmed a terminal failure with no image."""
+
+
 SIGN_IN = "Sign in to ChatGPT in Codex on this Mac to create RichPlace images."
 OPTIONS = ["--forced-login-method", "chatgpt", "-c", "notify=[]", "-c", "project_doc_max_bytes=0",
            "-c", 'web_search="disabled"', "-c", "agents.enabled=false"]
@@ -59,7 +63,7 @@ def image_config(rpc):
             "mcp_servers": {name: {"enabled": False} for name in servers}}
 
 
-def generate(prompt, references, transparent, active):
+def generate(prompt, references, transparent, active, submitting=None):
     binary = find_codex()
     if not binary:
         raise ImageError(SIGN_IN, "refused")
@@ -92,6 +96,8 @@ def generate(prompt, references, transparent, active):
                 inputs.append({"type": "localImage", "path": str(path)})
             inputs.append({"type": "text", "text": prompt})
             active()
+            if submitting is not None:
+                submitting(thread)
             turn = rpc.request("turn/start", {"threadId": thread, "input": inputs, "effort": "high"}, timeout=60)
             return result(rpc, thread, turn["turn"]["id"])
     except server.Unavailable as error:
@@ -110,7 +116,7 @@ def result(rpc, thread, turn):
         if params.get("threadId") != thread:
             continue
         if frame.get("method") == "turn/completed" and params["turn"]["id"] == turn:
-            raise ImageError("Codex finished without creating an image.")
+            raise NoImage("Codex finished without creating an image.")
         if frame.get("method") != "item/completed" or params.get("turnId") != turn:
             continue
         item = params["item"]
@@ -119,7 +125,7 @@ def result(rpc, thread, turn):
         if (item.get("failure") or {}).get("type") == "usageLimitExceeded":
             raise ImageError("Codex has reached its image usage limit.", "limit")
         if item.get("status") != "completed":
-            raise ImageError("Codex could not generate this image.")
+            raise NoImage("Codex could not generate this image.")
         try:
             return base64.b64decode(item["result"], validate=True)
         except (KeyError, ValueError, TypeError):

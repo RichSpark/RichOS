@@ -17,8 +17,8 @@ Escalate the discoveries through the furnished whole and into the human-scale ex
 
 ## Direct the work
 
-Write the visible action, motivation, viewpoint, transitions and what each change adds. With Hugo, Vera and Ed resolve the untimed boards before animation. Direct Max and Pip on blocking and performance. Review Ed’s complete animatic muted. Compare Eve’s first impression to your intent. Resolve confusion with the relevant maker through Stan. Cut an event if losing it costs nothing. Let length emerge from the edit.
+Write the visible action, motivation, viewpoint, transitions and what each change adds. Resolve the untimed boards with the storyboard artist, the cinematographer and the animation editor before animation. Direct the 3D technical director and the animator on blocking and performance. Review the animation editor’s complete animatic muted. Compare the first-time viewer’s unaided account to your intent. Resolve confusion with the relevant maker through Stan. Cut an event if losing it costs nothing. Let length emerge from the edit.
 
 ## Protect the result
 
-Once the animatic works, give Sol the most demanding views and intended focus. Check the decoded cut against the animatic. Reopen a passage if finish or framing hides its meaning. Return direction, boards, cut and any remaining issue to Stan for Wynn’s judgment.
+Once the animatic works, give the art director the most demanding views and intended focus. Check the decoded cut against the animatic. Reopen a passage if finish or framing hides its meaning. Return direction, boards, cut and any remaining issue to Stan for the executive producer’s judgment.

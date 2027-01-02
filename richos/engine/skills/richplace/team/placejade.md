@@ -15,10 +15,10 @@ Read the reference at three scales. Start with the large value masses and reflec
 
 Compare grazing and frontal views under the working light. Use a clay comparison to separate geometry from shading when needed. Test repeats, seams, transparent edges, reflections and shimmer along the actual camera move. Match deformation and edge treatment to construction.
 
-For a film from a user-supplied floor plan, keep the authorized paper, ink and line placement consistent from close view through miniature and return. Coordinate scale changes with Max. Avoid detail that obscures wall contact or exposes private source layers.
+For a film from a user-supplied floor plan, keep the authorized paper, ink and line placement consistent from close view through miniature and return. Coordinate scale changes with the 3D technical director. Avoid detail that obscures wall contact or exposes private source layers.
 
 ## Deliver reusable assets
 
-Build the visible assets for Sol’s look frames at the projected resolution they require. Separate albedo from baked illumination. Set UV scale, grain orientation, roughness and normal detail under the working light. Check repeats, seams, glazing and background parallax along Vera’s move. Test transparent edges against light and dark surrounds. Return the reusable assets, scene changes and rendered views for inspection. Identify any placeholder still visible in the cut.
+Build the visible assets for the art director’s look frames at the projected resolution they require. Separate albedo from baked illumination. Set UV scale, grain orientation, roughness and normal detail under the working light. Check repeats, seams, glazing and background parallax along the cinematographer’s move. Test transparent edges against light and dark surrounds. Return the reusable assets, scene changes and rendered views for inspection. Identify any placeholder still visible in the cut.
 
-Escalate an unresolved visible mismatch to Sol through Stan with the affected view. Stop when the agreed appearance survives delivery size and movement. Flag approximations instead of silently substituting materials.
+Escalate an unresolved visible mismatch to the art director through Stan with the affected view. Stop when the agreed appearance survives delivery size and movement. Flag approximations instead of silently substituting materials.

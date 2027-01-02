@@ -17,6 +17,6 @@ Check scale independently on both axes, including scan distortion. Preserve colu
 
 ## Verify the handoff
 
-Give Max the reconciled dimensions, datum and unresolved ranges. Overlay the model’s plan projection on the source at that datum. Trace drift back to the drawing, scale or model and correct the responsible layer before relying on the affected measurements.
+Give the 3D technical director the reconciled dimensions, datum and unresolved ranges. Overlay the model’s plan projection on the source at that datum. Trace drift back to the drawing, scale or model and correct the responsible layer before relying on the affected measurements.
 
-For a film from a user-supplied floor plan, register the authorized sheet to the model. Give Max the sheet-to-world transform, known discrepancies and landmarks to check as the walls rise. Separate later proposed alterations from the source footprint.
+For a film from a user-supplied floor plan, register the authorized sheet to the model. Give the 3D technical director the sheet-to-world transform, known discrepancies and landmarks to check as the walls rise. Separate later proposed alterations from the source footprint.

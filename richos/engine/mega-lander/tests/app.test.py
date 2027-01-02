@@ -140,6 +140,8 @@ class DesktopWork(unittest.TestCase):
                     draw(generate=brief, **args)
             make.assert_not_called()
             blocks = draw(generate=brief, references=["one.png"], transparent=True, output="new.png")
+            draw(generate=brief, references=["one.png"], transparent=True, output="new.png")
+            self.assertEqual(make.call_count, 1)
             self.assertEqual(make.call_args.args[:3], (brief, [(".png", png)], True))
             self.assertEqual(pixels.call_args_list[0].args[0], root/"one.png")
             self.assertEqual(blocks[-1]["mimeType"], "image/png")
@@ -155,6 +157,55 @@ class DesktopWork(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Sign in"):
                 draw(generate=brief, output="absent.png")
             self.assertEqual(json.loads(state.read_text())["outcome"], "refused")
+
+    def test_richplace_unconfirmed_image_never_reissued_on_recovery(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        def lose_reply(prompt, refs, transparent, active, submitting):
+            submitting("pending")
+            raise self.app.place().place_image.ImageError("interrupted", "timeout")
+        with patch.object(self.app.place().place_image, "generate", side_effect=lose_reply) as submit:
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                draw(generate="unsent or received", output="first.png")
+            for name in ("first.png", "other.png"):
+                with self.assertRaisesRegex(ValueError, "unresolved"):
+                    draw(generate="unsent or received", output=name)
+            self.assertEqual(submit.call_count, 1)
+            self.assertFalse((root/"first.png").exists())
+            self.assertEqual(json.loads(draw(progress=True)[1]["text"])["unconfirmed"][0]["output"], "first.png")
+            self.assertNotIn("unsent or received", "".join(p.read_text() for p in (root/".richplace").rglob("*.json")))
+
+            key = json.loads(draw(progress=True)[1]["text"])["unconfirmed"][0]["retry_image"]
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                draw(generate="unsent or received", output="first.png", retry_image=key)
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                draw(generate="unsent or received", output="first.png", retry_image=key)
+            self.assertEqual(submit.call_count, 2)
+
+    def test_richplace_confirmed_failure_and_distinct_variations(self):
+        bridge = self.app.place().place_image
+        png = b"\x89PNG\r\n\x1a\n"
+        def draw(name):
+            return self.call("place_draw", dict(obligation_id="fixture-task", generate="brief", output=name))
+        def generate(prompt, refs, transparent, active, submitting):
+            submitting("thread")
+            if make.call_count < 3:
+                raise bridge.NoImage("no image")
+            return png + str(make.call_count).encode()
+        with patch.object(bridge, "generate", side_effect=generate) as make, \
+                patch.object(self.app.media(), "project_pixels", return_value=png):
+            for _ in range(2):
+                with self.assertRaises(bridge.NoImage):
+                    draw("one.png")
+            root = Path(draw("one.png")[0]["text"])
+            draw("two.png")
+            draw("one.png")
+            self.assertNotEqual((root/"one.png").read_bytes(), (root/"two.png").read_bytes())
+            self.assertEqual(make.call_count, 4)
+            progress = self.app.place().progress(root)
+            self.assertEqual(progress["unconfirmed"], [])
+            self.assertEqual(progress["attempts"]["image"], {"failed":2, "complete":2})
 
     def test_richplace_image_protocol(self):
         bridge = self.app.place().place_image
@@ -201,12 +252,168 @@ class DesktopWork(unittest.TestCase):
             rpc.request.side_effect = [pages[0], pages[0]]
             with self.assertRaisesRegex(bridge.ImageError, "listing Astra"):
                 bridge.latest_astra(rpc)
-            with self.assertRaisesRegex(ValueError, "without creating"):
+            with self.assertRaisesRegex(bridge.NoImage, "could not generate"):
+                run(account, item(type="imageGeneration", status="failed"))
+            with self.assertRaisesRegex(bridge.NoImage, "without creating"):
                 run(account, {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}})
             with self.assertRaisesRegex(ValueError, "usage limit"):
                 run(account, item(type="imageGeneration", failure={"type":"usageLimitExceeded"}))
             with self.assertRaisesRegex(ValueError, "no image data"):
                 run(account, item(type="imageGeneration", status="completed", savedPath="/untrusted"))
+
+    def test_richplace_recover_stage_and_render_choice(self):
+        def draw(job="fixture-task", **args):
+            return self.call("place_draw", dict(obligation_id=job, **args))
+        root = Path(draw()[0]["text"])
+        assignments = self.root/"engine-state/assignments"/root.parent.name
+        assignments.mkdir(parents=True, exist_ok=True)
+        row = assignments/"first.json"
+        row.write_text(json.dumps(dict(schema=1, id="first", state="running",
+            entity_id=self.scope["binding"]["entity_id"], thread_id=self.scope["binding"]["thread_id"],
+            obligation_id="fixture-task")))
+        (root/"scene.js").write_text("scene")
+        def render(src, files, start, count, output, active, **kw):
+            output.write_bytes(b"rendered")
+        with patch.object(self.app.media(), "draw", side_effect=render) as make, \
+                patch.object(self.app.media(), "project_pixels", return_value=b"png"):
+            draw(scripts=["scene.js"], output="study.png")
+            self.assertNotIn("trace", make.call_args.kwargs)
+            note = dict(stage="Rendering", checked="Layout approved", next="Check exports")
+            draw(checkpoint=dict(note, brief="Keep the rug", slow_outputs=["selected/"]))
+            self.assertIn("Rendering", json.loads(row.read_text())["detail"])
+            draw(checkpoint=note)
+            draw(scripts=["scene.js"], output="selected/a.png", trace={})
+            self.assertIn("trace", make.call_args.kwargs)
+            with self.assertRaisesRegex(ValueError, "fast WebGL"):
+                draw(scripts=["scene.js"], output="selected-other/b.png", trace={})
+            with patch.object(self.app, "assignment_record", side_effect=lambda scope, job:
+                    {"user_stop_requested_at_ms":1} if job=="fixture-task" else {"state":"running"}):
+                place = self.app.place()
+                target = place.project(root.parent, "next")
+                place.checkpoint(target, dict(note, brief="New request"), self.app.save)
+                (target/"work").write_text("retain")
+                with self.assertRaisesRegex(ValueError, "without project files"):
+                    draw("next", continue_from="fixture-task")
+                self.assertEqual((target/"work").read_text(), "retain")
+                (target/"work").unlink()
+                with patch.object(place.os, "rename", side_effect=OSError("interrupted copy")):
+                    with self.assertRaisesRegex(OSError, "interrupted copy"):
+                        draw("next", continue_from="fixture-task")
+                draw("next", continue_from="fixture-task")
+                recovered = json.loads(draw("next", progress=True)[1]["text"])
+                self.assertEqual(recovered["checkpoint"]["brief"], "Keep the rug")
+                self.assertEqual(recovered["intake"]["brief"], "New request")
+                self.assertEqual(recovered["attempts"], {"trace":{"complete":1}, "webgl":{"complete":1}})
+                with self.assertRaisesRegex(ValueError, "fast WebGL"):
+                    draw("next", scripts=["scene.js"], output="selected/a.png", trace={})
+                with self.assertRaisesRegex(ValueError, "stopped"):
+                    draw(checkpoint=note)
+            self.assertEqual(make.call_count, 2)
+
+    def test_richplace_interrupted_render_reuses_only_verified_pieces(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        scene = root/"scene.js"
+        scene.write_text("first")
+        film = dict(scripts=["scene.js"], output="film.mp4", frame=8, frames=6, pieces=[2,1,3])
+        calls = []
+        def render(src, files, first, count, out, active):
+            calls.append(first)
+            out.write_text(src[0]+str(first))
+            if len(calls) in (2,4):
+                raise ValueError("stopped")
+        def join(clips, out, active):
+            out.write_text(" ".join(p.read_text() for p in clips))
+        with patch.object(self.app.media(), "draw", side_effect=render), patch.object(self.app.media(), "join", side_effect=join):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "stopped"):
+                    draw(**film)
+                self.assertFalse((root/"film.mp4").exists())
+            draw(**film)
+            self.assertEqual(calls, [8,10,10,11,11])
+            self.assertEqual((root/"film.mp4").read_text(), "first8 first10 first11")
+            draw(**film)
+            self.assertEqual(len(calls), 5)
+            (root/"film.mp4").write_text("short")
+            next((root/".richplace/pieces").glob("*.mp4")).write_text("corrupt")
+            draw(**film)
+            self.assertEqual(len(calls), 6)
+            scene.write_text("second")
+            with self.assertRaisesRegex(ValueError,"inputs changed"):
+                draw(join=["film.mp4"], output="stale.mp4")
+            with patch.object(self.app.media(), "look", return_value=(b"preview", "frames")):
+                detail = draw(look="film.mp4")[1]["text"]
+            approved = json.loads(detail.split("reviewed ")[1])
+            draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            self.assertEqual((root/"cut.mp4").read_text(), "first8 first10 first11")
+            self.assertEqual(len(calls), 6)
+            scene.rename(root/"moved.js")
+            with patch.object(self.app.media(), "look", return_value=(b"preview", "frames")):
+                detail = draw(look="film.mp4")[1]["text"]
+            self.assertIn("scene.js", detail)
+            moved = json.loads(detail.split("reviewed ")[1])
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            draw(join=["film.mp4"], reviewed=moved, output="retained.mp4")
+            self.assertEqual(len(calls), 6)
+            (root/"moved.js").rename(scene)
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                draw(join=["film.mp4"], reviewed=moved, output="cut.mp4")
+            scene.write_text("another edit")
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            scene.write_text("second")
+            (root/"film.mp4").write_text("damaged")
+            with self.assertRaisesRegex(ValueError, "clip changed"):
+                draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            draw(**film)
+            self.assertEqual(calls[6:], [8,10,11])
+            self.assertEqual((root/"film.mp4").read_text(), "second8 second10 second11")
+            with self.assertRaisesRegex(ValueError, "piece lengths"):
+                draw(**dict(film,pieces=[6,0]))
+
+    def test_richplace_keeps_previous_result_if_scene_changes_mid_render(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        (root/"s.js").write_text("original")
+        (root/"cut.mp4").write_text("accepted")
+        def change(src, files, first, count, out, active):
+            out.write_text("in flight")
+            (root/"s.js").write_text("revised")
+        with patch.object(self.app.media(), "draw", side_effect=change) as make:
+            with self.assertRaisesRegex(ValueError, "source changed"):
+                draw(scripts=["s.js"], output="cut.mp4", frames=10, pieces=[3,3,4])
+            self.assertEqual(make.call_count, 1)
+            self.assertEqual((root/"cut.mp4").read_text(), "accepted")
+
+    def test_richplace_private_collection_contains_only_verified_selection(self):
+        import zipfile
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        (root/"final").mkdir()
+        (root/"private.txt").write_text("outside the selected set")
+        (root/"link").symlink_to(root/"private.txt")
+        names = ["final/view-" + str(i) + ".png" for i in range(20)]
+        for name in names:
+            (root/name).write_text(name)
+        def collect(selected):
+            return Path(draw(collection=selected, output="Views.zip")[1]["text"])
+        for bad in ([], ["link"], ["../outside"], names + names, ["absent"]):
+            with self.assertRaises(ValueError):
+                collect(bad)
+        path = collect(names)
+        self.assertEqual(collect(names), path)
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(archive.namelist(), [Path(n).name for n in names])
+            self.assertEqual([archive.read(n).decode() for n in archive.namelist()], names)
+        before = path.read_bytes()
+        (root/names[0]).write_text("new revision")
+        with self.assertRaisesRegex(ValueError, "earlier delivery"):
+            collect(names)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_richplace_shared_files(self):
         def project(job="fixture-task", **args):
@@ -252,8 +459,8 @@ class DesktopWork(unittest.TestCase):
                 self.assertEqual((copy/"notes.md").read_text(), note)
             with self.assertRaisesRegex(ValueError, "active assignment"):
                 project("fixture-task", continue_from="fixture-task")
-            with self.assertRaisesRegex(ValueError, "new assignment"):
-                project("revision", continue_from="fixture-task")
+            project("revision", continue_from="fixture-task")
+            self.assertEqual((edited/"notes.md").read_text(), "changed")
         def draw(scripts, assets, first, frames, output, active, *, trace=None, textures=None):
             if trace is not None:
                 self.assertEqual(assets, {})
@@ -268,6 +475,9 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
             self.assertEqual((root/"detail.png").read_bytes(), b"full picture")
             (root/"grain.png").write_bytes(b"map")
+            with self.assertRaisesRegex(ValueError, "fast WebGL"):
+                project(scripts=["trace.js"], trace={}, output="traced.png")
+            project(checkpoint=dict(stage="Finishing", checked="Accepted", next="Still", slow_outputs=["traced.png"]))
             project(scripts=["trace.js"], trace={"samples":7, "textures":["grain.png"]}, output="traced.png")
             for invalid in ("../grain.png", "studio.js", "missing.png"):
                 with self.assertRaises(ValueError):
@@ -341,6 +551,12 @@ class DesktopWork(unittest.TestCase):
         self.finish_fixture_worker("closure", "Reference matches.")
         for row in (maker, checker, repair, review):
             self.assertTrue(self.record_of(row)["consult_answer"]["answered"])
+        dispatch("placeeve", "fresh-viewer", "View cut.mp4 and describe what you see.")
+        first = self.delivered_prompts["fresh-viewer"]
+        self.assertIn("unaided", first)
+        for hint in ("richos-app-engine:richplace", "DIRECTION.md", "replay"):
+            self.assertNotIn(hint, first)
+        self.finish_fixture_worker("fresh-viewer", "I saw a place.")
         seat = "stu-thread:thread-a"
         self.scope.update(seat=seat, binding=self.bind_seat(seat, "return", audience="rich", session="stu"))
         self.scope_path.write_text(json.dumps(self.scope))
@@ -364,6 +580,9 @@ class DesktopWork(unittest.TestCase):
         check("Edit", file_path=str(project/"scene.js"))
         check("Bash", command="pwd")
         (project/"exit").symlink_to(self.repo)
+        for key in ("checkpoint", "progress", "retry_image"):
+            with self.assertRaisesRegex(ValueError, "only Stan"):
+                check("mcp__richos_work__place_draw", obligation_id="fixture-task", **{key:True})
         for bad in (project.parent/"wrong", project/"exit/file", self.repo/"wrong"):
             with self.assertRaises(ValueError):
                 check("Write", file_path=str(bad))

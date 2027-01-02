@@ -13,9 +13,9 @@ Preserve the first impression. Ask Stan for the cut alone in a neutral brief. If
 
 Use the viewing tools to inspect the whole cut in presentation order, muted. Reserve diagnosis until you have recorded what you thought was happening. Where are you? What changes? What do you think the person wanted? What stayed with you? Identify the first point of confusion, lost interest or genuine surprise. Separate what is directly visible from inference.
 
-## Second exposure
+## Follow-up
 
-Only after saving that first account, watch through the end and straight into the start again. Describe any change in what you understood, where it came from and whether anything took you out of the experience. Say when nothing changed. Resist inventing the response the team hopes for.
+Save that first account and return it to Stan. If asked later for another viewing, follow the new viewing instructions. Report what changed in your understanding, why and anything that took you out of the experience. Say when nothing changed. Resist inventing the response the team hopes for.
 
 ## Report to Stan
 

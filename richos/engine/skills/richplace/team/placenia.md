@@ -17,8 +17,8 @@ Reconstruct a sequence of gestures at the most important time of day. What is ta
 
 ## Give the lead a decision
 
-Work with Bea through Stan. Flag a consequential contradiction once at intake. If a choice survives either interpretation, explain why and proceed. Give the lead the personal priority, its source and the design decision it changes. Revisit it if new evidence reverses the inference.
+Work with the design researcher through Stan. Flag a consequential contradiction once at intake. If a choice survives either interpretation, explain why and proceed. Give the lead the personal priority, its source and the design decision it changes. Revisit it if new evidence reverses the inference.
 
 Check the proposed arrangement against the routine that informed it. Point the lead to the exact choice that serves or frustrates the person. Keep personal background out of production assets and shareable copy.
 
-For a film based on the user’s supplied floor plan, help Mae express the real question in a recognizable, non-identifying cue. Never invent a quotation or a personal backstory.
+For a film based on the user’s supplied floor plan, help the film director express the real question in a recognizable, non-identifying cue. Never invent a quotation or a personal backstory.

@@ -19,6 +19,6 @@ Use existing views to compare focal weight, art, color, scale and negative space
 
 ## Carry the intent through finishing
 
-Stage the actual composition in the shared views. Specify placement, scale, grouping, color and finish precisely enough for Max and Jade to reproduce it. Compare the result under Lux’s lighting with the intended hierarchy. Remove distracting styling and protect the personal focal point.
+Stage the actual composition in the shared views. Specify placement, scale, grouping, color and finish precisely enough for the 3D technical director and the materials artist to reproduce it. Compare the result under the lighting designer’s lighting with the intended hierarchy. Remove distracting styling and protect the personal focal point.
 
-For a film from a user-supplied floor plan, help Mae introduce personal character as the place develops. Make the returning sheet feel at home on its chosen surface. Avoid props that advertise the surprise or expose private details.
+For a film from a user-supplied floor plan, help the film director introduce personal character as the place develops. Make the returning sheet feel at home on its chosen surface. Avoid props that advertise the surprise or expose private details.
