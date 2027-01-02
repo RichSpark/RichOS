@@ -176,6 +176,37 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(json.loads(draw(progress=True)[1]["text"])["unconfirmed"][0]["output"], "first.png")
             self.assertNotIn("unsent or received", "".join(p.read_text() for p in (root/".richplace").rglob("*.json")))
 
+            key = json.loads(draw(progress=True)[1]["text"])["unconfirmed"][0]["retry_image"]
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                draw(generate="unsent or received", output="first.png", retry_image=key)
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                draw(generate="unsent or received", output="first.png", retry_image=key)
+            self.assertEqual(submit.call_count, 2)
+
+    def test_richplace_confirmed_failure_and_distinct_variations(self):
+        bridge = self.app.place().place_image
+        png = b"\x89PNG\r\n\x1a\n"
+        def draw(name):
+            return self.call("place_draw", dict(obligation_id="fixture-task", generate="brief", output=name))
+        def generate(prompt, refs, transparent, active, submitting):
+            submitting("thread")
+            if make.call_count < 3:
+                raise bridge.NoImage("no image")
+            return png + str(make.call_count).encode()
+        with patch.object(bridge, "generate", side_effect=generate) as make, \
+                patch.object(self.app.media(), "project_pixels", return_value=png):
+            for _ in range(2):
+                with self.assertRaises(bridge.NoImage):
+                    draw("one.png")
+            root = Path(draw("one.png")[0]["text"])
+            draw("two.png")
+            draw("one.png")
+            self.assertNotEqual((root/"one.png").read_bytes(), (root/"two.png").read_bytes())
+            self.assertEqual(make.call_count, 4)
+            progress = self.app.place().progress(root)
+            self.assertEqual(progress["unconfirmed"], [])
+            self.assertEqual(progress["attempts"]["image"], {"failed":2, "complete":2})
+
     def test_richplace_image_protocol(self):
         bridge = self.app.place().place_image
         with patch.object(bridge, "find_codex", return_value="fixture"), patch.object(bridge.server, "client") as client:
@@ -221,7 +252,9 @@ class DesktopWork(unittest.TestCase):
             rpc.request.side_effect = [pages[0], pages[0]]
             with self.assertRaisesRegex(bridge.ImageError, "listing Astra"):
                 bridge.latest_astra(rpc)
-            with self.assertRaisesRegex(ValueError, "without creating"):
+            with self.assertRaisesRegex(bridge.NoImage, "could not generate"):
+                run(account, item(type="imageGeneration", status="failed"))
+            with self.assertRaisesRegex(bridge.NoImage, "without creating"):
                 run(account, {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}})
             with self.assertRaisesRegex(ValueError, "usage limit"):
                 run(account, item(type="imageGeneration", failure={"type":"usageLimitExceeded"}))
@@ -510,7 +543,7 @@ class DesktopWork(unittest.TestCase):
         check("Edit", file_path=str(project/"scene.js"))
         check("Bash", command="pwd")
         (project/"exit").symlink_to(self.repo)
-        for key in ("checkpoint", "progress"):
+        for key in ("checkpoint", "progress", "retry_image"):
             with self.assertRaisesRegex(ValueError, "only Stan"):
                 check("mcp__richos_work__place_draw", obligation_id="fixture-task", **{key:True})
         for bad in (project.parent/"wrong", project/"exit/file", self.repo/"wrong"):

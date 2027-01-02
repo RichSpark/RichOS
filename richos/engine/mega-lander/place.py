@@ -195,8 +195,13 @@ def progress(root):
         counts = summary["attempts"].setdefault(event["method"], {})
         outcome = event["outcome"]
         counts[outcome] = counts.get(outcome, 0) + 1
-        if outcome in ("started", "uncertain"):
+        if event["method"] != "image" and outcome in ("started", "uncertain"):
             summary["unconfirmed"].append({key:event[key] for key in ("method","output","at_ms")})
+    for path in record(root, "images/index").parent.glob("*.json"):
+        pending = read_record(root, "images/" + path.stem)
+        if not pending.get("sha"):
+            summary["unconfirmed"].append(dict(method="image", output=pending["output"],
+                                                retry_image=pending["attempt"]))
     return summary
 
 
@@ -205,13 +210,13 @@ def attempt(root, method, output, save):
     import uuid
     name = "attempts/" + uuid.uuid4().hex
     start = time.monotonic()
-    data = dict(method=method, output=output, at_ms=int(time.time()*1000), outcome="started")
+    data = dict(attempt=name.split("/")[-1], method=method, output=output, at_ms=int(time.time()*1000), outcome="started")
     persist(root, name, data, save)
     try:
         yield data
     except Exception as error:
         data["outcome"] = "stopped" if "stopped" in str(error) else "failed"
-        if method == "image":
+        if method == "image" and not isinstance(error, place_image.NoImage):
             outcome = getattr(error, "outcome", "uncertain")
             data["outcome"] = outcome if outcome in ("refused", "limit") else "uncertain"
         raise
@@ -238,7 +243,7 @@ def generate(root, args, media, active, save):
     names = args.get("references", [])
     if (not isinstance(prompt, str) or not prompt.strip() or not isinstance(transparent, bool)
             or not isinstance(names, list) or not all(isinstance(n, str) for n in names)
-            or set(args) - {"obligation_id", "generate", "references", "transparent", "output"}):
+            or set(args) - {"obligation_id", "generate", "references", "transparent", "output", "retry_image"}):
         raise ValueError("give the image brief, optional project references and a new PNG output")
     out = local(root, args.get("output", ""))
     if out.suffix.lower() != ".png":
@@ -254,28 +259,29 @@ def generate(root, args, media, active, save):
     identity = digest(json.dumps([prompt, transparent, [hashlib.sha256(b).hexdigest() for _,b in refs]]))
     key = "images/" + identity
     with writing(root, ".richplace/" + key + ".json", active):
-        receipt = read_record(root, key)
-        if receipt:
-            if receipt.get("sha"):
-                existing = local(root, receipt["output"])
-                if existing.is_file() and fingerprint(existing) == receipt["sha"]:
-                    if existing != out and not out.exists():
-                        write(out, existing.read_bytes(), active)
-                    if out.is_file() and fingerprint(out) == receipt["sha"]:
-                        return [{"type":"text", "text":str(out)}, image(media.project_pixels(out, active, preview=True))]
-            raise ValueError("Previous image request unresolved. Check " + receipt["output"] +
-                             " and the saved attempt with Stan. Do not resubmit.")
+        # A new destination requests a distinct variation. Only an exact
+        # replay can reuse a checked result. Pending work spans destinations.
+        completed = "pictures/" + digest(identity + str(out.relative_to(root)))
         if out.exists():
+            if read_record(root, completed).get("sha") == fingerprint(out):
+                return [{"type":"text", "text":str(out)}, image(media.project_pixels(out, active, preview=True))]
             raise ValueError("use a new PNG name for this image")
+        pending = read_record(root, key)
+        if pending and args.get("retry_image") != pending["attempt"]:
+            raise ValueError("Previous image request unresolved. Check " + pending["output"] +
+                             " and the saved attempt with Stan before any retry.")
+        if not pending and "retry_image" in args:
+            raise ValueError("That image attempt is no longer pending.")
         out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        def submitting(thread):
-            persist(root, key, {"output":args["output"], "thread":thread}, save)
-        with attempt(root, "image", args["output"], save):
+        with attempt(root, "image", args["output"], save) as event:
+            def submitting(thread):
+                persist(root, key, dict(output=args["output"], thread=thread, attempt=event["attempt"]), save)
             try:
                 data = place_image.generate(prompt, refs, transparent, active, submitting)
             except place_image.ImageError as error:
-                if error.outcome in ("refused", "limit"):
-                    record(root, key).unlink(missing_ok=True)
+                if isinstance(error, place_image.NoImage) or error.outcome in ("refused", "limit"):
+                    if read_record(root, key).get("attempt") == event["attempt"]:
+                        record(root, key).unlink()
                 raise
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError("Codex returned no PNG")
@@ -286,7 +292,8 @@ def generate(root, args, media, active, save):
                 active()
                 # Never replace another maker's file if it appeared during generation.
                 os.link(temp.name, local(root, args["output"]))
-            persist(root, key, dict(output=args["output"], sha=hashlib.sha256(data).hexdigest()), save)
+            persist(root, completed, dict(sha=hashlib.sha256(data).hexdigest()), save)
+            record(root, key).unlink(missing_ok=True)
     return [{"type":"text", "text":str(out)}, image(preview)]
 
 
@@ -561,6 +568,7 @@ DRAW = {"name":"place_draw",
             "progress":{"type":"boolean","description":"Read the saved checkpoint, tool counts and outstanding attempts. Reconcile with inspect before retrying."},
             "continue_from":{"type":"string", "description":"For Stan. On a user request to revise or resume, copy a finished, failed or stopped project from this conversation into the empty new assignment before dispatch."},
             "generate":{"type":"string", "description":"Visual brief sent to OpenAI through Codex. Give a fresh PNG output."},
+            "retry_image":{"type":"string","description":"Stan only. After reconciliation use the pending attempt ID from progress to authorize one replacement for an uncertain image request."},
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},

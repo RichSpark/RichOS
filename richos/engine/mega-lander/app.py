@@ -2146,7 +2146,7 @@ def worker_context(scope, payload):
         if browser_reader(payload.get("tool_name")):
             return None
         if payload.get("tool_name") == "mcp__richos_work__place_draw":
-            if {"checkpoint", "continue_from", "progress"}.intersection(payload.get("tool_input", {})):
+            if {"checkpoint", "continue_from", "progress", "retry_image"}.intersection(payload.get("tool_input", {})):
                 raise ValueError("only Stan can manage project decisions and recovery")
             if place().job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
                 raise ValueError("open only this assignment's project")
