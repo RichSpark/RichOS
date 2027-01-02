@@ -61,6 +61,11 @@ WHAT IT DOES, in the guest, never on the host's screen (CEO ruling 65):
           then RichCleaner, opened with the real mouse from the navigation bar while it records, its
           window in front for eight seconds, back to RichOS, Stop, saved. The file is kept. Its
           frame of the tool's window stands beside the guest's screen of that moment (windows-*.jpg).
+  cleaner (not run unless named; after seed) one recording with RichCleaner's window in front, each look
+          held still: as it opens, in the dark, zoomed and in full screen. The window in the
+          file's frame must be the window's page as the guest's screen shows it, whole, not stretched
+          and with nothing under it, and the pointer must stand on the spot where the mouse rests.
+          Both stand side by side in cleaner-*.jpg, the screen at the left.
   meter   (not run unless named) round 95: in a chat, Microphone On, one frame of the choices in
           the light theme and one in the dark (meter-light, meter-dark); the colors beside
           Microphone are read from each frame's pixels and must be the unlit and the lit bar's.
@@ -115,7 +120,8 @@ home_video = load('home_video_walk', 'home-video-walk.py')
 standard = home_video.standard
 StepFailed = home_video.StepFailed
 
-STEPS = ['seed', 'button', 'record', 'still', 'meter', 'richfiles', 'remember', 'navbar', 'windows']
+STEPS = ['seed', 'button', 'record', 'still', 'meter', 'richfiles', 'remember', 'navbar', 'windows', 'cleaner']
+ARROW = ((0, 0), (0, 17.2), (4.4, 13.3), (7.3, 19.9), (10, 18.7), (7.1, 12.2), (12.6, 12.2))  # ui/home-video.js, paintPointer
 NAME = r'RichOS-\d{4}-\d\d-\d\d-at-\d\d\.\d\d\.\d\d\.mp4'
 
 
@@ -534,6 +540,110 @@ class Walk(home_video.Walk):
             frame.unlink()
         self.launch_with_tone('after the recordings of the two windows')  # RichCleaner's window is gone for the next step
         return result
+
+    def cleaner(self):
+        self.appearance(False)
+        self.launch_with_tone("for the recording of RichCleaner's window")
+        self.to_the_conversation()
+        behind = self.node('--role', 'AXWebArea')
+        self.choose('Off', 'Shown')
+        self.press('--title', 'Start recording', '--role', 'AXButton')
+        self.until(self.recording, 20, 'the button beside the settings button never became Stop')
+        began = time.monotonic()
+        button = self.node('--id', 'nr-cleaner')
+        self.real_click(button) if button else self.under_the_dots('RichCleaner')
+        # With its window in front the app pictures it ten times a second and a busy guest's app may
+        # not say in time where anything is, so from here the window server and the mouse are used.
+        opened = self.until(lambda: (w := self.front_window()) and w['w'] < behind['w'] and w, 30, "RichCleaner's window did not open")
+
+        def full_screen():  # and out of it again
+            guest(self.vm, 'osascript -e ' + shlex.quote('tell application "System Events" to keystroke "f" using {control down, command down}'))
+
+        looks = []
+        for name, change in (('light', None), ('dark', lambda: self.appearance(True)),
+                             ('zoomed', lambda: self.pointer('%d,%d' % (opened['x'] + 300, opened['y'] + 14), '--double', '--as-is')),
+                             ('full-screen', full_screen)):
+            if change:
+                change()
+            time.sleep(4)
+            window = self.front_window()
+            bar = 0 if name == 'full-screen' else 28
+            page = {'x': window['x'], 'y': window['y'] + bar, 'w': window['w'], 'h': window['h'] - bar}
+            at = [page['x'] + page['w'] - 35, page['y'] + 26]  # the middle of its settings button
+            self.pointer('%d,%d' % tuple(at), '--as-is', hover=True)
+            time.sleep(2)
+            moment = time.monotonic() - began
+            frame = self.shot('cleaner-' + name)
+            looks.append({'look': name, 'at': (moment + time.monotonic() - began) / 2, 'frame': frame, 'page': page, 'pointer': at})
+            time.sleep(2)
+        sizes = [(look['page']['w'], look['page']['h']) for look in looks]
+        if len(set(sizes)) != 3:
+            raise StepFailed('the window did not take three sizes: ' + str(sizes))
+        full_screen()
+        time.sleep(4)
+        guest(self.vm, 'open -a ' + shlex.quote(self.payload + '/RichOS.app'))
+        self.until(lambda: self.node('--id', 'video-anywhere-stop'), 60, 'RichOS did not come back to the front')
+        time.sleep(1)
+        self.press('--id', 'video-anywhere-stop')
+        self.until(lambda: self.button('Save video'), 90, 'the sheet has no video to save')
+        result = self.save('cleaner', keep=True)
+        self.press('--title', 'Done', '--role', 'AXButton')
+        self.appearance(False)
+        if not result['read_back']['video']:
+            raise StepFailed('no picture in the file: ' + json.dumps(result['read_back']))
+        result['looks'] = [self.window_in_the_film(self.out / result['video'], look, behind) for look in looks]
+        wrong = [look for look in result['looks'] if look['apart'] > 6 or look['pointer_off'] is None or max(map(abs, look['pointer_off'])) > 4]
+        if wrong:
+            raise StepFailed('the window in the video is not the window on the screen: ' + json.dumps(wrong))
+        return result
+
+    def front_window(self):
+        """Where the window in front is, from the window server: the app itself is not asked."""
+        said = guest(self.vm, 'osascript -l JavaScript -e ' + shlex.quote(
+            "ObjC.import('CoreGraphics'); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))"
+            ".filter(w => w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0).map(w => w.kCGWindowBounds))"))
+        windows = json.loads(said)
+        return {k: round(windows[0][v]) for k, v in (('x', 'X'), ('y', 'Y'), ('w', 'Width'), ('h', 'Height'))} if windows else None
+
+    def window_in_the_film(self, video, look, behind):
+        """The window in the video's frame of that moment against its page on the guest's screen: where
+        `paintWindowPicture` (ui/video-anywhere.js) puts a picture of that page, how far the two are
+        apart there (as in `pairs`), and how far the drawn pointer is from where the mouse rested."""
+        from PIL import Image, ImageChops, ImageDraw, ImageStat
+        page = look['page']
+        still = self.out / ('cleaner-%s-file.png' % look['look'])
+        code, _, err = home_video.host(['ffmpeg', '-v', 'error', '-y', '-ss', '%.2f' % look['at'], '-i', video, '-frames:v', '1', still])
+        if code or not still.exists():
+            raise StepFailed('no frame of %s: %s' % (look['look'], err[-300:]))
+        film = Image.open(still).convert('RGB')
+        still.unlink()
+        k = film.width / behind['w']
+        wide = min(960, behind['w'] * 0.9, behind['h'] * 0.9 * page['w'] / page['h'])
+        high = wide * page['h'] / page['w']
+        left, top = (behind['w'] - wide) / 2, (behind['h'] - high) / 2
+        drawn = film.crop([round(v * k) for v in (left, top, left + wide, top + high)])
+        # a frame taken with the guest's own screen at one pixel a point (run-walk.py's display)
+        shown = Image.open(self.out / look['frame']).convert('RGB').crop((page['x'], page['y'], page['x'] + page['w'], page['y'] + page['h'])).resize(drawn.size)
+        apart = ImageChops.difference(shown, drawn)
+        # The screen's picture has no pointer. The app's arrow is drawn into it at every place around
+        # the mouse's, and where it then is most like the film is where the film has it.
+        scale = drawn.width / page['w']
+        x, y = (look['pointer'][0] - page['x']) * scale, (look['pointer'][1] - page['y']) * scale
+        around = [round(v) for v in (x - 45, y - 45, x + 45, y + 45)]
+        plain, filmed = shown.crop(around), drawn.crop(around)
+        def unlike(at=None):
+            guess = plain.copy()
+            if at:
+                ImageDraw.Draw(guess).polygon([(at[0] + px * 1.2 * k, at[1] + py * 1.2 * k) for px, py in ARROW], fill='#0b0b0c', outline='#ffffff')
+            return sum(ImageStat.Stat(ImageChops.difference(guess, filmed)).sum)
+        best, off = min((unlike((x - around[0] + dx, y - around[1] + dy)), (dx, dy)) for dx in range(-32, 33) for dy in range(-32, 33))
+        both = Image.new('RGB', (shown.width * 2 + 12, shown.height + 60), (255, 0, 255))
+        both.paste(shown, (0, 0))
+        # with the film's own ground around the window, so a strip under it would be seen
+        both.paste(film.crop([round(left * k), round(top * k), round((left + wide) * k), round((top + high) * k) + 60]), (shown.width + 12, 0))
+        both.save(self.out / ('cleaner-%s.jpg' % look['look']), quality=90)
+        return {**look, 'at': round(look['at'], 2), 'apart': round(sum(ImageStat.Stat(apart).mean) / 3, 2), 'pair': 'cleaner-%s.jpg' % look['look'],
+                'pointer_off': off if best < unlike() * 0.8 else None}
 
     def pairs(self, video, moments, web):
         """The window's picture at each moment and the file's frame of that moment, side by side, and
