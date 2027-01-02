@@ -1,12 +1,10 @@
 package dev.richos.android.platform
 
 import android.Manifest
-import android.app.ActivityOptions
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.window.SplashScreen
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.messaging.RemoteMessage
 import dev.richos.android.core.Action
@@ -233,20 +231,6 @@ class NotificationsTest {
 
     /** The reply notifications, without the group's summary. */
     private fun replies() = posted().filter { it.flags and android.app.Notification.FLAG_GROUP_SUMMARY == 0 }
-
-    @Test
-    fun `a cold tap on a reply or its group requests the system icon`() {
-        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        Replies.post(app, "Reply", null, "reply")
-        assertEquals(2, posted().size)
-        // Let the SDK name the option in the bundle.
-        val icon = ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_ICON).toBundle()
-        val solid = ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR).toBundle()
-        val key = icon.keySet().single { icon.getInt(it) != solid.getInt(it) }
-        for (note in posted()) {
-            assertEquals(icon.getInt(key), shadowOf(note.contentIntent).options?.getInt(key, -1))
-        }
-    }
 
     /**
      * Urban's 2026-09-24 audit G5 (§4.3): the replies are one app-owned group whose summary (the

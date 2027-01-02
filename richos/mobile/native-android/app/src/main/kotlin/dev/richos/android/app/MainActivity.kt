@@ -127,6 +127,8 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         val store = richStore
+        val replyTap = savedInstanceState == null &&
+            NotificationTaps.handle(intent, store, (application as RichApplication).appScope) != null
         prewarmSpeckle()
         setContent {
             val state by store.states.collectAsStateWithLifecycle()
@@ -205,7 +207,9 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 }
-            } else if (refusal != null) {
+            } else if (refusal != null || (replyTap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) {
+                // The shade can launch with a plain window even when the theme requests an icon.
+                // Let that transition finish while we read the chat, as in 1.0.1.
                 AppRoot(null, theme, problem = refusal)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 // Keep Android's own splash and icon mask until the local screen or read error
@@ -245,8 +249,6 @@ class MainActivity : ComponentActivity() {
         ReadReplies.follow(this, store.states) { read ->
             store.dispatch(dev.richos.android.core.Action.SeenReply(read.threadId, read.replyIds.last()))
         }
-        // A tapped reply notification opens that reply (platform/NotificationTaps.kt).
-        if (savedInstanceState == null) NotificationTaps.handle(intent, store, (application as RichApplication).appScope)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -133,16 +133,20 @@ class LaunchWindowTest {
 
     @Test fun `a read error also releases the system launch window`() = checkLaunch(failed = true)
 
-    private fun checkLaunch(failed: Boolean) {
+    @Test fun `a reply tap can draw while the saved chat is loading`() = checkLaunch(failed = false, reply = true)
+
+    private fun checkLaunch(failed: Boolean, reply: Boolean = false) {
         val app = ApplicationProvider.getApplicationContext<RichApplication>()
         val store = AppStore(app.appScope)
         org.robolectric.util.ReflectionHelpers.setField(app, "store\$delegate", lazyOf(store))
-        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val intent = android.content.Intent(app, MainActivity::class.java)
+        if (reply) dev.richos.android.platform.NotificationTarget(null, "b".repeat(64), "c".repeat(64)).into(intent)
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java, intent).setup()
         try {
             val view = controller.get().window.decorView
             compose.waitForIdle()
             // dispatchOnPreDraw returns true when the framework must cancel drawing this frame.
-            assertTrue("Android must keep its own splash during the read", view.viewTreeObserver.dispatchOnPreDraw())
+            assertEquals("Only hold the launcher splash during the read", !reply, view.viewTreeObserver.dispatchOnPreDraw())
             if (failed) {
                 store.open { throw java.io.IOException("Could not read saved chats") }
             } else {

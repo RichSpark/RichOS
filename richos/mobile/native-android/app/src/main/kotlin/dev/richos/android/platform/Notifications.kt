@@ -1,7 +1,6 @@
 package dev.richos.android.platform
 
 import android.Manifest
-import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,7 +14,6 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
-import android.window.SplashScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -476,7 +474,7 @@ object Replies {
         val id = collapse?.hashCode() ?: 0
         // The words ride on the tap only when they are the reply's (not the generic line), so it can open on them.
         val open = openIntent(context, target?.copy(text = text.takeIf { it != NotificationPreview.GENERIC }))
-        val tap = open?.let { replyTap(context, id, it) }
+        val tap = open?.let { PendingIntent.getActivity(context, id, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
         val state = (context.applicationContext as? RichApplication)?.store?.states?.value
         val company = if (state != null && state.notifications.previews && text != NotificationPreview.GENERIC) {
             val chat = target?.threadId(state)
@@ -515,14 +513,6 @@ object Replies {
         return if (id == SUMMARY_ID) id + 1 else id
     }
 
-    /** Some phones use a plain background for shade launches even with the theme preference. */
-    private fun replyTap(context: Context, id: Int, intent: Intent): PendingIntent {
-        val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_ICON).toBundle()
-        } else null
-        return PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT, options)
-    }
-
     /** What a tap opens: the app, carrying the reply's references when there are any. */
     private fun openIntent(context: Context, target: NotificationTarget?): Intent? =
         context.packageManager.getLaunchIntentForPackage(context.packageName)
@@ -532,7 +522,7 @@ object Replies {
     /** The group's summary, whose tap opens [open] (the newest reply still posted). */
     private fun summary(context: Context, text: CharSequence, open: Intent?): Notification {
         // Its own copy of the intent: the reply's pending intent must never share (and so change with) it.
-        val summaryTap = open?.let { replyTap(context, SUMMARY_ID, Intent(it)) }
+        val summaryTap = open?.let { PendingIntent.getActivity(context, SUMMARY_ID, Intent(it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(SMALL_ICON)
             .setColor(ACCENT)
