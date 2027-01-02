@@ -338,6 +338,19 @@ def output_key(root, output):
     return "outputs/" + digest(unicodedata.normalize("NFD", relative.casefold()))
 
 
+def clip_review(root, name, sha):
+    """Bind a review to these exact clip bytes and the current source versions."""
+    saved = read_record(root, output_key(root, name))
+    if not saved:
+        return None
+    if saved["sha"] != sha:
+        raise ValueError("clip changed, check and redraw " + name)
+    current = {n:fingerprint(local(root, n)) for n in saved["inputs"]}
+    if current != saved["inputs"]:
+        return digest(json.dumps([name, sha, current], sort_keys=True))
+    return None
+
+
 def render(root, args, media, active, save, out):
     """Keep finished pieces across retries. Invalidate on input, settings or output changes."""
     join = args.get("join")
@@ -366,12 +379,13 @@ def render(root, args, media, active, save, out):
         return result
 
     hashes = snapshot()
-    if join:
-        for name in join:
-            previous = read_record(root, output_key(root, name))
-            if previous and (previous["sha"] != hashes[name] or any(
-                    fingerprint(local(root, n)) != h for n,h in previous["inputs"].items())):
-                raise ValueError("clip or inputs changed, check and redraw " + name)
+    def check_clips():
+        for name in join or []:
+            active()
+            version = clip_review(root, name, hashes[name])
+            if version and args.get("reviewed", {}).get(name) != version:
+                raise ValueError("inputs changed, use look to review or redraw " + name)
+    check_clips()
     spec = {k:args[k] for k in ("join","scripts","assets","frame","frames","fps","trace","pieces") if k in args}
     signature = digest(json.dumps([spec,hashes], sort_keys=True))
     key = output_key(root, args["output"])
@@ -384,6 +398,7 @@ def render(root, args, media, active, save, out):
         check_method(root, args)
         if snapshot() != hashes:
             raise ValueError("source changed during production, reconcile the affected work before retrying")
+        check_clips()
         data = dict(signature=signature, inputs=hashes, sha=fingerprint(result))
         active()
         os.replace(result, destination)
@@ -533,6 +548,13 @@ def work(root, state, thread, args, media, active, save):
             blocks.append(image(pixels))
         elif path.suffix.lower() == ".mp4":
             pixels, detail = media.look(path, args.get("frame", 0), args.get("frames", 1), active)
+            try:
+                version = clip_review(root, args["look"], fingerprint(path))
+            except (OSError, ValueError):
+                detail += "\nCannot verify this clip against the project. Check the source before assembly."
+            else:
+                if version:
+                    detail += "\nInputs changed. If the footage still matches, join with reviewed " + json.dumps({args["look"]:version})
             blocks.extend(({"type":"text", "text":detail}, image(pixels)))
         else:
             blocks.append(image(media.photo_pixels(path, active), "jpeg"))
@@ -600,5 +622,6 @@ DRAW = {"name":"place_draw",
             "page":{"type":"integer","description":"Page of the imported PDF, starting at 1."},
             "dpi":{"type":"integer","description":"Resolution for rendering the selected PDF page."},
             "trace":{"type":"object", "description":"Omit for fast WebGL (default). Any object requests slower Metal path tracing with trace.js and requires a matching checkpoint approval. Use only for outputs the user explicitly selected for slower rendering. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
+            "reviewed":{**FILES,"description":"For join only. Map clips independently checked after source changes to their review IDs from look."},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}

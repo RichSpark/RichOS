@@ -342,6 +342,19 @@ class DesktopWork(unittest.TestCase):
             scene.write_text("second")
             with self.assertRaisesRegex(ValueError,"inputs changed"):
                 draw(join=["film.mp4"], output="stale.mp4")
+            with patch.object(self.app.media(), "look", return_value=(b"preview", "frames")):
+                detail = draw(look="film.mp4")[1]["text"]
+            approved = json.loads(detail.split("reviewed ")[1])
+            draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            self.assertEqual((root/"cut.mp4").read_text(), "first8 first10 first11")
+            self.assertEqual(len(calls), 6)
+            scene.write_text("another edit")
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            scene.write_text("second")
+            (root/"film.mp4").write_text("damaged")
+            with self.assertRaisesRegex(ValueError, "clip changed"):
+                draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
             draw(**film)
             self.assertEqual(calls[6:], [8,10,11])
             self.assertEqual((root/"film.mp4").read_text(), "second8 second10 second11")
