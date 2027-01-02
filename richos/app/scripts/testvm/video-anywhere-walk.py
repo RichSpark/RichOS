@@ -592,7 +592,7 @@ class Walk(home_video.Walk):
         if not result['read_back']['video']:
             raise StepFailed('no picture in the file: ' + json.dumps(result['read_back']))
         result['looks'] = [self.window_in_the_film(self.out / result['video'], look, behind) for look in looks]
-        wrong = [look for look in result['looks'] if look['apart'] > 6 or look['pointer_off'] is None or max(map(abs, look['pointer_off'])) > 4]
+        wrong = [look for look in result['looks'] if look['apart'] > 6 or abs(look['moved']) > 2 or look['pointer_off'] is None or max(map(abs, look['pointer_off'])) > 4]
         if wrong:
             raise StepFailed('the window in the video is not the window on the screen: ' + json.dumps(wrong))
         return result
@@ -608,7 +608,7 @@ class Walk(home_video.Walk):
     def window_in_the_film(self, video, look, behind):
         """The window in the video's frame of that moment against its page on the guest's screen: where
         `paintWindowPicture` (ui/video-anywhere.js) puts a picture of that page, how far the two are
-        apart there (as in `pairs`), and how far the drawn pointer is from where the mouse rested."""
+        apart there (as in `pairs`), how far up or down it stands, and how far the drawn pointer is from where the mouse rested."""
         from PIL import Image, ImageChops, ImageDraw, ImageStat
         page = look['page']
         still = self.out / ('cleaner-%s-file.png' % look['look'])
@@ -625,6 +625,10 @@ class Walk(home_video.Walk):
         # a frame taken with the guest's own screen at one pixel a point (run-walk.py's display)
         shown = Image.open(self.out / look['frame']).convert('RGB').crop((page['x'], page['y'], page['x'] + page['w'], page['y'] + page['h'])).resize(drawn.size)
         apart = ImageChops.difference(shown, drawn)
+        # The app centers the picture, so a strip at one end of it moves the window the other way.
+        whole = (0, 20, drawn.width, drawn.height - 20)
+        moved = min((sum(ImageStat.Stat(ImageChops.difference(shown.crop(whole), drawn.crop((0, 20 + dy, drawn.width, drawn.height - 20 + dy)))).sum), abs(dy), dy)
+                    for dy in range(-20, 21))[2]
         # The screen's picture has no pointer. The app's arrow is drawn into it at every place around
         # the mouse's, and where it then is most like the film is where the film has it.
         scale = drawn.width / page['w']
@@ -642,7 +646,7 @@ class Walk(home_video.Walk):
         # with the film's own ground around the window, so a strip under it would be seen
         both.paste(film.crop([round(left * k), round(top * k), round((left + wide) * k), round((top + high) * k) + 60]), (shown.width + 12, 0))
         both.save(self.out / ('cleaner-%s.jpg' % look['look']), quality=90)
-        return {**look, 'at': round(look['at'], 2), 'apart': round(sum(ImageStat.Stat(apart).mean) / 3, 2), 'pair': 'cleaner-%s.jpg' % look['look'],
+        return {**look, 'at': round(look['at'], 2), 'apart': round(sum(ImageStat.Stat(apart).mean) / 3, 2), 'moved': moved, 'pair': 'cleaner-%s.jpg' % look['look'],
                 'pointer_off': off if best < unlike() * 0.8 else None}
 
     def pairs(self, video, moments, web):
