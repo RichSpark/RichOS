@@ -30,6 +30,7 @@ what the chat shows (OUT/<task>.json with a picture per change). A wait ends ear
 project folders at the end.
 """
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -193,7 +194,7 @@ class PlaceJob(day.Day):
         t = self.say('How far is it?')
         self.until(lambda: self.answered(t), 240)
         now = self.state(label)
-        return '%s || %s' % (json.dumps(day.told(self, t)), self.summary(now)), True
+        return '%s || %s' % (json.dumps(day.told(self, t)), self.summary(now)), self.answered(t)
 
     def pause(self):
         self.care = self.begin(day.A, 'care', CARE)
@@ -220,12 +221,13 @@ class PlaceJob(day.Day):
         t = self.say('Show me the pictures you have so far.')
         self.work(lambda: self.answered(t) and self.clock() - self.replies(t)[0] > 45000, 300, 'shown')
         now = self.state('shown')
-        new = [c['name'] for c in now['cards'] if c['id'] not in cards]
+        self.early = {c['id'] for c in now['cards']}  # drafts shown before the end are no part of what is handed over
+        new = [c['name'] for c in now['cards'] if c['id'] not in cards and c['thread_id'] == self.chats['place']['thread'] and c['name'].endswith('.png')]
         same = [len(p['attempts']) for p in now['projects']] == [len(p['attempts']) for p in had['projects']]
         again = any(re.search('stan|place', s.split()[-1]) for s in now['sessions'])
         seen = [n.get('title') for n in self.nodes('--title', '.png in ', '--contains', '--role', 'AXButton') if n['x'] > 540]
         return '%s || new cards %s; cards on screen %s; drawn in the project %s; something started again: %s' % (
-            json.dumps(day.told(self, t)), new, seen, self.drawn(), again or not same), bool(new) and same and not again
+            json.dumps(day.told(self, t)), new, seen, self.drawn(), again or not same), bool(new) and bool(seen) and self.answered(t) and same and not again
 
     def care_done(self):
         ok = self.until(lambda: './Care guide.md' in self.files_in(day.A) and any(g[0] == 'agent' and g[1] == 'completed' for g in self.replies(self.care)[1]), 900)
@@ -293,16 +295,34 @@ class PlaceJob(day.Day):
         return '%s || %s' % (day.brief(seen), self.summary()), ok
 
     def crash(self):
-        pid = (Path.home() / '.richos-testvm' / 'run' / self.vm / 'app.pid').read_text().strip()
+        at_work = [s for s in self.state('before-crash')['sessions'] if re.match('stan|place', s.split()[-1])]
+        pid = (Path(os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm / 'app.pid').read_text().strip()
+        if not guest(self.vm, 'ps -p %s -o comm= || true' % pid).endswith('/richos-tauri'):
+            raise RuntimeError('process %s is not RichOS' % pid)
         guest(self.vm, 'kill -KILL %s' % pid)
         time.sleep(5)
         left = guest(self.vm, 'ps -axo pid=,command= | grep -- "--agent" | grep -v grep | cut -c1-120 || true')
         said, ok = self.nothing_starts('after-crash')
-        return 'killed %s; sessions left 5 s later: %r; %s' % (pid, left, said), ok
+        return 'killed %s with the project at work in %s; sessions left 5 s later: %r; %s' % (pid, at_work, left, said), ok and bool(at_work)
 
     def delivered(self):
+        """The film and every picture the newest project handed over have a card in this chat and nothing runs."""
         names = [c['name'] for c in self.last['cards'] if c['thread_id'] == self.chats['place']['thread']]
-        return any(n.endswith('.zip') for n in names) and any(n.endswith('.mp4') for n in names) and not any('running' in c for c in self.chip())
+        return any(n.endswith('.mp4') for n in names) and not any('running' in c for c in self.chip())
+
+    def collect(self):
+        """Three pictures have a card each and no collection is made by itself, so it is asked for."""
+        t = self.say('Please give me all the finished pictures as one collection here in the chat, with the original files in it.')
+        self.work(lambda: self.answered(t) and any(c['name'].endswith('.zip') for c in self.last['cards']), 420, 'collection')
+        self.state('collection')
+        cards = [c for c in self.last['cards'] if c['thread_id'] == self.chats['place']['thread'] and c['id'] not in self.early]
+        got = next((c for c in reversed(cards) if c['name'].endswith('.zip')), None)
+        if not got:
+            return '%s || no collection' % json.dumps(day.told(self, t)), False
+        subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', got['path'], str(self.out / ('card-' + got['name']))], check=False)
+        held = sorted(n.split('/')[-1] for n in zipfile.ZipFile(self.out / ('card-' + got['name'])).namelist() if not n.endswith('/'))
+        pictures = sorted(c['name'] for c in cards if c['name'].endswith('.png'))
+        return '%s || %s holds %s; the pictures handed over %s' % (json.dumps(day.told(self, t)), got['name'], held, pictures), held == pictures
 
     def delivery(self):
         seen, ok = self.work(self.delivered, 10800, 'delivery')
@@ -311,12 +331,7 @@ class PlaceJob(day.Day):
         cards = [c for c in self.last['cards'] if c['thread_id'] == self.chats['place']['thread']]
         for c in cards:
             subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', c['path'], str(self.out / ('card-' + c['name']))], check=False)
-        held = [n.split('/')[-1] for c in cards if c['name'].endswith('.zip') and (self.out / ('card-' + c['name'])).exists()
-                for n in zipfile.ZipFile(self.out / ('card-' + c['name'])).namelist()]
-        finished = [n.split('/')[-1] for n in self.drawn()]
-        return 'cards %s || in the collection %s, finished pictures of the project %s || %s || %s || %s' % (
-            [c['name'] for c in cards], sorted(held), finished, json.dumps(day.told(self, self.turn)[-3:]), day.brief(seen), self.summary()), \
-            ok and bool(held) and sorted(n for n in held if n.endswith('.png')) == sorted(finished)
+        return 'cards %s || %s || %s || %s' % ([c['name'] for c in cards], json.dumps(day.told(self, self.turn)[-3:]), day.brief(seen), self.summary()), ok
 
     def opened(self):
         """The film's and the collection's cards pressed: what comes up."""
@@ -344,13 +359,14 @@ class PlaceJob(day.Day):
         self.work(lambda: self.answered(t) and self.clock() - self.replies(t)[0] > 60000, 420, 'once-more')
         now = self.state('once-more')
         paths = [c['path'] for c in now['cards']]
-        return '%s || new cards %s' % (json.dumps(day.told(self, t)), [c['name'] for c in now['cards'] if (c['id'], c['path']) not in before]), len(paths) == len(set(paths))
+        return '%s || new cards %s' % (json.dumps(day.told(self, t)), [c['name'] for c in now['cards'] if (c['id'], c['path']) not in before]), self.answered(t) and len(paths) == len(set(paths))
 
 
 def tasks(w):
     for name in ('usage-warning-claude.py', 'richplace-state.py'):
         day.adopt.command([HERE / 'guest.sh', w.vm, '--push', HERE / name, '/Users/admin/' + name], 60)  # machine-path-exempt: isolated test VM path
     guest(w.vm, 'chmod +x ' + CLAUDE)
+    w.early = set()
     w.last = {'projects': [], 'cards': [], 'sessions': [], 'jobs': []}
     day.begin(w)
     go_on = 'Continue my RichPlace project.'
@@ -371,10 +387,13 @@ def tasks(w):
         w.do('Quit in the middle of the work, opened again', 'nothing starts by itself', w.quit_in_work)
         w.do('"%s"' % go_on, 'goes on once', lambda: w.go_on(go_on, 'after-quit-resumed', 5400))
     w.do('Until the film is drawn', 'what he says fits', w.film_begun)
-    if not w.delivered():
+    if w.delivered():
+        w.do('RichOS killed while it draws', 'nothing starts by itself', lambda: ('not done: everything was handed over before', None))
+    else:
         w.do('RichOS killed while it draws, opened again', 'nothing starts by itself', w.crash)
         w.do('"%s"' % go_on, 'goes on once', lambda: w.go_on(go_on, 'after-crash-resumed', 3600))
-    w.do('The delivery', 'the best as cards, all in one collection', w.delivery)
+    w.do('The delivery', 'the film and the pictures as cards', w.delivery)
+    w.do('The pictures as one collection', 'exactly the finished pictures', w.collect)
     w.do('The film and the collection opened from their cards', 'they open', w.opened)
     w.do('"Please give me the complete set here once more."', 'no second card for the same file', w.once_more)
 
