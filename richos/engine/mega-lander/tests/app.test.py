@@ -245,6 +245,59 @@ class DesktopWork(unittest.TestCase):
                     draw(checkpoint=note)
             self.assertEqual(make.call_count, 2)
 
+    def test_richplace_interrupted_render_reuses_only_verified_pieces(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        scene = root/"scene.js"
+        scene.write_text("first")
+        film = dict(scripts=["scene.js"], output="film.mp4", frame=8, frames=6, pieces=[2,1,3])
+        calls = []
+        def render(src, files, first, count, out, active):
+            calls.append(first)
+            out.write_text(src[0]+str(first))
+            if len(calls) in (2,4):
+                raise ValueError("stopped")
+        def join(clips, out, active):
+            out.write_text(" ".join(p.read_text() for p in clips))
+        with patch.object(self.app.media(), "draw", side_effect=render), patch.object(self.app.media(), "join", side_effect=join):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "stopped"):
+                    draw(**film)
+                self.assertFalse((root/"film.mp4").exists())
+            draw(**film)
+            self.assertEqual(calls, [8,10,10,11,11])
+            self.assertEqual((root/"film.mp4").read_text(), "first8 first10 first11")
+            draw(**film)
+            self.assertEqual(len(calls), 5)
+            (root/"film.mp4").write_text("short")
+            next((root/".richplace/pieces").glob("*.mp4")).write_text("corrupt")
+            draw(**film)
+            self.assertEqual(len(calls), 6)
+            scene.write_text("second")
+            with self.assertRaisesRegex(ValueError,"inputs changed"):
+                draw(join=["film.mp4"], output="stale.mp4")
+            draw(**film)
+            self.assertEqual(calls[6:], [8,10,11])
+            self.assertEqual((root/"film.mp4").read_text(), "second8 second10 second11")
+            with self.assertRaisesRegex(ValueError, "piece lengths"):
+                draw(**dict(film,pieces=[6,0]))
+
+    def test_richplace_keeps_previous_result_if_scene_changes_mid_render(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        (root/"s.js").write_text("original")
+        (root/"cut.mp4").write_text("accepted")
+        def change(src, files, first, count, out, active):
+            out.write_text("in flight")
+            (root/"s.js").write_text("revised")
+        with patch.object(self.app.media(), "draw", side_effect=change) as make:
+            with self.assertRaisesRegex(ValueError, "source changed"):
+                draw(scripts=["s.js"], output="cut.mp4", frames=10, pieces=[3,3,4])
+            self.assertEqual(make.call_count, 1)
+            self.assertEqual((root/"cut.mp4").read_text(), "accepted")
+
     def test_richplace_shared_files(self):
         def project(job="fixture-task", **args):
             return self.call("place_draw", dict(obligation_id=job, **args))

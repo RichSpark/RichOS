@@ -264,6 +264,119 @@ def generate(root, args, media, active):
     return [{"type":"text", "text":str(out)}, image(preview)]
 
 
+def fingerprint(path):
+    if not path.is_file():
+        raise ValueError("missing project input: " + path.name)
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def output_key(root, output):
+    relative = str(local(root, output).relative_to(root))
+    return "outputs/" + digest(unicodedata.normalize("NFD", relative.casefold()))
+
+
+def render(root, args, media, active, save, out):
+    """Keep finished pieces across retries. Invalidate on input, settings or output changes."""
+    join = args.get("join")
+    if join:
+        names = join
+    else:
+        names = list(dict.fromkeys(media.asset_names(args.get("assets", []))))
+    textures = args.get("trace", {}).get("textures", [])
+    if not isinstance(textures, list) or not all(isinstance(n, str) for n in textures):
+        raise ValueError("trace.textures takes project file names")
+    inputs = list(dict.fromkeys([*args.get("scripts", []), *names, *textures]))
+    if out in (local(root, name) for name in inputs):
+        raise ValueError("keep the source separate from the output")
+    first, count = args.get("frame", 0), args.get("frames", 1)
+    pieces = args.get("pieces")
+    if pieces is not None and (join or out.suffix.lower() != ".mp4" or not isinstance(pieces, list)
+            or not pieces or any(type(n) is not int or n <= 0 for n in pieces)
+            or type(count) is not int or sum(pieces) != count or count > 180 * media.frame_rate(args.get("fps", 24))):
+        raise ValueError("use positive piece lengths adding up to the film frame count within three minutes")
+
+    def snapshot():
+        result = {}
+        for name in inputs:
+            active()
+            result[name] = fingerprint(local(root, name))
+        return result
+
+    hashes = snapshot()
+    if join:
+        for name in join:
+            previous = read_record(root, output_key(root, name))
+            if previous and (previous["sha"] != hashes[name] or any(
+                    fingerprint(local(root, n)) != h for n,h in previous["inputs"].items())):
+                raise ValueError("clip or inputs changed, check and redraw " + name)
+    spec = {k:args[k] for k in ("join","scripts","assets","frame","frames","fps","trace","pieces") if k in args}
+    signature = digest(json.dumps([spec,hashes], sort_keys=True))
+    key = output_key(root, args["output"])
+    saved = read_record(root, key)
+    if saved.get("signature") == signature and out.is_file() and saved["sha"] == fingerprint(out):
+        return media.project_pixels(out, active, preview=True) if out.suffix.lower() == ".png" else None
+
+    def publish(result, destination, receipt):
+        active()
+        check_method(root, args)
+        if snapshot() != hashes:
+            raise ValueError("source changed during production, reconcile the affected work before retrying")
+        data = dict(signature=signature, inputs=hashes, sha=fingerprint(result))
+        active()
+        os.replace(result, destination)
+        persist(root, receipt, data, save)
+
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix=".place-tmp-") as temp:
+        result = Path(temp) / ("result" + out.suffix.lower())
+        clips = []
+        if join:
+            clips = [local(root, n) for n in join]
+        else:
+            source = [local(root, n).read_text() for n in args["scripts"]]
+            def encoded(n):
+                active()
+                return base64.b64encode(local(root, n).read_bytes()).decode()
+            files = {n:encoded(n) for n in names}
+            options = {"fps": args["fps"]} if "fps" in args else {}
+            if "trace" in args:
+                options["trace"] = {k:v for k,v in args["trace"].items() if k != "textures"}
+                if textures:
+                    if any(Path(n).suffix.lower() not in (".png",".jpg",".jpeg") for n in textures):
+                        raise ValueError("use PNG or JPEG textures from this project")
+                    options["textures"] = {n:encoded(n) for n in textures}
+            method = "trace" if "trace" in options else "webgl"
+            for length in pieces or [count]:
+                active()
+                check_method(root, args)
+                if pieces:
+                    part = "pieces/" + digest(json.dumps([key,signature,first,length]))
+                    path = record(root, part).with_suffix(".mp4")
+                    clips.append(path)
+                    if path.is_file() and read_record(root,part).get("sha") == fingerprint(path):
+                        first += length
+                        continue
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with attempt(root, method, args["output"], save) as event:
+                    event.update(frame=first, frames=length)
+                    media.draw(source, files, first, length, result, active, **options)
+                    if pieces:
+                        publish(result, path, part)
+                        first += length
+                    else:
+                        preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
+                        publish(result, local(root, args["output"]), key)
+                        return preview
+        with attempt(root, "join", args["output"], save):
+            media.join(clips, result, active)
+            publish(result, local(root, args["output"]), key)
+    return None
+
+
 def work(root, state, thread, args, media, active, save):
     active()
     if root.is_symlink():
@@ -294,37 +407,7 @@ def work(root, state, thread, args, media, active, save):
                     write(dest, data, active)
     if args.get("scripts") or args.get("join"):
         with writing(root, args["output"], active) as out:
-            out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=root, prefix=".place-tmp-") as temp:
-                result = Path(temp) / ("result" + out.suffix.lower())
-                if args.get("join"):
-                    media.join([local(root, n) for n in args["join"]], result, active)
-                else:
-                    source = [local(root, n).read_text() for n in args["scripts"]]
-                    names = media.asset_names(args.get("assets", []))
-                    files = {n:base64.b64encode(local(root, n).read_bytes()).decode() for n in dict.fromkeys(names)}
-                    options = {"fps": args["fps"]} if "fps" in args else {}
-                    if "trace" in args:
-                        trace = args["trace"].copy()
-                        names = trace.pop("textures", [])
-                        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-                            raise ValueError("trace.textures takes project file names")
-                        options["trace"] = trace
-                        if names:
-                            textures = {}
-                            for name in dict.fromkeys(names):
-                                active()
-                                path = local(root, name)
-                                if path.suffix.lower() not in (".png", ".jpg", ".jpeg") or not path.is_file():
-                                    raise ValueError("use PNG or JPEG textures from this project")
-                                textures[name] = base64.b64encode(path.read_bytes()).decode()
-                            options["textures"] = textures
-                    check_method(root, args)
-                    with attempt(root, "trace" if "trace" in options else "webgl", args["output"], save):
-                        media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active, **options)
-                preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
-                active()
-                os.replace(result, local(root, args["output"]))
+            preview = render(root, args, media, active, save, out)
         blocks.append({"type":"text", "text":str(out)})
         if preview is not None:
             blocks.append(image(preview))
@@ -400,6 +483,7 @@ DRAW = {"name":"place_draw",
             "references":NAMES, "transparent":{"type":"boolean"},
             "starter":{"type":"boolean"}, "photos":FILES, "stock":NAMES,
             "scripts":NAMES, "assets":NAMES, "frame":{"type":"integer"}, "frames":{"type":"integer"},
+            "pieces":{"type":"array","items":{"type":"integer","minimum":1},"description":"Optional frame counts totaling frames for an expensive MP4. Reissue unchanged to reuse verified pieces."},
             "fps":{"description":"Frames per second as a positive number or fraction such as 30000/1001.",
                    "anyOf":[{"type":"number"},{"type":"string"}]},
             "page":{"type":"integer","description":"Page of the imported PDF, starting at 1."},
