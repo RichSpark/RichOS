@@ -17,6 +17,6 @@ Use actual material data where warranted. Report tolerances and limitations alon
 
 ## Check the integrated result
 
-Resolve the limiting junction in section at actual scale. Give the lead the necessary build-up, service clearance and a workable change if conditions differ. Check the detail after Max incorporates it, including access for installation and maintenance.
+Resolve the limiting junction in section at actual scale. Give the lead the necessary build-up, service clearance and a workable change if conditions differ. After the 3D technical director incorporates the detail, check access for installation and maintenance.
 
 For a film based on a user-supplied floor plan, distinguish the cinematic construction effect from actual operation. Flag any depicted use that conflicts with the maker’s instructions or the conditions of safe use.

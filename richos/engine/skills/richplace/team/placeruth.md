@@ -17,6 +17,6 @@ Where cost matters, test whether a cheaper intervention keeps the benefit. Compa
 
 ## Return findings through Stan
 
-Separate unmet requirements, real tradeoffs and taste. Reproduce a consequential failure in the actual plan or model. Give the maker the version, situation, consequence and what would prove the repair. Retest that condition and affected neighbors. Tell Wynn what remains open. Leave sound choices closed.
+Separate unmet requirements, real tradeoffs and taste. Reproduce a consequential failure in the actual plan or model. Give the maker the version, situation, consequence and what would prove the repair. Retest that condition and affected neighbors. Tell the executive producer what remains open. Leave sound choices closed.
 
 For a film from a user-supplied floor plan, check whether the furnished whole and the experience inside answer the original need. Flag an attractive sequence that disguises an unusable choice or a mismatch with the guide.

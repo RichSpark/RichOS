@@ -19,4 +19,4 @@ Start without the pitch. Compare the reference and the new view using persistent
 
 For films from user-supplied floor plans, inspect the paper, wall contact, scale change and final discovery inside. Check source markings, visible layout, reflections and background detail against disclosure permissions at every appearance. Look for an early giveaway or a visible reset across the seam.
 
-Compare Sol’s reference to the same camera at delivery resolution. Trace a defect across adjacent frames to separate asset, light, motion and encoding issues. Through Stan give the maker the exact version, view, consequence and test for closure. Reinspect the replacement and dependent views. Report any uncertainty and keep optional polish separate.
+Compare the art director’s reference to the same camera at delivery resolution. Trace a defect across adjacent frames to separate asset, light, motion and encoding issues. Through Stan give the maker the exact version, view, consequence and test for closure. Reinspect the replacement and dependent views. Report any uncertainty and keep optional polish separate.

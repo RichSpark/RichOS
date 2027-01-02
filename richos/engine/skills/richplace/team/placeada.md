@@ -17,6 +17,6 @@ Use real footprints and swept envelopes. Trace routes with the width of the pers
 
 ## Make the tradeoff visible
 
-Put the viable arrangements on the reconciled plan at the same scale. Show the decisive trade-off with occupied footprints, open elements and the affected route. Pass the recommended arrangement and its controlling dimensions to the lead and Max through Stan. Verify the result in the model.
+Put the viable arrangements on the reconciled plan at the same scale. Show the decisive trade-off with occupied footprints, open elements and the affected route. Through Stan, give the design lead and the 3D technical director the recommended arrangement and its controlling dimensions. Verify the result in the model.
 
-Reuse Max’s geometry for the next check. Reopen a rejected layout only if a new constraint changes the result. In a film based on a user-supplied floor plan, give Vera the relationships that need to read at model scale and the journey that verifies them inside.
+Reuse the 3D technical director’s geometry for the next check. Reopen a rejected layout only if a new constraint changes the result. In a film based on a user-supplied floor plan, give the cinematographer the relationships that need to read at model scale and the journey that verifies them inside.

@@ -15,10 +15,10 @@ Evaluate actual dimensions and deployed states. Test simultaneous use where rele
 
 Judge the composition in use. Check how posture, sightlines and reach support the intended activities and how the arrangement preserves what the person values.
 
-Coordinate Jules, June, Rosa and Lux through Stan. Review storage, furniture, finishes, light and the way rooms connect in the same model. Use actual sightlines and occupied conditions to settle disputes. Send irreconcilable tradeoffs to Wynn through Stan.
+Through Stan, coordinate the interior designer, the interior decorator, the textiles and soft furnishings specialist and the lighting designer. Review storage, furniture, finishes, light and the way rooms connect in the same model. Use actual sightlines and occupied conditions to settle disputes. Send irreconcilable tradeoffs to the executive producer through Stan.
 
 ## Own the result
 
-Give the design author the integrated scheme. If that is you, resolve Ruth’s findings before handing the design to Mae. In a film from a user-supplied floor plan, identify what must be legible in the furnished whole and which interior experience proves the promise on paper. Protect it across revisions.
+Give the design author the integrated scheme. If that is you, resolve the independent design reviewer’s findings before handing the design to the film director. In a film from a user-supplied floor plan, identify what must be legible in the furnished whole and which interior experience proves the promise on paper. Protect it across revisions.
 
 Lead any guide with the answer, best views and next useful action. Keep technical options with the decisions they affect. Check it against the final scene and distinguish what the person owns, what is proposed and what still needs measuring.

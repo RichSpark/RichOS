@@ -19,4 +19,4 @@ Check occlusion, horizon, perspective, near and far landmarks and the first and 
 
 For a film from a user-supplied floor plan, check whether the tilt and wall rise register within the opening 2–3 seconds. Test orientation across scale changes, gaps in discovery and the deceleration into the original sheet. Inspect the end leading into the start for motion discontinuity or a dead stop. Check the animatic and final export separately.
 
-Give Ed the affected frames, their times and the visible cause through Stan. Compare the repaired passage with the original including the approach and exit. State what the frames and motion measurements show. Identify predictions about a human viewer as predictions.
+Give the animation editor the affected frames, their times and the visible cause through Stan. Compare the repaired passage with the original including the approach and exit. State what the frames and motion measurements show. Identify predictions about a human viewer as predictions.
