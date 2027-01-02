@@ -57,6 +57,10 @@ WHAT IT DOES, in the guest, never on the host's screen (CEO ruling 65):
           and the frame of it at each of those moments is put beside the window's (pairs/*.jpg),
           with how far the two are apart. Then the app is quit and opened again, and the bar must
           be as it was left. A guest has no H.264 encoder and records WebM, with its picture.
+  windows (not run unless named; after seed) two short recordings as a person makes them: RichFiles,
+          then RichCleaner, opened with the real mouse from the navigation bar while it records, its
+          window in front for eight seconds, back to RichOS, Stop, saved. The file is kept. Its
+          frame of the tool's window stands beside the guest's screen of that moment (windows-*.jpg).
   meter   (not run unless named) round 95: in a chat, Microphone On, one frame of the choices in
           the light theme and one in the dark (meter-light, meter-dark); the colors beside
           Microphone are read from each frame's pixels and must be the unlit and the lit bar's.
@@ -111,7 +115,7 @@ home_video = load('home_video_walk', 'home-video-walk.py')
 standard = home_video.standard
 StepFailed = home_video.StepFailed
 
-STEPS = ['seed', 'button', 'record', 'still', 'meter', 'richfiles', 'remember', 'navbar']
+STEPS = ['seed', 'button', 'record', 'still', 'meter', 'richfiles', 'remember', 'navbar', 'windows']
 NAME = r'RichOS-\d{4}-\d\d-\d\d-at-\d\d\.\d\d\.\d\d\.mp4'
 
 
@@ -479,6 +483,53 @@ class Walk(home_video.Walk):
         self.shot('nav-after-restart')
         if result['bars']['after the app was opened again'] != left:
             raise StepFailed('the bar is not as it was left: ' + json.dumps(result['bars']))
+        return result
+
+    def windows(self):
+        self.launch_with_tone('for the recordings of the two windows')
+        self.to_the_conversation()
+        from PIL import Image
+        result = {}
+        for name, k in (('RichFiles', 'richfiles'), ('RichCleaner', 'cleaner')):
+            self.choose('Off', 'Shown')
+            self.press('--title', 'Start recording', '--role', 'AXButton')
+            self.until(self.recording, 20, 'the button beside the settings button never became Stop')
+            began = time.monotonic()
+            self.real_click(self.until(lambda: self.node('--id', 'nr-' + k), 10, name + ' is not on the navigation bar'))
+            time.sleep(3)
+            page = self.button('Open ' + name)
+            if page:
+                self.real_click(page)
+            time.sleep(4)
+            at = time.monotonic() - began
+            screen = self.shot('windows-' + name)
+            at = (at + time.monotonic() - began) / 2
+            time.sleep(4)
+            guest(self.vm, 'open -a ' + shlex.quote(self.payload + '/RichOS.app'))
+            time.sleep(3)
+            if not self.recording():
+                raise StepFailed('the recording stopped while %s was in front' % name)
+            self.press('--id', 'video-anywhere-stop')
+            recorded = round(time.monotonic() - began, 1)
+            if not self.to_the_sheet(60):
+                raise StepFailed('the sheet has no video to save: ' + str(self.words('could not record')))
+            row = result[name] = {'page_first': bool(page), 'recorded_s': recorded, 'window_at_s': round(at, 1), **self.save('windows-' + name, keep=True)}
+            self.press('--title', 'Done', '--role', 'AXButton')
+            time.sleep(1.5)
+            self.escape()
+            if not row['read_back']['video']:
+                raise StepFailed('no picture in the file: ' + json.dumps(row['read_back']))
+            frame = self.out / ('windows-%s-file.png' % name)
+            code, _, err = home_video.host(['ffmpeg', '-v', 'error', '-y', '-ss', '%.2f' % at, '-i', self.out / row['video'], '-frames:v', '1', frame])
+            if code or not frame.exists():
+                raise StepFailed('no frame of %s: %s' % (name, err[-300:]))
+            a, b = Image.open(self.out / screen).convert('RGB'), Image.open(frame).convert('RGB')
+            a = a.resize((round(a.width * b.height / a.height), b.height))
+            both = Image.new('RGB', (a.width + b.width + 12, b.height), (255, 0, 255))
+            both.paste(a, (0, 0))
+            both.paste(b, (a.width + 12, 0))
+            both.save(self.out / ('windows-%s.jpg' % name), quality=90)
+            frame.unlink()
         return result
 
     def pairs(self, video, moments, web):
