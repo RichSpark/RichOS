@@ -342,13 +342,16 @@ def clip_review(root, name, sha):
     """Bind a review to these exact clip bytes and the current source versions."""
     saved = read_record(root, output_key(root, name))
     if not saved:
-        return None
+        return None, []
     if saved["sha"] != sha:
         raise ValueError("clip changed, check and redraw " + name)
-    current = {n:fingerprint(local(root, n)) for n in saved["inputs"]}
+    current = {}
+    for n in saved["inputs"]:
+        path = local(root, n)
+        current[n] = fingerprint(path) if path.exists() else None
     if current != saved["inputs"]:
-        return digest(json.dumps([name, sha, current], sort_keys=True))
-    return None
+        return digest(json.dumps([name, sha, current], sort_keys=True)), [n for n, h in current.items() if h is None]
+    return None, []
 
 
 def render(root, args, media, active, save, out):
@@ -382,7 +385,7 @@ def render(root, args, media, active, save, out):
     def check_clips():
         for name in join or []:
             active()
-            version = clip_review(root, name, hashes[name])
+            version, _ = clip_review(root, name, hashes[name])
             if version and args.get("reviewed", {}).get(name) != version:
                 raise ValueError("inputs changed, use look to review or redraw " + name)
     check_clips()
@@ -549,11 +552,13 @@ def work(root, state, thread, args, media, active, save):
         elif path.suffix.lower() == ".mp4":
             pixels, detail = media.look(path, args.get("frame", 0), args.get("frames", 1), active)
             try:
-                version = clip_review(root, args["look"], fingerprint(path))
+                version, missing = clip_review(root, args["look"], fingerprint(path))
             except (OSError, ValueError):
                 detail += "\nCannot verify this clip against the project. Check the source before assembly."
             else:
                 if version:
+                    if missing:
+                        detail += "\nMissing original sources: " + json.dumps(missing)
                     detail += "\nInputs changed. If the footage still matches, join with reviewed " + json.dumps({args["look"]:version})
             blocks.extend(({"type":"text", "text":detail}, image(pixels)))
         else:

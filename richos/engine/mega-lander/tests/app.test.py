@@ -348,6 +348,18 @@ class DesktopWork(unittest.TestCase):
             draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
             self.assertEqual((root/"cut.mp4").read_text(), "first8 first10 first11")
             self.assertEqual(len(calls), 6)
+            scene.rename(root/"moved.js")
+            with patch.object(self.app.media(), "look", return_value=(b"preview", "frames")):
+                detail = draw(look="film.mp4")[1]["text"]
+            self.assertIn("scene.js", detail)
+            moved = json.loads(detail.split("reviewed ")[1])
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
+            draw(join=["film.mp4"], reviewed=moved, output="retained.mp4")
+            self.assertEqual(len(calls), 6)
+            (root/"moved.js").rename(scene)
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                draw(join=["film.mp4"], reviewed=moved, output="cut.mp4")
             scene.write_text("another edit")
             with self.assertRaisesRegex(ValueError, "inputs changed"):
                 draw(join=["film.mp4"], reviewed=approved, output="cut.mp4")
