@@ -3,6 +3,7 @@ import base64
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -111,10 +112,12 @@ def project(folder, obligation):
     return root
 
 
-def continue_project(folder, previous, current, active):
+def continue_project(folder, previous, current, active, save):
     """Start from an editable copy. Leave the delivered files at their original paths."""
     source = folder / ("place-" + digest(previous))
     target = folder / ("place-" + digest(current))
+    if previous != current and read_record(target, "origin").get("source") == source.name:
+        return  # An interrupted acknowledgement must not replace subsequent edits.
     if (previous == current or source.is_symlink() or not source.is_dir()
             or target.is_symlink() or (target.exists() and (not target.is_dir() or any(target.iterdir())))):
         raise ValueError("continue an existing project into a new assignment")
@@ -122,6 +125,8 @@ def continue_project(folder, previous, current, active):
         for path in source.rglob("*"):
             active()
             relative = path.relative_to(source)
+            if relative.parts[0].startswith(".place-tmp-"):
+                continue
             dest = Path(temp) / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             if path.is_symlink():
@@ -137,8 +142,93 @@ def continue_project(folder, previous, current, active):
                 dest.mkdir(exist_ok=True)
             else:
                 shutil.copyfile(local(source, str(relative)), dest)
+        # Bring forward the brief, never automatic authority to trace a revision.
+        saved = read_record(Path(temp), "checkpoint")
+        if saved:
+            persist(Path(temp), "checkpoint", {**saved, "slow_outputs":[]}, save)
+        persist(Path(temp), "origin", {"source":source.name}, save)
         active()
         os.rename(temp, target)
+
+
+def record(root, name):
+    return local(root, ".richplace/" + name + ".json")
+
+
+def read_record(root, name):
+    try:
+        return json.loads(record(root, name).read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def persist(root, name, data, save):
+    path = record(root, name)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    save(path, data)
+
+
+def checkpoint(root, update, save):
+    """Stan owns the current decision. Specialists can keep working on other files."""
+    if not isinstance(update, dict) or update.keys() - CHECKPOINT.keys():
+        raise ValueError("give the current stage, checked result and next dependency")
+    for key in ("stage", "checked", "next"):
+        if not isinstance(update.get(key), str) or not update[key].strip():
+            raise ValueError("include stage, checked and next")
+    if "brief" in update and not isinstance(update["brief"], str):
+        raise ValueError("give the path to the current brief or a written brief")
+    slow = update.get("slow_outputs", [])
+    if not isinstance(slow, list) or not all(isinstance(item, str) and
+            str(Path(item.rstrip("/"))) == item.rstrip("/") and Path(item).parts and
+            not Path(item).is_absolute() and ".." not in Path(item).parts for item in slow):
+        raise ValueError("name the approved files or specific output folders ending in /")
+    result = {**read_record(root, "checkpoint"), **update, "at_ms":int(time.time()*1000)}
+    persist(root, "checkpoint", result, save)
+    return result
+
+
+def progress(root):
+    summary = {"checkpoint": read_record(root, "checkpoint"), "attempts":{}, "unconfirmed":[]}
+    folder = record(root, "attempts/index").parent
+    for path in folder.glob("*.json"):
+        event = read_record(root, "attempts/" + path.stem)
+        counts = summary["attempts"].setdefault(event["method"], {})
+        outcome = event["outcome"]
+        counts[outcome] = counts.get(outcome, 0) + 1
+        if outcome in ("started", "uncertain"):
+            summary["unconfirmed"].append({key:event[key] for key in ("method","output","at_ms")})
+    return summary
+
+
+@contextmanager
+def attempt(root, method, output, save):
+    import uuid
+    name = "attempts/" + uuid.uuid4().hex
+    start = time.monotonic()
+    data = dict(method=method, output=output, at_ms=int(time.time()*1000), outcome="started")
+    persist(root, name, data, save)
+    try:
+        yield data
+    except Exception as error:
+        data["outcome"] = "stopped" if "stopped" in str(error) else "failed"
+        if method == "image":
+            data["outcome"] = getattr(error, "outcome", "uncertain")
+        raise
+    else:
+        data["outcome"] = "complete"
+    finally:
+        data["elapsed_ms"] = int((time.monotonic()-start)*1000)
+        persist(root, name, data, save)
+
+
+def check_method(root, args):
+    if "trace" not in args:
+        return
+    output = str(local(root, args["output"]).relative_to(root))
+    for name in read_record(root, "checkpoint").get("slow_outputs", []):
+        if name == output or (name.endswith("/") and output.startswith(name)):
+            return
+    raise ValueError("Use fast WebGL and omit trace. Only Stan can record a user's explicit slow choice for this output.")
 
 
 def generate(root, args, media, active):
@@ -174,15 +264,18 @@ def generate(root, args, media, active):
     return [{"type":"text", "text":str(out)}, image(preview)]
 
 
-def work(root, state, thread, args, media, active):
+def work(root, state, thread, args, media, active, save):
     active()
     if root.is_symlink():
         raise ValueError("redirected project")
     root.mkdir(mode=0o700, exist_ok=True)
     blocks = [{"type":"text", "text":str(root)}]
+    if args.get("progress"):
+        return blocks + [{"type":"text", "text":json.dumps(progress(root), ensure_ascii=False)}]
     if "trace" in args and ("generate" in args or args.get("join") or not args.get("scripts")
                             or not isinstance(args["trace"], dict)):
         raise ValueError("trace needs scene scripts and a settings object")
+    check_method(root, args)
     if "generate" in args:
         with writing(root, args.get("output", ""), active):
             return blocks + generate(root, args, media, active)
@@ -202,7 +295,7 @@ def work(root, state, thread, args, media, active):
     if args.get("scripts") or args.get("join"):
         with writing(root, args["output"], active) as out:
             out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=root) as temp:
+            with tempfile.TemporaryDirectory(dir=root, prefix=".place-tmp-") as temp:
                 result = Path(temp) / ("result" + out.suffix.lower())
                 if args.get("join"):
                     media.join([local(root, n) for n in args["join"]], result, active)
@@ -226,7 +319,9 @@ def work(root, state, thread, args, media, active):
                                     raise ValueError("use PNG or JPEG textures from this project")
                                 textures[name] = base64.b64encode(path.read_bytes()).decode()
                             options["textures"] = textures
-                    media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active, **options)
+                    check_method(root, args)
+                    with attempt(root, "trace" if "trace" in options else "webgl", args["output"], save):
+                        media.draw(source, files, args.get("frame", 0), args.get("frames", 1), result, active, **options)
                 preview = media.project_pixels(result, active, preview=True) if result.suffix == ".png" else None
                 active()
                 os.replace(result, local(root, args["output"]))
@@ -250,7 +345,8 @@ def work(root, state, thread, args, media, active):
         else:
             blocks.append(image(media.photo_pixels(path, active), "jpeg"))
     if len(blocks) == 1:
-        names = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+        names = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not p.is_symlink() and ".richplace" not in p.parts
+                       and not p.relative_to(root).parts[0].startswith(".place-tmp-"))
         blocks.append({"type":"text", "text":"\n".join(names) or "Empty project"})
     active()
     return blocks
@@ -267,7 +363,7 @@ def draw(folder, state, thread, obligation, args, media, active, save):
         stage = "image"
     outcome = "failed"
     try:
-        result = work(folder / ("place-" + digest(obligation)), state, thread, args, media, active)
+        result = work(folder / ("place-" + digest(obligation)), state, thread, args, media, active, save)
         outcome = "ok"
         return result
     except place_image.ImageError as error:
@@ -288,10 +384,17 @@ def draw(folder, state, thread, obligation, args, media, active, save):
 
 FILES = {"type":"object", "additionalProperties":{"type":"string"}}
 NAMES = {"type":"array", "items":{"type":"string"}}
+CHECKPOINT = {
+    "stage":{"type":"string"}, "checked":{"type":"string"}, "next":{"type":"string"},
+    "brief":{"type":"string","description":"Decisions, permissions and current versions or their project file."},
+    "slow_outputs":{**NAMES, "description":"Only on explicit user choice. Exact project outputs or dedicated subfolders ending in /. An empty list restores fast rendering everywhere."}}
 DRAW = {"name":"place_draw",
         "description":"Shared RichPlace folder. Generate or edit a PNG with Codex using authorized references. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
         "inputSchema":{"type":"object", "properties":{
             "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
+            "checkpoint":{"type":"object","description":"Stan only. Save actual progress and update the assignment. Omitted optional fields stay unchanged.",
+                          "properties":CHECKPOINT,"required":["stage","checked","next"],"additionalProperties":False},
+            "progress":{"type":"boolean","description":"Read the saved checkpoint, tool counts and outstanding attempts. Reconcile with inspect before retrying."},
             "continue_from":{"type":"string", "description":"For Stan. On a user request to revise or resume, copy a finished, failed or stopped project from this conversation into the empty new assignment before dispatch."},
             "generate":{"type":"string", "description":"Visual brief sent to OpenAI through Codex. Give a fresh PNG output."},
             "references":NAMES, "transparent":{"type":"boolean"},
@@ -301,6 +404,6 @@ DRAW = {"name":"place_draw",
                    "anyOf":[{"type":"number"},{"type":"string"}]},
             "page":{"type":"integer","description":"Page of the imported PDF, starting at 1."},
             "dpi":{"type":"integer","description":"Resolution for rendering the selected PDF page."},
-            "trace":{"type":"object", "description":"Omit for fast WebGL (default). Any object enables slower Metal path tracing with trace.js. Use only for outputs the user explicitly selected for slower rendering. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
+            "trace":{"type":"object", "description":"Omit for fast WebGL (default). Any object requests slower Metal path tracing with trace.js and requires a matching checkpoint approval. Use only for outputs the user explicitly selected for slower rendering. Optional width, height, samples, warm, cell, textures (image names) and lighting state. See PRODUCTION.md."},
             "output":{"type":"string"}, "join":NAMES, "look":{"type":"string"}
         }}}

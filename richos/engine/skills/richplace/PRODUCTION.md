@@ -8,6 +8,14 @@ A call with just the assignment lists project files. The first returned path is 
 
 When the user asks to revise or carry on, Stan uses `continue_from` with the earlier project’s obligation_id in this conversation **before** dispatching anyone. This copies its files into the empty new assignment. A stopped or failed job stays closed. Inspect which outputs are sound and reuse them. Work only under the new ID.
 
+## Saving progress
+
+Stan updates the actual assignment with a separate call such as `{"checkpoint":{"stage":"Rendering the film.","checked":"The animatic passed.","next":"Check the exported film.","brief":"brief.md"}}`. Write the three short status phrases for the user. Save professional detail and outstanding dependencies in the private project. Update the brief whenever decisions change. Keep previous good files intact while checking a replacement. Leave the tool's private `.richplace` records alone.
+
+For an explicit slow choice only, include `slow_outputs` inside the checkpoint. Name each authorized relative output or a dedicated subfolder ending in `/` that contains only that output's pieces. Omission keeps the current choice. An empty list clears it. A new assignment starts fast, including after copying a project. Reconcile the saved answer and current request before restoring any slow choice. Never infer it from existing scene scripts.
+
+Stan reads `{"progress":true}` for saved decisions, method counts and unconfirmed attempts. Check these against work receipts and the files. Distinguish attempts from completed outputs and billing. An interrupted acknowledgement of a project copy can be retried with the same source without losing edits.
+
 ## Working in the shared folder
 
 - `starter: true` copies missing helper scripts without overwriting edits. Write the scene itself in a separate project script. When resuming, inspect the actual local copies before using a newer helper signature.

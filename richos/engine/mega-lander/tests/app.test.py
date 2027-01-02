@@ -208,6 +208,43 @@ class DesktopWork(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no image data"):
                 run(account, item(type="imageGeneration", status="completed", savedPath="/untrusted"))
 
+    def test_richplace_recover_stage_and_render_choice(self):
+        def draw(job="fixture-task", **args):
+            return self.call("place_draw", dict(obligation_id=job, **args))
+        root = Path(draw()[0]["text"])
+        assignments = self.root/"engine-state/assignments"/root.parent.name
+        assignments.mkdir(parents=True, exist_ok=True)
+        row = assignments/"first.json"
+        row.write_text(json.dumps(dict(schema=1, id="first", state="running",
+            entity_id=self.scope["binding"]["entity_id"], thread_id=self.scope["binding"]["thread_id"],
+            obligation_id="fixture-task")))
+        (root/"scene.js").write_text("scene")
+        def render(src, files, start, count, output, active, **kw):
+            output.write_bytes(b"rendered")
+        with patch.object(self.app.media(), "draw", side_effect=render) as make, \
+                patch.object(self.app.media(), "project_pixels", return_value=b"png"):
+            draw(scripts=["scene.js"], output="study.png")
+            self.assertNotIn("trace", make.call_args.kwargs)
+            note = dict(stage="Rendering", checked="Layout approved", next="Check exports")
+            draw(checkpoint=dict(note, brief="Keep the rug", slow_outputs=["selected/"]))
+            self.assertIn("Rendering", json.loads(row.read_text())["detail"])
+            draw(checkpoint=note)
+            draw(scripts=["scene.js"], output="selected/a.png", trace={})
+            self.assertIn("trace", make.call_args.kwargs)
+            with self.assertRaisesRegex(ValueError, "fast WebGL"):
+                draw(scripts=["scene.js"], output="selected-other/b.png", trace={})
+            with patch.object(self.app, "assignment_record", side_effect=lambda scope, job:
+                    {"user_stop_requested_at_ms":1} if job=="fixture-task" else {"state":"running"}):
+                draw("next", continue_from="fixture-task")
+                recovered = json.loads(draw("next", progress=True)[1]["text"])
+                self.assertEqual(recovered["checkpoint"]["brief"], "Keep the rug")
+                self.assertEqual(recovered["attempts"], {"trace":{"complete":1}, "webgl":{"complete":1}})
+                with self.assertRaisesRegex(ValueError, "fast WebGL"):
+                    draw("next", scripts=["scene.js"], output="selected/a.png", trace={})
+                with self.assertRaisesRegex(ValueError, "stopped"):
+                    draw(checkpoint=note)
+            self.assertEqual(make.call_count, 2)
+
     def test_richplace_shared_files(self):
         def project(job="fixture-task", **args):
             return self.call("place_draw", dict(obligation_id=job, **args))
@@ -252,8 +289,8 @@ class DesktopWork(unittest.TestCase):
                 self.assertEqual((copy/"notes.md").read_text(), note)
             with self.assertRaisesRegex(ValueError, "active assignment"):
                 project("fixture-task", continue_from="fixture-task")
-            with self.assertRaisesRegex(ValueError, "new assignment"):
-                project("revision", continue_from="fixture-task")
+            project("revision", continue_from="fixture-task")
+            self.assertEqual((edited/"notes.md").read_text(), "changed")
         def draw(scripts, assets, first, frames, output, active, *, trace=None, textures=None):
             if trace is not None:
                 self.assertEqual(assets, {})
@@ -268,6 +305,9 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(blocks[-1]["data"], "cHJldmlldw==")
             self.assertEqual((root/"detail.png").read_bytes(), b"full picture")
             (root/"grain.png").write_bytes(b"map")
+            with self.assertRaisesRegex(ValueError, "fast WebGL"):
+                project(scripts=["trace.js"], trace={}, output="traced.png")
+            project(checkpoint=dict(stage="Finishing", checked="Accepted", next="Still", slow_outputs=["traced.png"]))
             project(scripts=["trace.js"], trace={"samples":7, "textures":["grain.png"]}, output="traced.png")
             for invalid in ("../grain.png", "studio.js", "missing.png"):
                 with self.assertRaises(ValueError):
@@ -370,6 +410,9 @@ class DesktopWork(unittest.TestCase):
         check("Edit", file_path=str(project/"scene.js"))
         check("Bash", command="pwd")
         (project/"exit").symlink_to(self.repo)
+        for key in ("checkpoint", "progress"):
+            with self.assertRaisesRegex(ValueError, "only Stan"):
+                check("mcp__richos_work__place_draw", obligation_id="fixture-task", **{key:True})
         for bad in (project.parent/"wrong", project/"exit/file", self.repo/"wrong"):
             with self.assertRaises(ValueError):
                 check("Write", file_path=str(bad))

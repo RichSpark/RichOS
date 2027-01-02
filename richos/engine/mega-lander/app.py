@@ -2146,8 +2146,8 @@ def worker_context(scope, payload):
         if browser_reader(payload.get("tool_name")):
             return None
         if payload.get("tool_name") == "mcp__richos_work__place_draw":
-            if "continue_from" in payload.get("tool_input", {}):
-                raise ValueError("only Stan can continue an earlier project")
+            if {"checkpoint", "continue_from", "progress"}.intersection(payload.get("tool_input", {})):
+                raise ValueError("only Stan can manage project decisions and recovery")
             if place().job(carried_obligation(scope), payload.get("tool_input", {})) != record["request"]["obligation_id"]:
                 raise ValueError("open only this assignment's project")
             return None
@@ -3467,6 +3467,19 @@ def call(scope_path, name, args):
     if name == "repositories": return {"repositories":repositories(scope)}
     if name == "place_draw":
         job = place().job(carried_obligation(scope), args)
+        if "checkpoint" in args:
+            if set(args) - {"obligation_id", "checkpoint"}:
+                raise ValueError("save the checkpoint in its own call")
+            with locked(scope) as root:
+                require_not_stopped(scope, job)
+                current = assignment_record(scope, job)
+                if current and current.get("state") in ("settled", "failed"):
+                    raise ValueError("the assignment is closed")
+                project_root = place().project(root, job)
+                update = place().checkpoint(project_root, args["checkpoint"], save)
+                detail = " ".join(update[field].strip() for field in ("stage", "checked", "next"))
+                report_assignment(scope, job, "running", detail[:4096])
+                return [{"type":"text", "text":str(project_root)}, {"type":"text", "text":json.dumps(update)}]
         if "continue_from" in args:
             previous = text(args, "continue_from")
             source = assignment_record(scope, previous)
@@ -3479,7 +3492,7 @@ def call(scope_path, name, args):
                         or current.get("state") not in ("registered", "preparing", "running", "blocked")):
                     raise ValueError("continue into a new active assignment in this conversation")
             check_destination()
-            place().continue_project(folder(scope), previous, job, check_destination)
+            place().continue_project(folder(scope), previous, job, check_destination, save)
         return place().draw(folder(scope), state(), scope["binding"]["thread_id"], job, args, media(),
                           lambda: require_not_stopped(scope, job), save)
     if name == "prepare": return prepare(scope_path,scope,args)
