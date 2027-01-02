@@ -317,6 +317,111 @@ async function asShown(theme, mic) {
   }
 }
 
+/// A LONG FILE NAME ON A CARD FROM RICH is cut in the middle (CEO 2027-01-02), and reads in the video
+/// as it reads in the window: the letters the page shows, each where the page has it, and none of
+/// the ones it leaves out.
+function longNamesRecording(theme, names) {
+  const drive = async (T, names) => {
+    const errors = [];
+    window.addEventListener("error", (e) => errors.push(String(e.message)));
+    let drawn = null;
+    const fillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y) {
+      if (drawn && this.canvas.classList.contains("rv-canvas")) {
+        const { a, b, c, d, e, f } = this.getTransform();
+        const scale = this.canvas.width / innerWidth;
+        drawn.push({ text: String(text), x: (a * x + c * y + e) / scale, y: (b * x + d * y + f) / scale });
+      }
+      return fillText.apply(this, arguments);
+    };
+    const R = window.RichVideoAnywhere;
+    try {
+      await T.app();
+      await T.chat();
+      await T.press('.nav-thread[data-thread-id="acme"]');
+      await T.until("the cards", () => T.seen(".tl-rfile"));
+      const turn = document.querySelector(".tl-rfiles").closest(".tl-turn").dataset.turnId;
+      for (const name of names) window.__RICHOS_MOCK__.richFileArrive("acme", turn, name);
+      const lines = () => names.map((name) => document.querySelector('.tl-rfile-main[title="' + name + '"] .tl-rfile-name'));
+      await T.until("the long names", () => lines().every(Boolean) && !document.querySelector(".tl-rfile.is-arriving"));
+      lines()[1].scrollIntoView({ block: "center" });
+      await T.press("#set-btn");
+      await T.until("Settings", () => T.seen("#set-menu"));
+      await T.press("#video-anywhere");
+      await T.until("the choices", () => T.seen("#video-anywhere-choices"));
+      await T.press("#video-anywhere-choices .rv-go");
+      await T.until("the recording to start", () => R.state().state === "rec");
+      await T.until("the first frames", () => R.state().frames >= 2);
+      const from = performance.now();
+      await T.sleep(400);
+      const first = R.state().frames;
+      await T.until("the next frame", () => R.state().frames > first);
+      const shown = lines().map((line) => {
+        const box = line.getBoundingClientRect();
+        const pieces = [];
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+          range.selectNodeContents(text);
+          const at = range.getBoundingClientRect();
+          if (at.width > 0 && at.height > 0) pieces.push({ text: text.data, x: at.left });
+        }
+        return { pieces, left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+      });
+      drawn = [];
+      const mark = R.state().frames;
+      await T.until("three more frames", () => R.state().frames >= mark + 3);
+      const words = drawn;
+      drawn = null;
+      const at = (performance.now() - from) / 1000;
+      await T.sleep(600);
+      await T.press("#video-anywhere-stop");
+      await T.until("the sheet", () => R.state().state === "sheet");
+      await T.press(".rv-sheet .rv-main");
+      await T.until("the saved file", () => window.__RICHOS_MOCK__.homeVideoSaves().length > 0);
+      T.post({ file: { name: "video.mp4", base64: window.__RICHOS_MOCK__.homeVideoSaves().pop().base64 } });
+      T.post({ done: { errors, shown, words, at } });
+    } catch (e) {
+      T.post({ done: { error: String((e && e.message) || e), errors } });
+    }
+  };
+  return [
+    `(${SEED_THEME.toString()})(${JSON.stringify(theme)});`,
+    `window.__RICHOS_MOCK_PRESET__ = ${JSON.stringify({ homeVideoInput: "tone", richFiles: "round-36" })};`,
+    `window.addEventListener("load", function () { (${drive.toString()})((${tools.toString()})(), ${JSON.stringify(names)}); });`,
+  ].join("\n");
+}
+
+async function longNamesAsShown(theme) {
+  const names = ["a-home-for-work-music-and-guests-the-whole-plan.pdf", "a-home-for-work-music-and-guests-the-whole-plan-for-print.pdf"];
+  const ran = await runPage(APP, longNamesRecording(theme, names), 150);
+  try {
+    assert(ran.code === 0 && ran.done, "the page did not finish (exit " + ran.code + "): " + JSON.stringify(ran.said.slice(-4)) + " " + ran.stderr.slice(-300));
+    const d = ran.done;
+    assert(!d.error, "the recording could not be made: " + d.error + " " + JSON.stringify(d.errors));
+    assertEqual(d.errors, [], "the page reported errors");
+    fs.mkdirSync(KEEP, { recursive: true });
+    const file = path.join(KEEP, "long-names-" + theme + ".mp4");
+    fs.copyFileSync(path.join(ran.dir, "video.mp4"), file);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-ss", d.at.toFixed(2), "-i", file, "-frames:v", "1", path.join(KEEP, "long-names-" + theme + ".png")]);
+    const read = d.shown.map(({ pieces, left, right, top, bottom }, i) => {
+      const inWindow = pieces.map((piece) => piece.text).join("");
+      const [start, end, ...more] = inWindow.split("…");
+      assert(end && !more.length && names[i].startsWith(start) && names[i].endsWith(end) && end.endsWith(".pdf"), "the window does not show the name cut in the middle: " + inWindow);
+      const inVideo = new Map(d.words.filter((w) => w.y > top && w.y < bottom && w.x >= left - 1 && w.x < right).map((w) => [w.text, w.x]));
+      const leftOut = names[i].slice(start.length, names[i].length - end.length);
+      assertEqual(d.words.filter((w) => w.text === leftOut).length, 0, "THE LETTERS THE NAME LEAVES OUT ARE DRAWN IN THE VIDEO: " + leftOut);
+      assertEqual([...inVideo.keys()], pieces.map((piece) => piece.text), "THE NAME IN THE VIDEO IS NOT THE NAME IN THE WINDOW");
+      for (const piece of pieces) assert(Math.abs(inVideo.get(piece.text) - piece.x) <= 0.5, piece.text + " stands at " + inVideo.get(piece.text) + " in the video and at " + piece.x + " in the window");
+      return inWindow;
+    });
+    assert(read[0] !== read[1], "both cards read " + read[0]);
+    return `${theme}: ${read.join(" | ")}; the frame is in ${KEEP}`;
+  } finally {
+    fs.rmSync(ran.dir, { recursive: true, force: true });
+  }
+}
+
 /// MY RICHOS IN THE VIDEO (CEO, 2026-11-26: "I hope the new My RichOS button on the nav rail gets
 /// recorded with the "make a video" feature when the user clicks or hovers etc."). A recording in
 /// which the square shows a burst, the pointer rests on it (its card), its token half is pressed
@@ -1018,6 +1123,10 @@ async function main() {
   await run.check("dark, with the microphone: the empty message box has its hint and no placeholder under it, Settings' closed list is not drawn until it is opened, the nav tooltip is opaque, and every line of a message starts where the box puts it", async () => asShown("dark", true));
 
   await run.check("light, without the microphone: the same recorded states", async () => asShown("light", false));
+
+  for (const theme of ["dark", "light"]) {
+    await run.check(`${theme}: two long file names cut in the middle read in the video as in the window`, async () => longNamesAsShown(theme));
+  }
 
   for (const theme of ["dark", "light"]) {
     await run.check(`${theme}: My RichOS, its square, the card the pointer opens and both details, is in the video as the window shows it`, async () => myRichosAsShown(theme));
