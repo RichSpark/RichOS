@@ -58,7 +58,7 @@ mkdir -p "$FIXTURE/richos/app/scripts" "$FIXTURE/richos/app/src-tauri" \
          "$FIXTURE/richos/engine/scripts/lib"
 cp "$SRC_DIR/make-release.sh" "$FIXTURE/richos/app/scripts/"
 mkdir -p "$FIXTURE/richos/app/scripts/lib"
-cp "$SRC_DIR/lib/updater_tar.py" "$SRC_DIR/lib/source_status.py" "$FIXTURE/richos/app/scripts/lib/"
+cp "$SRC_DIR/lib/updater_tar.py" "$SRC_DIR/lib/source_status.py" "$SRC_DIR/lib/release-wait.sh" "$FIXTURE/richos/app/scripts/lib/"
 cp "$APP/src-tauri/Cargo.toml" "$APP/src-tauri/tauri.conf.json" "$FIXTURE/richos/app/src-tauri/"
 cp "$APP/../engine/VERSION" "$FIXTURE/richos/engine/"
 cp "$APP/../engine/scripts/named-persons.sh" "$FIXTURE/richos/engine/scripts/"
