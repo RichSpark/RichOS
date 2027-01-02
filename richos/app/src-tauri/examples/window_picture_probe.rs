@@ -15,15 +15,19 @@
 //! so it is not a libtest target.
 #![allow(dead_code)]
 
+#[cfg(target_os = "macos")]
 #[path = "../src/dictation/appkit.rs"]
 pub mod appkit;
+#[cfg(target_os = "macos")]
 mod dictation {
     pub use super::appkit;
 }
 /// Dictation's own log, which nothing here writes to.
+#[cfg(target_os = "macos")]
 mod log {
     pub fn line(_: &str) {}
 }
+#[cfg(target_os = "macos")]
 #[path = "../src/window_picture.rs"]
 mod window_picture;
 
