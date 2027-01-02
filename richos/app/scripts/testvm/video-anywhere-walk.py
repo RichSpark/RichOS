@@ -532,6 +532,7 @@ class Walk(home_video.Walk):
             both.paste(b, (a.width + 12, 0))
             both.save(self.out / ('windows-%s.jpg' % name), quality=90)
             frame.unlink()
+        self.launch_with_tone('after the recordings of the two windows')  # RichCleaner's window is gone for the next step
         return result
 
     def pairs(self, video, moments, web):
