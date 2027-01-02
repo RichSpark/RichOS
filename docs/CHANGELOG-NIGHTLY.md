@@ -2,6 +2,29 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.2-nightly.20270102.195
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.2-nightly.20270102.195)
+
+- Added choosing the tools on the bar on the left: press the three dots, then Customize sidebar, to pick up to seven and drag them into your order; the others are in the menu behind the dots
+- Added pages for RichMeet, RichPlace and RichVision that say what each can do and offer sentences for Rich; press one to put it in your message box, where you can change it before you send it
+- Added a page for RichExport GPT Exporter, a free Chrome extension that saves your ChatGPT conversations as files, with its download and the steps to add it to Chrome
+- Changed the tools the bar on the left starts with: RichMeet now comes first and RichFinder and RichPass are behind the three dots; Search in the sidebar is now called Search (RichFinder)
+- Changed RichPlace to make pictures and films the fast way; Rich asks at the start whether you would rather have more realistic lighting and reflections, which can add hours on your Mac
+- Fixed RichOS sometimes freezing for good right after its opening animation, so that only Force Quit helped
+- Fixed every update leaving about 450 MB behind on your Mac: RichOS now keeps only the last earlier copy of its engine and removes older ones by itself, including those from past updates; files of your own in one are moved to a folder named "Saved from earlier RichOS versions" first
+- Fixed RichOS sometimes asking you to set up its engine right after an update although it was already installed
+- Fixed Stop sometimes taking a minute to end a job Stu was doing himself; it now ends right away and your other jobs go on
+- Fixed "Your team is working on this" still showing after Stop while Rich wrote that the work had stopped
+- Fixed Working and Stop going missing while Stu worked, for example after you chose Quit and stop the work and later asked Rich to go on with it
+- Fixed RichOS sometimes saying that a command Rich started was still running when you quit soon after opening it and had not asked for anything
+- Fixed macOS asking for the Accessibility permission during onboarding without a reason: when you share your LinkedIn profile, Rich now tells you beforehand what it is for and what to press
+- Fixed a LinkedIn profile you gave Rich staying unread after you allowed RichOS under Accessibility: his team now notices and goes on reading, even if you allow it a few minutes after macOS asks
+- Fixed the RichConnect app showing half an answer as if Rich had finished when you opened it while he was still writing; you now see that he is still writing and the rest follows
+- Fixed a job that was cut off when your API credits ran out being started again while your team was still paused; it now waits for the pause to end and is started again once
+- Fixed new jobs being held up after you removed or replaced your API credits key in Settings while your team was still working on an earlier job with the old one; once your plan has room again, they start on it right away
+- Fixed Make a video drawing RichScribe's icon as a solid square, leaving out the lines under links and placing some shadows wrong
+
 ## 1.4.1-nightly.20261231.193
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.1-nightly.20261231.193)
