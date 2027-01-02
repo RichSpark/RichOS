@@ -124,22 +124,24 @@
   function fitName(line, width) {
     const name = line.__name;
     pen.font = getComputedStyle(line).font;
-    // The page rounds each piece of text up to 1/64 px; the tenth keeps it from overflowing.
-    const fits = (text) => pen.measureText(text).width <= width - 0.1;
+    // Each piece is measured alone, as the page sets it: in one string "w…" draws closer together.
+    // The page rounds each up to 1/64 px; the tenth keeps the line from overflowing.
+    const fits = (...pieces) => pieces.reduce((sum, text) => sum + pen.measureText(text).width, 0) <= width - 0.1;
     let parts = [name];
     if (!fits(name)) {
       // Whole letters as a person sees them: an accent or a joined emoji is never cut apart.
       const letters = Array.from(new Intl.Segmenter().segment(name), (s) => s.segment);
-      const ending = (/\.\w{1,8}$/.exec(name) || [""])[0].length;
+      const ending = (/\.\w{1,16}$/.exec(name) || [""])[0].length;
+      // The end has the odd letter: a version or a date stands there.
       const cut = (kept) => {
-        const tail = Math.min(kept, Math.max(ending, Math.floor(kept / 2)));
+        const tail = Math.min(kept, Math.max(ending, Math.ceil(kept / 2)));
         const from = kept - tail, to = letters.length - tail;
         return [letters.slice(0, from), letters.slice(from, to), letters.slice(to)].map((part) => part.join(""));
       };
       let low = 0, high = letters.length - 1;
       while (low < high) {
         const kept = Math.ceil((low + high) / 2), [start, , end] = cut(kept);
-        if (fits(start + "…" + end)) low = kept;
+        if (fits(start, "…", end)) low = kept;
         else high = kept - 1;
       }
       const [start, rest, end] = cut(low);

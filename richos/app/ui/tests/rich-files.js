@@ -393,20 +393,80 @@ async function main() {
     await p.evaluate(() => window.RichTheme.setScale(100));
     await nextFrame(p);
     assertEqual((await read(p, "1440 wide again")).map((n) => n.shown), first.map((n) => n.shown), "back as it was");
-    // A rich copy (a mail, a document) is written down with the look it has as the event ends: the
-    // letters between have their size then, and none again after.
-    const sizes = await p.evaluate(async () => {
-      const size = () => getComputedStyle(document.querySelector(".tl-rfile-rest")).fontSize;
-      const before = size();
-      document.dispatchEvent(new Event("copy"));
-      const during = size();
-      await new Promise((done) => setTimeout(done));
-      return [before, during, size()];
+    // A long ending is whole too, and two versions that differ just before one word at the end read apart.
+    const others = await p.evaluate(async () => {
+      const list = window.RichFiles.render(["Weekly Research Summary - November.webarchive", "quarterly-financial-review-v1-executed.pdf",
+        "quarterly-financial-review-v2-executed.pdf"].map((name, i) => ({ id: "x" + i, file: { id: "x" + i, name, app: "Preview" } })));
+      const shown = () => [...list.querySelectorAll(".tl-rfile-name")].map((line) =>
+        [...line.childNodes].filter((part) => part.className !== "tl-rfile-rest").map((part) => part.textContent).join(""));
+      const at = async (width) => {
+        list.style.width = width + "px";
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return shown();
+      };
+      document.querySelector(".tl-rfiles").after(list);
+      const got = { narrow: await at(600), wide: await at(640) };
+      list.remove();
+      return got;
     });
-    assertEqual(sizes, ["0px", "16px", "0px"], "the letters between while a selection is copied");
+    assert(/^Weekly.*….*\.webarchive$/.test(others.narrow[0]), "the ending is not whole: " + others.narrow[0]);
+    assertEqual(others.wide.slice(1), ["quarterly-fin…1-executed.pdf", "quarterly-fin…2-executed.pdf"], "two versions");
     assertEqual(p.__errors, [], "the page reported errors");
     await p.context().close();
     return said.join("; ");
+  });
+
+  await run.check("a cut name taken with its look, as a mail or a document takes it, is the whole name with every letter to be seen", async () => {
+    // A drag of the selection: WebKit writes it down as it writes a copy, and the Mac's clipboard is
+    // not touched. The selection runs from Rich's words over the cards, and is held by the words.
+    const p = await openTwins(browser, { theme: "dark", width: 1440, scale: 100 });
+    const from = await p.evaluate(() => {
+      const list = document.querySelector(".tl-rfiles");
+      const walker = document.createTreeWalker(list.closest(".tl-lane"), NodeFilter.SHOW_TEXT);
+      let words = walker.nextNode();
+      while (!words.data.includes("Here they are.")) words = walker.nextNode();
+      const range = document.createRange();
+      range.setStart(words, 0);
+      range.setEndAfter(list);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      const drop = Object.assign(document.createElement("div"), { id: "drop-here" });
+      drop.style.cssText = "position:fixed;right:0;top:80px;width:140px;height:140px;z-index:9999";
+      drop.addEventListener("dragover", (event) => event.preventDefault());
+      drop.addEventListener("drop", (event) => {
+        event.preventDefault();
+        window.__taken = { plain: event.dataTransfer.getData("text/plain"), rich: event.dataTransfer.getData("text/html") };
+      });
+      document.body.appendChild(drop);
+      const line = range.getClientRects()[0];
+      return { x: line.left + 30, y: line.top + line.height / 2 };
+    });
+    await p.mouse.move(from.x, from.y);
+    await p.mouse.down();
+    await p.waitForTimeout(300); // WebKit drags a selection that is held, and starts a new one under a quick move
+    await p.mouse.move(from.x + 40, from.y + 20, { steps: 4 });
+    await p.mouse.move(1370, 130, { steps: 6 });
+    await p.mouse.move(1370, 160, { steps: 3 }); // a place takes a drop once the drag has moved over it
+    await p.mouse.up();
+    await p.waitForFunction(() => window.__taken);
+    const taken = await p.evaluate(async () => {
+      const paper = document.createElement("div");
+      paper.innerHTML = window.__taken.rich;
+      document.body.appendChild(paper);
+      const unseen = [...paper.querySelectorAll("*")].filter((el) => parseFloat(getComputedStyle(el).fontSize) === 0).map((el) => el.textContent);
+      const rich = paper.textContent;
+      paper.remove();
+      await new Promise((done) => setTimeout(done));
+      return { plain: window.__taken.plain, rich, unseen, after: getComputedStyle(document.querySelector(".tl-rfile-rest")).fontSize };
+    });
+    for (const name of TWINS) {
+      assert(taken.plain.includes(name), "as plain text: " + taken.plain);
+      assert(taken.rich.includes(name), "with its look: " + taken.rich);
+    }
+    assertEqual(taken.unseen, [], "letters pasted with no size");
+    assertEqual(taken.after, "0px", "the card is as it was");
+    assertEqual(p.__errors, [], "the page reported errors");
+    await p.context().close();
   });
 
   await run.check("a click anywhere on the card opens it through the opener; Show in Finder shows it", async () => {
