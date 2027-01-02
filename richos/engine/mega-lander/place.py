@@ -293,10 +293,14 @@ def generate(root, args, media, active, save):
 def fingerprint(path):
     if not path.is_file():
         raise ValueError("missing project input: " + path.name)
-    value = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024*1024), b""):
-            value.update(chunk)
+        return hash_stream(stream)
+
+
+def hash_stream(stream):
+    value = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024*1024), b""):
+        value.update(chunk)
     return value.hexdigest()
 
 
@@ -403,12 +407,62 @@ def render(root, args, media, active, save, out):
     return None
 
 
+def collection(root, args, active, save):
+    """An explicit selection. Never sweep a project folder into a delivery."""
+    import zipfile
+    names = args["collection"]
+    if (not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)
+            or set(args) - {"obligation_id", "collection", "output"}):
+        raise ValueError("select individual checked files and a ZIP name")
+    with writing(root, args.get("output",""), active) as out:
+        if out.suffix.lower() != ".zip":
+            raise ValueError("use a ZIP output")
+        selection = {}
+        seen = set()
+        for name in names:
+            path = local(root, name)
+            key = unicodedata.normalize("NFD", path.name.casefold())
+            if (not path.is_file() or out == path or key in seen or "\\" in name
+                    or any(p.startswith(".") for p in Path(name).parts)):
+                raise ValueError("select distinct finished files with unique visible names")
+            seen.add(key)
+            selection[path] = fingerprint(path)
+            active()
+        receipt = "collections/" + digest(str(out.relative_to(root)))
+        files = {str(k.relative_to(root)):v for k,v in selection.items()}
+        previous = read_record(root, receipt)
+        if out.exists():
+            if previous.get("files") != files or previous.get("sha") != fingerprint(out):
+                raise ValueError("keep the earlier delivery and choose a new ZIP name")
+        else:
+            out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=root, prefix=".place-tmp-") as temp:
+                path = Path(temp)/"checked.zip"
+                with zipfile.ZipFile(path, "w") as archive:
+                    for source in selection:
+                        active()
+                        archive.write(source, source.name)
+                with zipfile.ZipFile(path) as archive:
+                    for source, expected in selection.items():
+                        active()
+                        with archive.open(source.name) as stream:
+                            if hash_stream(stream) != expected or fingerprint(source) != expected:
+                                raise ValueError("the selection changed while collecting files")
+                persist(root, receipt, dict(files=files, sha=fingerprint(path)), save)
+                active()
+                os.replace(path, local(root, args["output"]))
+        return [{"type":"text","text":str(path)} for path in (root, out)] + [
+            {"type":"text","text":json.dumps([p.name for p in selection], ensure_ascii=False)}]
+
+
 def work(root, state, thread, args, media, active, save):
     active()
     if root.is_symlink():
         raise ValueError("redirected project")
     root.mkdir(mode=0o700, exist_ok=True)
     blocks = [{"type":"text", "text":str(root)}]
+    if "collection" in args:
+        return collection(root, args, active, save)
     if args.get("progress"):
         return blocks + [{"type":"text", "text":json.dumps(progress(root), ensure_ascii=False)}]
     if "trace" in args and ("generate" in args or args.get("join") or not args.get("scripts")
@@ -501,6 +555,7 @@ DRAW = {"name":"place_draw",
         "description":"Shared RichPlace folder. Generate or edit a PNG with Codex using authorized references. Draw Three.js scripts to PNG or MP4, join clips or look at actual frames. See richplace/PRODUCTION.md.",
         "inputSchema":{"type":"object", "properties":{
             "obligation_id":{"type":"string", "description":"Assignment for an independent session."},
+            "collection":{**NAMES,"description":"Explicit checked project files to package privately into a new ZIP output. Unique visible filenames. Use a separate call."},
             "checkpoint":{"type":"object","description":"Stan only. Save actual progress and update the assignment. Omitted optional fields stay unchanged.",
                           "properties":CHECKPOINT,"required":["stage","checked","next"],"additionalProperties":False},
             "progress":{"type":"boolean","description":"Read the saved checkpoint, tool counts and outstanding attempts. Reconcile with inspect before retrying."},

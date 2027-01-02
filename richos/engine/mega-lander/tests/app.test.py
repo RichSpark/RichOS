@@ -318,6 +318,33 @@ class DesktopWork(unittest.TestCase):
             self.assertEqual(make.call_count, 1)
             self.assertEqual((root/"cut.mp4").read_text(), "accepted")
 
+    def test_richplace_private_collection_contains_only_verified_selection(self):
+        import zipfile
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        (root/"final").mkdir()
+        (root/"private.txt").write_text("outside the selected set")
+        (root/"link").symlink_to(root/"private.txt")
+        names = ["final/view-" + str(i) + ".png" for i in range(20)]
+        for name in names:
+            (root/name).write_text(name)
+        def collect(selected):
+            return Path(draw(collection=selected, output="Views.zip")[1]["text"])
+        for bad in ([], ["link"], ["../outside"], names + names, ["absent"]):
+            with self.assertRaises(ValueError):
+                collect(bad)
+        path = collect(names)
+        self.assertEqual(collect(names), path)
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(archive.namelist(), [Path(n).name for n in names])
+            self.assertEqual([archive.read(n).decode() for n in archive.namelist()], names)
+        before = path.read_bytes()
+        (root/names[0]).write_text("new revision")
+        with self.assertRaisesRegex(ValueError, "earlier delivery"):
+            collect(names)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_richplace_shared_files(self):
         def project(job="fixture-task", **args):
             return self.call("place_draw", dict(obligation_id=job, **args))

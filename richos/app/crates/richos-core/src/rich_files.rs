@@ -124,6 +124,7 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
         return Err("That is a folder or a special file. Attach one regular file at a time.".into());
     }
     let canonical = std::fs::canonicalize(given).map_err(|e| format!("I could not resolve that path: {e}."))?;
+    let mut production_lock = None;
     // A project belongs to the conversation that supplied its private material.
     // Open the actual file without consulting the team's working notes.
     if let Ok(receipts) = root.join("work-receipts").canonicalize() {
@@ -133,9 +134,20 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
             let partition = format!("{:x}", Sha256::digest(identity));
             let mut parts = relative.iter();
             let owner = parts.next();
-            if parts.next().is_some_and(|p| p.to_string_lossy().starts_with("place-")) {
+            if let Some(project) = parts.next().and_then(|p| p.to_str()).and_then(|p| p.strip_prefix("place-")) {
                 if owner != Some(std::ffi::OsStr::new(&partition)) {
                     return Err("This project belongs to another conversation.".into());
+                }
+                if parts.any(|part| part.to_string_lossy().starts_with('.')) {
+                    return Err("Choose a finished file outside the project records.".into());
+                }
+                // Project paths belong to one assignment. A retry can arrive on
+                // a new turn after restart or through the other teammate.
+                production_lock = Some(crate::work_status::lock_receipts(root, entity_id, thread_id)?);
+                let jobs = crate::assignment::read_all(root, entity_id, thread_id).map_err(|e| e.to_string())?;
+                if jobs.iter().any(|job| job.user_stop_requested_at_ms.is_some()
+                    && format!("{:x}", Sha256::digest(job.obligation_id.as_bytes())) == project) {
+                    return Err("This project was stopped. Continue it before delivering files.".into());
                 }
                 std::fs::File::open(&canonical).map_err(|e| format!("Could not open the project file: {e}"))?;
             }
@@ -143,7 +155,8 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
     }
     let canonical = canonical.to_string_lossy().into_owned();
     let id = attachment_id(thread_id, turn_id, &canonical);
-    if let Some(existing) = all(root).into_iter().find(|row| row.id == id) {
+    if let Some(existing) = all(root).into_iter().find(|row| row.id == id || (production_lock.is_some()
+        && row.entity_id == entity_id && row.thread_id == thread_id && row.path == canonical)) {
         return Ok(existing);
     }
     let name = Path::new(&canonical)
@@ -168,6 +181,7 @@ pub fn attach(root: &Path, entity_id: &str, thread_id: &str, turn_id: &str, aske
     // One `write` of one line in append mode: two attachments at once cannot interleave.
     let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| e.to_string())?;
     out.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    if production_lock.is_some() { out.sync_data().map_err(|e| e.to_string())?; }
     Ok(row)
 }
 
@@ -395,8 +409,12 @@ pub fn call(scope_path: &Path, name: &str, args: Value) -> Result<Value, String>
     // A background job's file belongs to its job, the way its question does.
     let turn = s.obligation_id.as_deref().unwrap_or(&s.turn_id);
     let row = attach(&s.root, &s.entity_id, &s.thread_id, turn, &s.asker, path)?;
-    Ok(json!({"attached": true, "id": row.id, "name": row.name,
-        "shown": "The user sees this file as a card under your reply and can open it."}))
+    let shown = if row.turn_id == turn {
+        "The user sees this file as a card under your reply and can open it."
+    } else {
+        "This project file already has a card in this chat. The original card was kept."
+    };
+    Ok(json!({"attached": true, "id": row.id, "name": row.name, "shown":shown}))
 }
 
 pub fn run_stdio(scope_path: &Path) -> io::Result<()> {
@@ -512,7 +530,37 @@ mod tests {
         assert!(attach_to("b").is_err());
         std::fs::write(&file, "Keep the shelves.").unwrap();
         assert!(attach_to("other").is_err());
-        assert!(attach_to("b").is_ok());
+        let first = attach_to("b").unwrap();
+        let second = attach(root, "a", "b", "recovery", "front_desk", file.to_str().unwrap()).unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(list(root,"a","b").len(),1);
+        assert_eq!(now(&locate(root, "b", &first.id).unwrap()), Now::Here { bytes: 17 });
+        let private = folder.join(".richplace");
+        std::fs::create_dir(&private).unwrap();
+        let note = private.join("checkpoint.json");
+        std::fs::write(&note, "{}").unwrap();
+        assert!(attach(root,"a","b","other","stu",note.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_stopped_production_cannot_deliver_late_cards() {
+        use sha2::{Digest, Sha256};
+        let dir = Dir::new("stopped");
+        let root = &dir.0;
+        let row = crate::assignment::register(root, &crate::assignment::Registration {
+            entity_id:"depot".into(), thread_id:"thread-one".into(), obligation_id:"saved-job".into(),
+            title:"Design a home".into(), instruction_ledger_ref:"ledger:thread-one:turn".into(),
+            instruction_sha256:"a".repeat(64), repositories:vec![], needs_screen:false,
+        }).unwrap();
+        let folder = root.join("work-receipts").join(format!("{:x}", Sha256::digest(br#"["depot","thread-one"]"#)))
+            .join(format!("place-{:x}", Sha256::digest(b"saved-job")));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Views.zip");
+        std::fs::write(&file, "a collection").unwrap();
+        crate::assignment::record_user_stop(root,"depot","thread-one",&row.id).unwrap();
+        let result = attach(root, "depot","thread-one","late","front_desk",file.to_str().unwrap());
+        assert!(result.unwrap_err().contains("stopped"));
+        assert!(all(root).is_empty());
     }
 
     #[test]
