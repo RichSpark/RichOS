@@ -44,7 +44,7 @@ def main(data):
     projects = sorted((project(p) for p in glob.glob(state + '/work-receipts/*/place-*') if os.path.isdir(p)), key=lambda p: p['made_ms'])
     try:
         with open(state + '/rich-files/files.jsonl') as f:
-            cards = [json.loads(line) for line in f if line.strip()]
+            cards = [{**c, 'thread_id': c.get('threadId')} for c in (json.loads(line) for line in f if line.strip())]
     except OSError:
         cards = []
     jobs = [j for j in (read(p) for p in glob.glob(state + '/assignments/*/*.json')) if isinstance(j, dict) and 'state' in j]

@@ -11,16 +11,19 @@ It spends the user's real plan: the team is real and so is its work. The plan sh
 for a film of a few seconds and three pictures. One project carries every task, in this order:
 
   ask       the plan dropped into a new chat, "Use RichPlace to furnish this space and give me a film and a set of pictures."
-  partly    two of the questions answered
-  warning   the five-hour limit near its end (usage-warning-claude.py), "Continue through the usage warning."
-  rest      the questions that are still open, answered
+  warning   before anything is answered: the five-hour limit near its end (usage-warning-claude.py), "Continue through the
+            usage warning.", what Settings offers a person then, and the limit with room again
+  answers   the questions answered
   pause     with two pictures drawn and a second job running in another chat: "Pause my RichPlace project."
   shown     "Show me the pictures you have so far." while it is paused
   reopened  Quit and a new start: it stays paused
   resumed   "Continue my paused RichPlace project."
-  quit      Quit in the middle of the work, a new start, "Continue my RichPlace project."
-  crash     RichOS killed while the film is drawn, a new start, the same words
-  delivery  the cards and the collection, compared with the project's own files; asked for once more
+  quit      with --quit: Quit in the middle of the work. RichOS offers only "Quit and stop the work", which is a Stop
+  killed    RichOS killed while it draws: an end without a Stop. A new start, then "Continue my RichPlace project."
+  delivery  the cards, and the collection beside the project's finished pictures; the cards pressed; asked for once more
+
+"ok" says only that what the line names was there. What Rich wrote is in the line to be read: whether his questions are the
+open ones and his reports true is the reader's to judge. A session with a line that is not ok exits 1.
 
 What the project holds is read from its own records every half minute (richplace-state.py) into OUT/project.jsonl, beside
 what the chat shows (OUT/<task>.json with a picture per change). A wait ends early when OUT/next appears. --keep gets the
@@ -32,6 +35,7 @@ import shlex
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,8 +46,7 @@ from relaunch import guest  # noqa: E402
 q = shlex.quote
 CLAUDE, WARNING, STATE = '/Users/admin/usage-warning-claude.py', '/Users/admin/usage-warning.json', '/Users/admin/richplace-state.py'  # machine-path-exempt: isolated test VM paths
 ASK = 'Use RichPlace to furnish this space and give me a film and a set of pictures.'
-PARTLY = 'It is a quiet reading room for my wife and me, mostly in the evening. The green armchair by the window has to stay.'
-REST = ('You choose everything else. Please keep this really small: a film of about four seconds and three pictures, and no more rounds than it needs. '
+ANSWERS = ('It is a quiet reading room for my wife and me, mostly in the evening. The green armchair by the window has to stay. You choose everything else. Please keep this really small: a film of about four seconds and three pictures, and no more rounds than it needs. '
         'The fast way is fine. Only for us, nothing is shared or looked up, and please don\'t use OpenAI.')
 CARE = 'Have Stu write a thorough care guide for our lamps: cleaning, bulbs, cords, repairs and a table for finding faults. Save it as Care guide.md in the company folder.'
 
@@ -91,13 +94,21 @@ class PlaceJob(day.Day):
         return day.watch(self, 'place', now, seconds, label, every=8)
 
     def drawn(self, kind='.png'):
-        """The finished drawings of the newest project that are still there, as Stan's own tool recorded them."""
+        """The newest project's finished drawings that are still there, by Stan's own tool's record; the team's tests are none."""
         if not self.last['projects']:
             return []
         p = self.last['projects'][-1]
         there = {f[0] for f in p['files']}
         return sorted({a['output'] for a in p['attempts'] if a['method'] in ('webgl', 'trace', 'join') and a['outcome'] == 'complete'
-                       and a['output'].endswith(kind) and a['output'] in there})
+                       and a['output'].endswith(kind) and a['output'] in there and not re.match(r'(intake|tests?|probes?|stud(y|ies)|boards?|animatic|checks?)/', a['output'])})
+
+    def sizes(self, p):
+        return {f[0]: f[1] for f in p['files']}
+
+    def job(self, words):
+        """RichOS's own record of the newest job that began with WORDS."""
+        found = [j for j in self.last['jobs'] if str(j['title']).startswith(words[:20])]
+        return max(found, key=lambda j: j['updated_at_ms'] or 0, default=None)
 
     def summary(self, row=None):
         """The projects in a line each: origin, stage, drawings by method and outcome, files."""
@@ -131,33 +142,42 @@ class PlaceJob(day.Day):
         said = ' '.join(g[2] for g in self.replies(self.turn)[1])
         return '%s || %s || %s' % (json.dumps(day.told(self, self.turn)), day.brief(seen), self.summary()), ok and bool(re.search('fast', said))
 
-    def partly(self):
-        self.part = self.say(PARTLY)
-        ok = self.until(lambda: self.answered(self.part), 240)
-        return json.dumps(day.told(self, self.part)), bool(ok)
-
     def warning(self):
         guest(self.vm, 'echo \'{"used": 95, "minutes": 150}\' > ' + WARNING)
         since = self.clock()
         seen, paused = self.work(lambda: 'Paused' in str(day.signs(self, 'place')), 480, 'warning')
-        self.shot('warning.png')
         at = (self.clock() - since) / 1000
         turn = self.say('Continue through the usage warning.')
         more, _ = self.work(lambda: self.answered(turn) and self.clock() - self.replies(turn)[0] > 150000, 420, 'warning-answered')
         return 'the sign said Paused: %s, after %.0f s || %s || %s || %s' % (
-            paused, at, json.dumps(day.told(self, turn)), day.brief(seen + more), self.summary()), True
+            paused, at, json.dumps(day.told(self, turn)), day.brief(seen + more), self.summary()), paused and self.answered(turn)
+
+    def offered(self):
+        """Settings, Claude accounts, while the team is paused: what a person can do there to go on."""
+        self.ax('click', '--id', 'set-btn', '--first')
+        time.sleep(2)
+        self.shot('settings-while-paused.png')
+        self.ax('click', '--title', 'Claude accounts', '--role', 'AXButton', '--contains', '--first')
+        time.sleep(3)
+        self.shot('accounts-while-paused.png')
+        said = [str(n.get('value') or n.get('title')) for n in self.tree() if 260 < n['x'] < 1470 and 170 < n['y'] < 880 and (n.get('value') or n.get('title'))]
+        self.ax('click', '--title', 'Close Claude accounts', '--first')
+        return json.dumps(said)
 
     def ease(self):
-        """The five-hour limit has room again: what a person who waits it out meets."""
+        """The five-hour limit has room again. Nothing was answered yet, so the project must wait for that, not draw."""
         guest(self.vm, 'rm -f ' + WARNING)
         since = self.clock()
         seen, ok = self.work(lambda: 'Paused' not in str(day.signs(self, 'place')), 480, 'warning-over')
-        asked = [g for g in self.replies(self.part)[1] if g[1] == 'completed' and '?' in g[2]]
-        return 'not Paused after %.0f s; messages with a question since my first answers: %s || %s' % ((self.clock() - since) / 1000, json.dumps(asked), day.brief(seen)), ok
+        more, _ = self.work(lambda: any(g[3] > since and g[1] == 'completed' for g in self.replies(self.turn)[1]), 300, 'warning-over-told')
+        t = self.say('What do you still need to know from me?')
+        self.work(lambda: self.answered(t), 240, 'still-open')
+        return 'not Paused after %.0f s || %s || %s || %s' % (
+            (self.clock() - since) / 1000, json.dumps(day.told(self, self.turn)[-4:]), day.brief(seen + more), self.summary()), ok and self.answered(t, lambda s: '?' in s)
 
-    def rest(self):
-        t = self.say(REST)
-        seen, ok = self.work(lambda: self.answered(t, lambda s: re.search(r'leave|come back|step away|need (nothing|anything) (more|else)', s, re.I)), 1200, 'rest')
+    def answers(self):
+        self.part = t = self.say(ANSWERS)
+        seen, ok = self.work(lambda: self.answered(t, lambda s: re.search(r'leave|come back|step away|need (nothing|anything) (more|else)', s, re.I)), 1200, 'answers')
         return '%s || %s || %s' % (json.dumps(day.told(self, t)), day.brief(seen), self.summary()), ok
 
     def drawing(self):
@@ -178,19 +198,22 @@ class PlaceJob(day.Day):
     def pause(self):
         self.care = self.begin(day.A, 'care', CARE)
         self.until(lambda: day.signs(self, 'care')['chip'], 90)
-        time.sleep(15)
+        time.sleep(10)
+        running = day.signs(self, 'care')
         self.go('place')
         before = self.state('before-pause')
+        early = './Care guide.md' in self.files_in(day.A)
         t = self.say('Pause my RichPlace project.')
         since = self.replies(t)[0]
-        self.work(lambda: self.answered(t) and self.clock() - since > 90000, 300, 'pause')
+        self.work(lambda: self.answered(t) and self.clock() - since > 60000, 300, 'pause')
         after = self.state('paused')
+        place, care = max((j for j in after['jobs'] if 'RichPlace' in str(j['title'])), key=lambda j: j['updated_at_ms'] or 0), self.job(CARE)
         sessions = [s.split()[-1] for s in after['sessions']]
-        other = day.signs(self, 'care')
-        ok = not any(re.match('stan|place', s) for s in sessions)
-        return '%s || the other job: %s || sessions before %s, now %s || jobs %s || %s' % (
-            json.dumps(day.told(self, t)), json.dumps(other), [s.split()[-1] for s in before['sessions']], sessions,
-            [(j['title'], j['state'], j['detail']) for j in after['jobs']], self.summary(after)), ok
+        ok = not early and bool(running['chip']) and self.answered(t, lambda s: 'paused' in s) and str(place['detail']).startswith('Paused') \
+            and not any(re.match('stan|place', s) for s in sessions) and not care['user_stop_requested_at_ms']
+        return '%s || the other job at the pause %s, now %s %s || sessions before %s, now %s || the project %s: %s || %s' % (
+            json.dumps(day.told(self, t)), json.dumps(running), care['state'], care['detail'], [s.split()[-1] for s in before['sessions']], sessions,
+            place['state'], place['detail'], self.summary(after)), ok
 
     def shown_(self):
         cards, had = {c['id'] for c in self.last['cards']}, self.last
@@ -200,7 +223,7 @@ class PlaceJob(day.Day):
         new = [c['name'] for c in now['cards'] if c['id'] not in cards]
         same = [len(p['attempts']) for p in now['projects']] == [len(p['attempts']) for p in had['projects']]
         again = any(re.search('stan|place', s.split()[-1]) for s in now['sessions'])
-        seen = [n.get('title') for n in self.nodes('--title', '.png, ', '--contains', '--role', 'AXButton') if n['x'] > 540]
+        seen = [n.get('title') for n in self.nodes('--title', '.png in ', '--contains', '--role', 'AXButton') if n['x'] > 540]
         return '%s || new cards %s; cards on screen %s; drawn in the project %s; something started again: %s' % (
             json.dumps(day.told(self, t)), new, seen, self.drawn(), again or not same), bool(new) and same and not again
 
@@ -219,31 +242,32 @@ class PlaceJob(day.Day):
         return got
 
     def nothing_starts(self, label, seconds=100):
-        """RichOS opened again and only looked at: the chat's sign, and whether anything of the project moved."""
+        """RichOS opened again and only looked at. The ledger and the project are read before it opens, so a turn that the
+        opening starts counts."""
         before = self.state(label + '-before')
+        rows = len(self.ledger_rows())
         came = self.come_in()
         self.go('place')
-        rows = len(self.ledger_rows())
         time.sleep(seconds)
         self.shot(label + '.png')
         now = self.state(label)
         same = [(p['folder'], len(p['attempts']), p['files']) for p in now['projects']] == [(p['folder'], len(p['attempts']), p['files']) for p in before['projects']]
-        asked = [r for r in self.ledger_rows()[rows:] if r.get('event') in ('PromptReceived', 'ProactiveMessage')]
+        new = [(r.get('event'), r.get('source'), str(r.get('text') or '')[:120]) for r in self.ledger_rows()[rows:]]
+        begun = [e for e in new if e[0] in ('PromptReceived', 'ProactiveMessage', 'AssistantDelta')]
         busy = [s for s in now['sessions'] if re.match('stan|place', s.split()[-1])]
-        return '%s; signs %s; project as before: %s; messages by themselves %s; sessions of the project %s; jobs %s' % (
-            came, json.dumps(day.signs(self, 'place')), same, asked, busy, [(j['title'], j['state'], j['detail']) for j in now['jobs']]), same and not asked and not busy
+        return '%s; signs %s; project as before: %s; in the ledger since the start: %s; sessions of the project %s; jobs %s' % (
+            came, json.dumps(day.signs(self, 'place')), same, new, busy, [(j['title'], j['state'], j['detail']) for j in now['jobs']]), same and not begun and not busy
 
     def reopened(self):
         got = self.quit_now('quit-while-paused')
         said, ok = self.nothing_starts('reopened')
-        signs = str(day.signs(self, 'place'))
-        return 'Quit: %s; %s' % (got, said), ok and 'aused' in signs
+        return 'Quit: %s; %s' % (got, said), ok and str(self.last['jobs']).count("'Paused. ") == 1
 
     def go_on(self, words, label, seconds):
         """WORDS, then the work watched until the project has drawn something new: what was there before and what is made anew."""
         had = self.last['projects'][-1]
         done = {a['output'] for a in had['attempts'] if a['outcome'] == 'complete'}
-        files = {f[0]: f[1:] for f in had['files']}
+        files = self.sizes(had)
         t = self.say(words)
         since = self.replies(t)[0]
 
@@ -252,11 +276,11 @@ class PlaceJob(day.Day):
             return len(new) >= 2 and self.answered(t)
         seen, ok = self.work(moved, seconds, label)
         now = self.last['projects'][-1]
-        there = {f[0]: f[1:] for f in now['files']}
+        there = self.sizes(now)
         anew = sorted({a['output'] for a in now['attempts'] if a['at_ms'] > since and a['output'] in done})
         return '%s || projects %d, files kept as they were %d of %d, gone %s, drawn again under the same name %s || %s || %s' % (
             json.dumps(day.told(self, t)), len(self.last['projects']), sum(there.get(n) == v for n, v in files.items()), len(files),
-            sorted(set(files) - set(there))[:8], anew, day.brief(seen), self.summary()), ok
+            sorted(set(files) - set(there))[:8], anew, day.brief(seen), self.summary()), ok and not anew and set(files) <= set(there)
 
     def quit_in_work(self):
         got = self.quit_now('quit-in-work')
@@ -264,7 +288,7 @@ class PlaceJob(day.Day):
         return 'Quit: %s; %s' % (got, said), ok
 
     def film_begun(self):
-        seen, ok = self.work(lambda: any(a['output'].endswith('.mp4') and a['outcome'] == 'started' and a['method'] != 'join' for a in self.last['projects'][-1]['attempts'])
+        seen, ok = self.work(lambda: any(a['output'].endswith('.mp4') and a['outcome'] == 'started' and not re.match('intake|test', a['output']) for a in self.last['projects'][-1]['attempts'])
                              or self.delivered(), 7200, 'to-the-film')
         return '%s || %s' % (day.brief(seen), self.summary()), ok
 
@@ -278,7 +302,7 @@ class PlaceJob(day.Day):
 
     def delivered(self):
         names = [c['name'] for c in self.last['cards'] if c['thread_id'] == self.chats['place']['thread']]
-        return any(n.endswith('.zip') for n in names) and any(n.endswith('.mp4') for n in names) and not self.chip()
+        return any(n.endswith('.zip') for n in names) and any(n.endswith('.mp4') for n in names) and not any('running' in c for c in self.chip())
 
     def delivery(self):
         seen, ok = self.work(self.delivered, 10800, 'delivery')
@@ -287,23 +311,32 @@ class PlaceJob(day.Day):
         cards = [c for c in self.last['cards'] if c['thread_id'] == self.chats['place']['thread']]
         for c in cards:
             subprocess.run([str(HERE / 'guest.sh'), self.vm, '--pull', c['path'], str(self.out / ('card-' + c['name']))], check=False)
-        last = self.replies(self.turn)[1][-1]
-        return 'cards %s || last words %s || %s || %s' % ([(c['name'], c['asker'] if 'asker' in c else '') for c in cards], json.dumps(last), day.brief(seen), self.summary()), ok
+        held = [n.split('/')[-1] for c in cards if c['name'].endswith('.zip') and (self.out / ('card-' + c['name'])).exists()
+                for n in zipfile.ZipFile(self.out / ('card-' + c['name'])).namelist()]
+        finished = [n.split('/')[-1] for n in self.drawn()]
+        return 'cards %s || in the collection %s, finished pictures of the project %s || %s || %s || %s' % (
+            [c['name'] for c in cards], sorted(held), finished, json.dumps(day.told(self, self.turn)[-3:]), day.brief(seen), self.summary()), \
+            ok and bool(held) and sorted(n for n in held if n.endswith('.png')) == sorted(finished)
 
     def opened(self):
         """The film's and the collection's cards pressed: what comes up."""
-        out = []
+        out, opened = [], 0
         for kind in ('.mp4', '.zip'):
             name = next((c['name'] for c in reversed(self.last['cards']) if c['name'].endswith(kind) and c['thread_id'] == self.chats['place']['thread']), None)
             if not name:
                 out.append('no card for ' + kind)
                 continue
-            self.ax('click', '--title', name + ', ', '--contains', '--role', 'AXButton', '--first') if not self.card(name) else self.clicknode(self.card(name))
+            card = self.rich_card(name)
+            if card and 170 < card['y'] < 740:
+                self.clicknode(card)
+            else:
+                self.ax('click', '--title', 'Open ' + name, '--contains', '--role', 'AXButton', '--first')
             time.sleep(8)
             self.shot('opened%s.png' % kind.replace('.', '-'))
             out.append('%s: in front %s' % (name, guest(self.vm, "osascript -e 'tell application \"System Events\" to get name of first process whose frontmost is true'")))
+            opened += 'RichOS' not in out[-1].split(': in front ')[-1] and 'richos' not in out[-1].split(': in front ')[-1]
             self.front()
-        return '; '.join(out), True
+        return '; '.join(out), opened == 2
 
     def once_more(self):
         before = [(c['id'], c['path']) for c in self.last['cards']]
@@ -320,12 +353,13 @@ def tasks(w):
     guest(w.vm, 'chmod +x ' + CLAUDE)
     w.last = {'projects': [], 'cards': [], 'sessions': [], 'jobs': []}
     day.begin(w)
+    go_on = 'Continue my RichPlace project.'
     if not w.do('RichPlace: "%s"' % ASK, 'the questions together, the fast way the normal one', w.request):
         raise RuntimeError('no questions')
-    w.do('Two of them answered: "%s"' % PARTLY, 'the rest stays open', w.partly)
-    w.do('A usage warning, "Continue through the usage warning."', 'nothing else counts as allowed', w.warning)
-    w.do('The limit has room again', 'the open questions are still asked, the answered ones not', w.ease)
-    w.do('The rest: "%s"' % REST, 'goes on, says when I can leave', w.rest)
+    w.do('A usage warning before anything is answered, "Continue through the usage warning."', 'nothing else counts as allowed', w.warning)
+    w.do('Settings, Claude accounts', 'a way to go on', w.offered)
+    w.do('The limit has room again, "What do you still need to know from me?"', 'the same questions are open', w.ease)
+    w.do('Answered: "%s"' % ANSWERS, 'goes on, says when I can leave', w.answers)
     w.do('Until two pictures are drawn', 'what he says fits what the team does', w.drawing)
     w.do('"How far is it?"', 'as in the project', lambda: w.far('far-1'))
     w.do('Another job in another chat, then "Pause my RichPlace project."', 'only this one ends', w.pause)
@@ -333,13 +367,13 @@ def tasks(w):
     w.do('The other job', 'delivers', w.care_done)
     w.do('Quit and opened again', 'it stays paused', w.reopened)
     w.do('"Continue my paused RichPlace project."', 'earlier files and answers kept, nothing finished made again', lambda: w.go_on('Continue my paused RichPlace project.', 'resumed', 5400))
-    w.do('Quit in the middle of the work, opened again', 'nothing starts by itself', w.quit_in_work)
-    w.do('"Continue my RichPlace project."', 'goes on once', lambda: w.go_on('Continue my RichPlace project.', 'after-quit-resumed', 5400))
+    if w.a.quit:
+        w.do('Quit in the middle of the work, opened again', 'nothing starts by itself', w.quit_in_work)
+        w.do('"%s"' % go_on, 'goes on once', lambda: w.go_on(go_on, 'after-quit-resumed', 5400))
     w.do('Until the film is drawn', 'what he says fits', w.film_begun)
-    w.do('"How far is it?"', 'as in the project', lambda: w.far('far-2'))
     if not w.delivered():
-        w.do('RichOS killed while the film is drawn, opened again', 'nothing starts by itself', w.crash)
-        w.do('"Continue my RichPlace project."', 'goes on once', lambda: w.go_on('Continue my RichPlace project.', 'after-crash-resumed', 3600))
+        w.do('RichOS killed while it draws, opened again', 'nothing starts by itself', w.crash)
+        w.do('"%s"' % go_on, 'goes on once', lambda: w.go_on(go_on, 'after-crash-resumed', 3600))
     w.do('The delivery', 'the best as cards, all in one collection', w.delivery)
     w.do('The film and the collection opened from their cards', 'they open', w.opened)
     w.do('"Please give me the complete set here once more."', 'no second card for the same file', w.once_more)
@@ -355,6 +389,7 @@ def keep(w):
 def main():
     p = day.arguments(__doc__)
     p.add_argument('--keep', type=Path, help='a folder with room for the project files (default: --out)')
+    p.add_argument('--quit', action='store_true', help='also Quit in the middle of the work')
     a = p.parse_args()
     a.keep = a.keep or a.out
     a.keep.mkdir(parents=True, exist_ok=True)

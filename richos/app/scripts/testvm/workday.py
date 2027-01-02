@@ -129,6 +129,7 @@ class Day(place.PlaceWalk):
             print('no picture', str(exc)[-150:])
         row = {'n': name, 'at': at.strftime('%H:%M:%S'), 'seconds': round(time.monotonic() - began, 1),
                'did': what, 'expected': expect, 'happened': happened, 'ok': ok}
+        self.short = getattr(self, 'short', 0) + (not ok)
         with (self.out / 'log.jsonl').open('a') as f:
             f.write(json.dumps(row) + '\n')
         print('%s %s %s | %s -> %s' % (name, row['at'], 'ok' if ok else 'STOPPED' if ok is None else 'WRONG',
@@ -275,6 +276,11 @@ class Day(place.PlaceWalk):
 
     def ask_new(self, company, name, text, want=None, within=300):
         return self.answer(self.begin(company, name, text), want, within)
+
+    def rich_card(self, name):
+        """Rich's own card of the file NAME, the lowest one: its button says "Open NAME in Preview, ..."."""
+        found = [n for n in self.nodes('--title', 'Open ' + name, '--contains', '--role', 'AXButton') if n['x'] > 540]
+        return max(found, key=lambda n: n['y'], default=None)
 
     # --- files ---------------------------------------------------------------------------------
     def drop_files(self, files):
@@ -457,5 +463,6 @@ def run(kind, tasks, a, keep=None):
             print('RichOS quit', flush=True)
         except Exception as exc:
             print('quit:', str(exc)[-200:])
+    rc = rc or int(getattr(w, 'short', 0) > 0)
     print('session exit', rc, 'last task', w.n, flush=True)
     return rc
