@@ -11974,7 +11974,7 @@
           "default": "/Users/alex/ab/femcboost",
           "path": "scripts/hooks/guard-brief-verification-scope.sh",
           "optional_file": true,
-          "sha256": "c72be19d93dc46ee6d2e020ab3b368bf56d6528495265b255dce09c5e944cc3e",
+          "sha256": "b8c3ebcb6f364adc29111064d42a8d6c7d6f40207fd0554711006bbb7051eabd",
           "evidence": "Full external guard reviewed: parses a literal Agent prompt through stdlib Python and grep, no config/import/source. The fixed test prompt has no full-suite-ack so no state write. Changed bytes require review; absent file is an explicit skipped case, not a pass. Renewed 2026-10-24 (femcboost f6eed65ba, 3619a35d7): the FULL_SELECTION --working pattern accepts only argument tokens between the selector and --working (a new ARG regex); no new config, import, source or state write."
         },
         {
@@ -11983,7 +11983,7 @@
           "default": "/Users/alex/ab/femcboost",
           "path": "scripts/hooks/guard-brief-verification-scope.sh",
           "optional_file": true,
-          "sha256": "c72be19d93dc46ee6d2e020ab3b368bf56d6528495265b255dce09c5e944cc3e",
+          "sha256": "b8c3ebcb6f364adc29111064d42a8d6c7d6f40207fd0554711006bbb7051eabd",
           "evidence": "Full external guard reviewed: parses a literal Agent prompt through stdlib Python and grep, no config/import/source. The fixed test prompt has no full-suite-ack so no state write. Changed bytes require review; absent file is an explicit skipped case, not a pass. Reviewed 2026-10-24: committed R3 changes only literal selector argument and prohibition matching. Execution/readers remain stdlib Python, grep and the existing acknowledgement log; no new configuration, import or source edge. Qualification renewed against the actual already-committed reader so pins remain truthful."
         },
         {
@@ -11992,7 +11992,7 @@
           "default": "/Users/alex/ab/femcboost",
           "path": "scripts/hooks/guard-brief-verification-scope.sh",
           "optional_file": true,
-          "sha256": "c72be19d93dc46ee6d2e020ab3b368bf56d6528495265b255dce09c5e944cc3e",
+          "sha256": "b8c3ebcb6f364adc29111064d42a8d6c7d6f40207fd0554711006bbb7051eabd",
           "evidence": "Full external guard reviewed: parses a literal Agent prompt through stdlib Python and grep, no config/import/source. The fixed test prompt has no full-suite-ack so no state write. Changed bytes require review; absent file is an explicit skipped case, not a pass."
         }
       ]
