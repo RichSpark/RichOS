@@ -58,6 +58,8 @@ const HELP = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOBILE = join(HERE, '..', '..', '..', 'mobile');
 
+/// A pipe takes 64 KB at a time and process.exit drops the rest: the page of a long chat is more than that.
+const printed = () => new Promise(done => process.stdout.write('', done));
 function die(code, sentence) { process.stderr.write('phone-client: ' + sentence + '\n'); process.exit(code); }
 function args(argv) {
   const out = { _: [] };
@@ -281,6 +283,7 @@ async function main() {
       if (r.headers.get('content-type')?.includes('json')) {
         clearTimeout(timer);
         console.log(JSON.stringify({ event: 'page', data: await r.json() }));
+        await printed();
         process.exit(0);
       }
       let pending = '';
@@ -302,6 +305,7 @@ async function main() {
     } catch (e) { if (!abort.signal.aborted) { clearTimeout(timer); die(2, `the stream ended: ${e.message}`); } }
     clearTimeout(timer);
     console.log(JSON.stringify({ ok: wanted ? seen : frames > 0, frames, until: o.until || null }));
+    await printed();
     process.exit((wanted ? seen : frames > 0) ? 0 : 1);
   }
 

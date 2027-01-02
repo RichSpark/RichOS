@@ -411,7 +411,8 @@ class Walk(home_video.Walk):
             time.sleep(1.8)
 
         def page(k, name):
-            node = self.node('--id', 'nr-' + k)
+            # a busy guest can give no answer once: the bar is asked three times before the menu is opened
+            node = next(filter(None, (self.node('--id', 'nr-' + k) or time.sleep(1) for _ in range(3))), None)
             if node:
                 self.real_click(node)
             else:

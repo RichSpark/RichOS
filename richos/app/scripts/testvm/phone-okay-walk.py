@@ -40,6 +40,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -383,7 +384,11 @@ class PhoneOkayWalk(jobs.JobWalk):
                 break
             have, first, more = [m['id'] for m in page['messages']] + have, page['messages'][0]['cursor'], page.get('more', len(page['messages']) == 40)
         row.update(rows_of_the_chat=len(whole), opened_with=len(opening['messages']), said_more=opening.get('more'), pages=pages)
+        # every message a person sent and every whole answer of the ledger's chat is a row
+        turns = {r['turn_id'] for r in self.ledger() if r.get('event') == 'PromptReceived' and r.get('thread_id') == made}
+        row['turns_in_the_ledger'] = len(turns)
         return [w for w in (len(whole) <= 200 and 'the chat is not long enough: %d rows' % len(whole),
+                            len(whole) < 2 * len(turns) and 'the phone gets %d rows for %d turns' % (len(whole), len(turns)),
                             [m['id'] for m in opening['messages']] != whole[-100:] and 'the chat does not open at its newest 100 messages',
                             opening.get('more') is not True and 'the phone is not told of older messages',
                             have != whole and 'the pages together are not the chat: %d rows, %d of them different, of %d' % (len(have), len(set(have)), len(whole))) if w]
@@ -393,21 +398,24 @@ class PhoneOkayWalk(jobs.JobWalk):
         file.write_text('Market stand\nThe stand is number 47 and opens at 8:15.\n')
         text, id = 'Which number does our stand have? Just the number, from this file.', 'okay-walk-share-%d' % int(time.time())
         ask = ('share', '--thread', self.chat, '--file', file, '--type', 'text/plain', '--text', text, '--id', id)
+        known = {m['id'] for m in self.history('thread_id=' + self.chat)['messages']}
         row['first'] = (self.client(*ask)[1] or [{}])[-1]
         row['again'] = (self.client(*ask)[1] or [{}])[-1]
-        mine = lambda: [r for r in self.ledger() if r.get('event') == 'PromptReceived' and text in str(r.get('text'))]
-        said = lambda: [m for m in self.history('thread_id=' + self.chat)['messages'] if m['role'] == 'rich' and m['complete'] and '47' in (m.get('text') or '')]
+        mine = lambda: [r for r in self.ledger() if r.get('event') == 'PromptReceived' and text in str(r.get('text'))]  # in every chat
+        said = lambda: [m for m in self.history('thread_id=' + self.chat)['messages'] if m['role'] == 'rich' and m['complete'] and re.search(r'\b47\b', m.get('text') or '') and m['id'] not in known]
         row['answered_after_s'] = self.wait_until(said, 240)
         time.sleep(20)  # a second copy would have come by now
         row['times_received'], row['answers'] = len(mine()), [m['text'] for m in said()]
         row['in_the_phones_chat'] = [[m['role'], m['kind'], (m.get('file') or {}).get('name'), m.get('text')] for m in self.history('thread_id=' + self.chat)['messages'][-4:]]
         row['files_on_the_mac'] = guest(self.vm, 'find %s -type f -name "Market*"' % shlex.quote(self.app_data() + '/attachments')).splitlines()
+        row['in_this_chat'] = [r.get('thread_id') for r in mine()] == [self.chat] and all('/%s/' % self.chat in f for f in row['files_on_the_mac'])
         self.front()
         self.shot('share-mac.png')
         return [w for w in (not row['first'].get('ok') and 'the Mac did not take the file: %s' % row['first'],
                             ((row['again'].get('message') or {}).get('body') or {}).get('duplicate') is not True and 'the same share again was not known: %s' % row['again'],
                             row['times_received'] != 1 and 'the share came %d times' % row['times_received'],
                             len(row['files_on_the_mac']) != 1 and 'the file lies on the Mac %d times' % len(row['files_on_the_mac']),
+                            not row['in_this_chat'] and 'the message or the file lies in another chat',
                             row['answered_after_s'] is None and 'Rich did not answer from the file') if w]
 
     def run(self, step):

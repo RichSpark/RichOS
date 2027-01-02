@@ -36,7 +36,7 @@
 #   T1-T6   timeline: first change, no change, no baseline, stats, refusals
 #   CP1-CP4 connect-probe: an enrolling service is 0, a refusing one 1, none 2;
 #           the token is never printed
-#   N1-N7   phone-client: a foreign Mac that refuses the credential is the
+#   N1-N8   phone-client: a foreign Mac that refuses the credential is the
 #           answer, one that ACCEPTS it exits non-zero; argument refusals
 #   K1-K5   flake-rate: counts, interleaving, a kept failing log, refusals
 #   BE1-BE4 beside: two pictures at one height or at one scale; refusals
@@ -793,7 +793,7 @@ expect "SL4 slow-shutdown.py --ms 300 forwards SIGTERM no sooner than 300 ms and
 echo "=== N. phone-client: the headless phone ==="
 
 if ! command -v node >/dev/null 2>&1; then
-  skip "N1-N7 phone-client" "node is not installed, and the tool is the production mobile client, which is JavaScript"
+  skip "N1-N8 phone-client" "node is not installed, and the tool is the production mobile client, which is JavaScript"
 else
   # A stub Mac on loopback: it issues a challenge like the real listener, then answers every
   # signed request with the status it was started with. 404 is what a RichOS listener says to
@@ -804,7 +804,7 @@ import { writeFileSync } from 'node:fs';
 const [status, portFile] = process.argv.slice(2);
 const server = createServer((req, res) => {
   if (req.url === '/api/challenge') { res.writeHead(404, { 'X-RichOS-Challenge': 'stub-challenge' }); res.end(); return; }
-  res.writeHead(Number(status), { 'Content-Type': 'application/json' }); res.end(status === '200' ? '{"accepted":true}' : '');
+  res.writeHead(Number(status), { 'Content-Type': 'application/json' }); res.end(status !== '200' ? '' : req.url.includes('before=') ? JSON.stringify({ messages: [{ text: 'x'.repeat(300000) }] }) : '{"accepted":true}');
 });
 server.listen(0, '127.0.0.1', () => writeFileSync(portFile, String(server.address().port)));
 setTimeout(() => process.exit(0), 20000).unref?.();
@@ -851,8 +851,10 @@ JS
   stub_start 200
   sed "s#https://vm.example#$ORIGIN#" "$TMP/phone.json" > "$TMP/phone-stub.json"
   run node "$QA/phone-client.mjs" share --state "$TMP/phone-stub.json" --thread chat --file "$TMP/stand.txt" --type text/plain --id share-1
+  LONG="$(node "$QA/phone-client.mjs" watch --state "$TMP/phone-stub.json" --query "before=1" 2>&1 | (sleep 1; wc -c) | tr -d ' ')"
   stub_stop
   expect "N7 a share is the file's upload and then the message, both taken" 0 '"id":"share-1","upload":{"status":200'
+  if [ "$LONG" -gt 300000 ]; then ok "N8 the page of a long chat comes whole through a pipe that is read late"; else bad "N8 the page of a long chat comes whole through a pipe that is read late" "$LONG bytes"; fi
 fi
 
 echo ""
