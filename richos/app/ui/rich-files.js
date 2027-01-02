@@ -109,6 +109,57 @@
     el.addEventListener("animationend", () => el.classList.remove("is-arriving"), { once: true });
   }
 
+  // A NAME TOO LONG FOR ITS CARD IS CUT IN THE MIDDLE (CEO 2027-01-02: "a long name is cut in the
+  // middle instead of at the end, the way the Finder does it, so the difference stays visible").
+  // The line holds its beginning, one "…" and its end with the ending (.pdf). The letters between
+  // stay in the line with no size (`.tl-rfile-rest`) and the "…" cannot be selected, so a copied
+  // selection carries the whole name. "Make a video" draws the page's own text, so the "…" is text
+  // here and not left to the style sheet. The line is as wide as the card allows whatever it says
+  // and as tall as its letters, so the observer hears the window, the panel and the text size.
+  const pen = document.createElement("canvas").getContext("2d");
+  const names = new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) if (contentRect.width) fitName(target, contentRect.width);
+  });
+
+  function fitName(line, width) {
+    const name = line.__name;
+    pen.font = getComputedStyle(line).font;
+    // The page rounds each piece of text up to 1/64 px; the tenth keeps it from overflowing.
+    const fits = (text) => pen.measureText(text).width <= width - 0.1;
+    let parts = [name];
+    if (!fits(name)) {
+      // Whole letters as a person sees them: an accent or a joined emoji is never cut apart.
+      const letters = Array.from(new Intl.Segmenter().segment(name), (s) => s.segment);
+      const ending = (/\.\w{1,8}$/.exec(name) || [""])[0].length;
+      const cut = (kept) => {
+        const tail = Math.min(kept, Math.max(ending, Math.floor(kept / 2)));
+        const from = kept - tail, to = letters.length - tail;
+        return [letters.slice(0, from), letters.slice(from, to), letters.slice(to)].map((part) => part.join(""));
+      };
+      let low = 0, high = letters.length - 1;
+      while (low < high) {
+        const kept = Math.ceil((low + high) / 2), [start, , end] = cut(kept);
+        if (fits(start + "…" + end)) low = kept;
+        else high = kept - 1;
+      }
+      const [start, rest, end] = cut(low);
+      parts = [start, node("span", "tl-rfile-dots", "…"), node("span", "tl-rfile-rest", rest), end];
+    }
+    line.replaceChildren(...parts);
+    // Measured before the app's letters were there: observed again, the line is fitted again.
+    if (document.fonts.status === "loading") document.fonts.ready.then(() => { names.unobserve(line); names.observe(line); });
+  }
+
+  // Text pasted with its look (a mail, a document) keeps the size it was copied with, so the letters
+  // between have theirs while the page writes the selection down, which it does right after this.
+  for (const take of ["copy", "dragstart"]) {
+    document.addEventListener(take, () => {
+      const rest = [...document.querySelectorAll(".tl-rfile-rest")];
+      for (const el of rest) el.style.fontSize = "inherit";
+      setTimeout(() => { for (const el of rest) el.style.fontSize = ""; });
+    });
+  }
+
   function card(item, opts) {
     const f = item.file || {};
     if (f.moments) return mediaCard(item, f, opts);
@@ -131,7 +182,10 @@
     // Declared 14px and skippable (round 36 README): the type repeats at 16px beside it.
     glyph.appendChild(node("span", "tl-rfile-ext", f.ext || "FILE"));
     const text = node("span", "tl-rfile-text");
-    text.appendChild(node("span", "tl-rfile-name", name));
+    const line = node("span", "tl-rfile-name", name);
+    line.__name = name;
+    names.observe(line);
+    text.appendChild(line);
     const meta = node("span", "tl-rfile-meta", missing ? GONE : (f.meta || ""));
     text.appendChild(meta);
     if(f.library && f.note)text.appendChild(node("span","tl-rfile-note",f.note));
