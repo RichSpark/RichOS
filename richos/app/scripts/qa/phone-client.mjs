@@ -287,8 +287,9 @@ async function main() {
         process.exit(0);
       }
       let pending = '';
+      const words = new TextDecoder();  // a letter of two bytes can come in two chunks
       for await (const chunk of r.body) {
-        pending += Buffer.from(chunk).toString('utf8');
+        pending += words.decode(chunk, { stream: true });
         let end;
         while ((end = pending.indexOf('\n\n')) >= 0) {
           const block = pending.slice(0, end); pending = pending.slice(end + 2);

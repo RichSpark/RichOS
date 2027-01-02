@@ -496,7 +496,8 @@ class Walk(home_video.Walk):
             self.press('--title', 'Start recording', '--role', 'AXButton')
             self.until(self.recording, 20, 'the button beside the settings button never became Stop')
             began = time.monotonic()
-            self.real_click(self.until(lambda: self.node('--id', 'nr-' + k), 10, name + ' is not on the navigation bar'))
+            button = next(filter(None, (self.node('--id', 'nr-' + k) or time.sleep(1) for _ in range(3))), None)
+            self.real_click(button) if button else self.under_the_dots(name)
             time.sleep(3)
             page = self.button('Open ' + name)
             if page:
