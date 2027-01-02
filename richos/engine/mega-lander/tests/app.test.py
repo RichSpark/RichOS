@@ -140,6 +140,8 @@ class DesktopWork(unittest.TestCase):
                     draw(generate=brief, **args)
             make.assert_not_called()
             blocks = draw(generate=brief, references=["one.png"], transparent=True, output="new.png")
+            draw(generate=brief, references=["one.png"], transparent=True, output="new.png")
+            self.assertEqual(make.call_count, 1)
             self.assertEqual(make.call_args.args[:3], (brief, [(".png", png)], True))
             self.assertEqual(pixels.call_args_list[0].args[0], root/"one.png")
             self.assertEqual(blocks[-1]["mimeType"], "image/png")
@@ -155,6 +157,24 @@ class DesktopWork(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Sign in"):
                 draw(generate=brief, output="absent.png")
             self.assertEqual(json.loads(state.read_text())["outcome"], "refused")
+
+    def test_richplace_unconfirmed_image_never_reissued_on_recovery(self):
+        def draw(**args):
+            return self.call("place_draw", dict(obligation_id="fixture-task", **args))
+        root = Path(draw()[0]["text"])
+        def lose_reply(prompt, refs, transparent, active, submitting):
+            submitting("pending")
+            raise self.app.place().place_image.ImageError("interrupted", "timeout")
+        with patch.object(self.app.place().place_image, "generate", side_effect=lose_reply) as submit:
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                draw(generate="unsent or received", output="first.png")
+            for name in ("first.png", "other.png"):
+                with self.assertRaisesRegex(ValueError, "unresolved"):
+                    draw(generate="unsent or received", output=name)
+            self.assertEqual(submit.call_count, 1)
+            self.assertFalse((root/"first.png").exists())
+            self.assertEqual(json.loads(draw(progress=True)[1]["text"])["unconfirmed"][0]["output"], "first.png")
+            self.assertNotIn("unsent or received", "".join(p.read_text() for p in (root/".richplace").rglob("*.json")))
 
     def test_richplace_image_protocol(self):
         bridge = self.app.place().place_image

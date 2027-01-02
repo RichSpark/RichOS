@@ -212,7 +212,8 @@ def attempt(root, method, output, save):
     except Exception as error:
         data["outcome"] = "stopped" if "stopped" in str(error) else "failed"
         if method == "image":
-            data["outcome"] = getattr(error, "outcome", "uncertain")
+            outcome = getattr(error, "outcome", "uncertain")
+            data["outcome"] = outcome if outcome in ("refused", "limit") else "uncertain"
         raise
     else:
         data["outcome"] = "complete"
@@ -231,7 +232,7 @@ def check_method(root, args):
     raise ValueError("Use fast WebGL and omit trace. Only Stan can record a user's explicit slow choice for this output.")
 
 
-def generate(root, args, media, active):
+def generate(root, args, media, active, save):
     prompt = args["generate"]
     transparent = args.get("transparent", False)
     names = args.get("references", [])
@@ -240,7 +241,7 @@ def generate(root, args, media, active):
             or set(args) - {"obligation_id", "generate", "references", "transparent", "output"}):
         raise ValueError("give the image brief, optional project references and a new PNG output")
     out = local(root, args.get("output", ""))
-    if out.suffix.lower() != ".png" or out.exists():
+    if out.suffix.lower() != ".png":
         raise ValueError("use a new PNG name for this image")
     refs = []
     for name in names:
@@ -248,19 +249,44 @@ def generate(root, args, media, active):
         if source.suffix.lower() not in (".jpg", ".jpeg", ".png") or not source.is_file():
             raise ValueError("use PNG or JPEG references from this project")
         refs.append((".png", media.project_pixels(source, active)))
-    data = place_image.generate(prompt, refs, transparent, active)
-    active()
-    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise ValueError("Codex returned no PNG")
-    out = local(root, args["output"])
-    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=out.parent, suffix=".png") as temp:
-        temp.write(data)
-        temp.flush()
-        preview = media.project_pixels(Path(temp.name), active, preview=True)
-        active()
-        # A concurrent maker may have chosen this name while Codex was working.
-        os.link(temp.name, local(root, args["output"]))
+    # A lost reply is not proof that a paid operation failed. Serialize the
+    # request across filenames and save its identity before turn/start.
+    identity = digest(json.dumps([prompt, transparent, [hashlib.sha256(b).hexdigest() for _,b in refs]]))
+    key = "images/" + identity
+    with writing(root, ".richplace/" + key + ".json", active):
+        receipt = read_record(root, key)
+        if receipt:
+            if receipt.get("sha"):
+                existing = local(root, receipt["output"])
+                if existing.is_file() and fingerprint(existing) == receipt["sha"]:
+                    if existing != out and not out.exists():
+                        write(out, existing.read_bytes(), active)
+                    if out.is_file() and fingerprint(out) == receipt["sha"]:
+                        return [{"type":"text", "text":str(out)}, image(media.project_pixels(out, active, preview=True))]
+            raise ValueError("Previous image request unresolved. Check " + receipt["output"] +
+                             " and the saved attempt with Stan. Do not resubmit.")
+        if out.exists():
+            raise ValueError("use a new PNG name for this image")
+        out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        def submitting(thread):
+            persist(root, key, {"output":args["output"], "thread":thread}, save)
+        with attempt(root, "image", args["output"], save):
+            try:
+                data = place_image.generate(prompt, refs, transparent, active, submitting)
+            except place_image.ImageError as error:
+                if error.outcome in ("refused", "limit"):
+                    record(root, key).unlink(missing_ok=True)
+                raise
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("Codex returned no PNG")
+            with tempfile.NamedTemporaryFile(dir=out.parent, suffix=".png") as temp:
+                temp.write(data)
+                temp.flush()
+                preview = media.project_pixels(Path(temp.name), active, preview=True)
+                active()
+                # Never replace another maker's file if it appeared during generation.
+                os.link(temp.name, local(root, args["output"]))
+            persist(root, key, dict(output=args["output"], sha=hashlib.sha256(data).hexdigest()), save)
     return [{"type":"text", "text":str(out)}, image(preview)]
 
 
@@ -391,7 +417,7 @@ def work(root, state, thread, args, media, active, save):
     check_method(root, args)
     if "generate" in args:
         with writing(root, args.get("output", ""), active):
-            return blocks + generate(root, args, media, active)
+            return blocks + generate(root, args, media, active, save)
     if args.get("starter"):
         source = Path(media.__file__).parent / "starter"
         for file in source.glob("*.js"):

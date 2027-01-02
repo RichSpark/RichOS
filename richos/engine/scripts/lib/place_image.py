@@ -59,7 +59,7 @@ def image_config(rpc):
             "mcp_servers": {name: {"enabled": False} for name in servers}}
 
 
-def generate(prompt, references, transparent, active):
+def generate(prompt, references, transparent, active, submitting=None):
     binary = find_codex()
     if not binary:
         raise ImageError(SIGN_IN, "refused")
@@ -92,6 +92,8 @@ def generate(prompt, references, transparent, active):
                 inputs.append({"type": "localImage", "path": str(path)})
             inputs.append({"type": "text", "text": prompt})
             active()
+            if submitting is not None:
+                submitting(thread)
             turn = rpc.request("turn/start", {"threadId": thread, "input": inputs, "effort": "high"}, timeout=60)
             return result(rpc, thread, turn["turn"]["id"])
     except server.Unavailable as error:
