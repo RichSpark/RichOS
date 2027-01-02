@@ -288,9 +288,21 @@ class DesktopWork(unittest.TestCase):
                 draw(scripts=["scene.js"], output="selected-other/b.png", trace={})
             with patch.object(self.app, "assignment_record", side_effect=lambda scope, job:
                     {"user_stop_requested_at_ms":1} if job=="fixture-task" else {"state":"running"}):
+                place = self.app.place()
+                target = place.project(root.parent, "next")
+                place.checkpoint(target, dict(note, brief="New request"), self.app.save)
+                (target/"work").write_text("retain")
+                with self.assertRaisesRegex(ValueError, "without project files"):
+                    draw("next", continue_from="fixture-task")
+                self.assertEqual((target/"work").read_text(), "retain")
+                (target/"work").unlink()
+                with patch.object(place.os, "rename", side_effect=OSError("interrupted copy")):
+                    with self.assertRaisesRegex(OSError, "interrupted copy"):
+                        draw("next", continue_from="fixture-task")
                 draw("next", continue_from="fixture-task")
                 recovered = json.loads(draw("next", progress=True)[1]["text"])
                 self.assertEqual(recovered["checkpoint"]["brief"], "Keep the rug")
+                self.assertEqual(recovered["intake"]["brief"], "New request")
                 self.assertEqual(recovered["attempts"], {"trace":{"complete":1}, "webgl":{"complete":1}})
                 with self.assertRaisesRegex(ValueError, "fast WebGL"):
                     draw("next", scripts=["scene.js"], output="selected/a.png", trace={})

@@ -119,8 +119,13 @@ def continue_project(folder, previous, current, active, save):
     if previous != current and read_record(target, "origin").get("source") == source.name:
         return  # An interrupted acknowledgement must not replace subsequent edits.
     if (previous == current or source.is_symlink() or not source.is_dir()
-            or target.is_symlink() or (target.exists() and (not target.is_dir() or any(target.iterdir())))):
+            or target.is_symlink() or (target.exists() and not target.is_dir())):
         raise ValueError("continue an existing project into a new assignment")
+    # An intake status may have been saved before Stan opened the old job.
+    # No other files may be displaced. Keep the note recoverable even if
+    # interrupted between emptying the destination and publishing the copy.
+    note = record(target, "checkpoint")
+    parked = local(folder, "." + target.name + "-intake")
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         for path in source.rglob("*"):
             active()
@@ -146,9 +151,22 @@ def continue_project(folder, previous, current, active, save):
         saved = read_record(Path(temp), "checkpoint")
         if saved:
             persist(Path(temp), "checkpoint", {**saved, "slow_outputs":[]}, save)
-        persist(Path(temp), "origin", {"source":source.name}, save)
-        active()
-        os.rename(temp, target)
+        with writing(target, ".richplace/checkpoint.json", active):
+            if target.exists() and (set(target.iterdir()) - {note.parent} or
+                    (note.parent.exists() and set(note.parent.iterdir()) - {note})):
+                raise ValueError("continue into a new assignment without project files")
+            origin = {"source":source.name}
+            if note.exists() or parked.exists():
+                origin["intake"] = json.loads((note if note.exists() else parked).read_text())
+                origin["intake"].pop("slow_outputs", None)
+            persist(Path(temp), "origin", origin, save)
+            active()
+            if note.exists():
+                os.replace(note, parked)
+            if note.parent.exists():
+                note.parent.rmdir()
+            os.rename(temp, target)
+            parked.unlink(missing_ok=True)
 
 
 def record(root, name):
@@ -182,13 +200,17 @@ def checkpoint(root, update, save):
             str(Path(item.rstrip("/"))) == item.rstrip("/") and Path(item).parts and
             not Path(item).is_absolute() and ".." not in Path(item).parts for item in slow):
         raise ValueError("name the approved files or specific output folders ending in /")
-    result = {**read_record(root, "checkpoint"), **update, "at_ms":int(time.time()*1000)}
-    persist(root, "checkpoint", result, save)
-    return result
+    with writing(root, ".richplace/checkpoint.json", lambda: None):
+        result = {**read_record(root, "checkpoint"), **update, "at_ms":int(time.time()*1000)}
+        persist(root, "checkpoint", result, save)
+        return result
 
 
 def progress(root):
     summary = {"checkpoint": read_record(root, "checkpoint"), "attempts":{}, "unconfirmed":[]}
+    origin = read_record(root, "origin")
+    if "intake" in origin:
+        summary["intake"] = origin["intake"]
     folder = record(root, "attempts/index").parent
     for path in folder.glob("*.json"):
         event = read_record(root, "attempts/" + path.stem)
