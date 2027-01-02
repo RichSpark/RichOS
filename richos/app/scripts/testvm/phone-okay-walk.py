@@ -4,7 +4,7 @@
 Run by run-walk.py, which holds one guest for this run only and removes it:
 
   run-walk.py --bundle ZIP --home EMPTY_DIR --engine ENGINE --report REPORT -- \\
-      phone-okay-walk.py --out DIR --expect-sha SHA [--steps pair,today,chats,no-chat,new-chat,mid-answer,once,time,always,stop]
+      phone-okay-walk.py --out DIR --expect-sha SHA [--steps pair,today,chats,no-chat,new-chat,mid-answer,once,time,always,stop,long-chat,share]
 
 The Mac's side of design rounds 172 (version B) and 174 (docs/architecture/phone-chats-and-jobs.md), asked
 of the real app with a headless phone paired over RichConnect for RichOS (qa/phone-client.mjs). Nothing is
@@ -28,6 +28,10 @@ pressed on the Mac after the pairing but macOS's own question about reading the 
   always    after that minute the next job asks again: Always allow
   stop      the next job has no card. The connection is cut and opened again while it runs: the hello
             has the job. A Stop kept for another job stops nothing; Stop for this one ends it and the Mac says so
+  long-chat a chat of more than 200 rows (many-chats.py) is opened: its newest 100 rows come and that there are
+            more; the older ones come page after page, none missing, none twice, in the order the whole chat has
+  share     a file shared to the chat (phone-client.mjs share), and the same share sent again as a phone that
+            never heard the answer does: one message and one file on the Mac. Rich has read it
 
 Every answer of the Mac is kept in --out (rows.json). Exit 0 when nothing was wrong. The Mac's public
 address is removed again at the end and run-walk.py quits the app and deletes the guest.
@@ -47,7 +51,7 @@ jobs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(jobs)
 guest, StepFailed, mobile = jobs.guest, jobs.StepFailed, jobs.mobile
 
-STEPS = ['pair', 'today', 'chats', 'no-chat', 'new-chat', 'mid-answer', 'once', 'time', 'always', 'stop']
+STEPS = ['pair', 'today', 'chats', 'no-chat', 'new-chat', 'mid-answer', 'once', 'time', 'always', 'stop', 'long-chat', 'share']
 SECOND = ('lumen-oak', 'Lumen & Oak')
 RUNNING = ('starting', 'working', 'waiting', 'question', 'second_okay', 'paused')
 JOB = 'On my Mac, open the Wikipedia page of %s in a new Incognito window in Chrome and save me one picture of it.'
@@ -344,6 +348,67 @@ class PhoneOkayWalk(jobs.JobWalk):
                                     not (stopped.get('status') == 200 and stopped['body'].get('stopped') is True) and 'the Mac did not say stopped',
                                     row['hello_after'] != 'stopped' and 'the job does not say stopped',
                                     not row['mac_stop_button_gone'] and 'Rich still has the pointer') if w]
+
+    def history(self, query):
+        """The `hello` or the page QUERY brings, with its messages."""
+        code, lines, err = self.client('watch', '--query', query, '--timeout', '60', '--rows', *([] if 'before=' in query else ['--until', 'hello']))
+        if not lines or 'data' not in lines[0]:
+            raise StepFailed('the phone got no messages for %s: %s' % (query, err))
+        return lines[0]['data']
+
+    def long_chat(self, row):
+        import relaunch
+        relaunch.quit_app(self.vm)
+        self.push(HERE / 'many-chats.py', 'site/many-chats.py')
+        row['made'] = json.loads(guest(self.vm, '/usr/bin/python3 %s/many-chats.py %s --thread %s --count 1 --turns 110' % (
+            shlex.quote(self.site), shlex.quote(self.app_data() + '/conversation-ledger.jsonl'), self.chat), 60))
+        self.start()
+        print(self.after_relaunch(), flush=True)
+        made = [r['thread_id'] for r in self.ledger() if r.get('event') == 'ThreadCreated' and r.get('title') == 'Older chat 001'][0]
+        began = time.monotonic()
+        if self.wait_until(lambda: self.client('watch', '--query', 'thread_id=' + made, '--timeout', '15', '--until', 'hello')[0] == 0, 120) is None:
+            raise StepFailed('the phone did not reach the Mac again after RichOS was opened again')
+        row['phone_back_after_s'] = round(time.monotonic() - began, 1)
+        whole = [m['id'] for m in self.history('thread_id=' + made)['messages']]
+        began = time.monotonic()
+        opening = self.history('thread_id=%s&hello_limit=100' % made)
+        row['opened_in_s'] = round(time.monotonic() - began, 1)
+        row['cursors'] = [opening['messages'][0].get('cursor'), opening['messages'][-1].get('cursor'), opening.get('latest_cursor')]
+        have, pages, more = [m['id'] for m in opening['messages']], [], opening.get('more')
+        first = opening['messages'][0]['cursor']
+        while more and len(pages) < 20:
+            page = self.history('thread_id=%s&before=%d&limit=40' % (made, first))
+            pages.append(len(page['messages']))
+            if not page['messages']:
+                break
+            have, first, more = [m['id'] for m in page['messages']] + have, page['messages'][0]['cursor'], page.get('more', len(page['messages']) == 40)
+        row.update(rows_of_the_chat=len(whole), opened_with=len(opening['messages']), said_more=opening.get('more'), pages=pages)
+        return [w for w in (len(whole) <= 200 and 'the chat is not long enough: %d rows' % len(whole),
+                            [m['id'] for m in opening['messages']] != whole[-100:] and 'the chat does not open at its newest 100 messages',
+                            opening.get('more') is not True and 'the phone is not told of older messages',
+                            have != whole and 'the pages together are not the chat: %d rows, %d of them different, of %d' % (len(have), len(set(have)), len(whole))) if w]
+
+    def share(self, row):
+        file = self.out / 'Market stand.txt'
+        file.write_text('Market stand\nThe stand is number 47 and opens at 8:15.\n')
+        text, id = 'Which number does our stand have? Just the number, from this file.', 'okay-walk-share-%d' % int(time.time())
+        ask = ('share', '--thread', self.chat, '--file', file, '--type', 'text/plain', '--text', text, '--id', id)
+        row['first'] = (self.client(*ask)[1] or [{}])[-1]
+        row['again'] = (self.client(*ask)[1] or [{}])[-1]
+        mine = lambda: [r for r in self.ledger() if r.get('event') == 'PromptReceived' and text in str(r.get('text'))]
+        said = lambda: [m for m in self.history('thread_id=' + self.chat)['messages'] if m['role'] == 'rich' and m['complete'] and '47' in (m.get('text') or '')]
+        row['answered_after_s'] = self.wait_until(said, 240)
+        time.sleep(20)  # a second copy would have come by now
+        row['times_received'], row['answers'] = len(mine()), [m['text'] for m in said()]
+        row['in_the_phones_chat'] = [[m['role'], m['kind'], (m.get('file') or {}).get('name'), m.get('text')] for m in self.history('thread_id=' + self.chat)['messages'][-4:]]
+        row['files_on_the_mac'] = guest(self.vm, 'find %s -type f -name "Market*"' % shlex.quote(self.app_data() + '/attachments')).splitlines()
+        self.front()
+        self.shot('share-mac.png')
+        return [w for w in (not row['first'].get('ok') and 'the Mac did not take the file: %s' % row['first'],
+                            ((row['again'].get('message') or {}).get('body') or {}).get('duplicate') is not True and 'the same share again was not known: %s' % row['again'],
+                            row['times_received'] != 1 and 'the share came %d times' % row['times_received'],
+                            len(row['files_on_the_mac']) != 1 and 'the file lies on the Mac %d times' % len(row['files_on_the_mac']),
+                            row['answered_after_s'] is None and 'Rich did not answer from the file') if w]
 
     def run(self, step):
         row = {'step': step}

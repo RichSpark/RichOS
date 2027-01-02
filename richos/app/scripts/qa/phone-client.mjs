@@ -17,13 +17,16 @@
 //   phone-client.mjs foreign --state FILE --origin https://other-host:8443
 //   phone-client.mjs post    --state FILE --body JSON
 //   phone-client.mjs fetch   --state FILE --query QUERY [--out FILE]
+//   phone-client.mjs share   --state FILE --thread CHAT --file PATH --type MEDIA/TYPE [--text TEXT] [--id CLIENT_ID]
 //   phone-client.mjs watch   --state FILE [--query QUERY] [--timeout SECONDS] [--until EVENT[:KEY=VALUE]] [--rows]
 //
 // `post`, `fetch` and `watch` are the paired phone's own signed requests for what the
 // preserved client does not draw yet (chats, companies and the job on the Mac:
 // docs/architecture/phone-chats-and-jobs.md). `post` sends one JSON body to /api/messages and
 // prints the status and the answer. `fetch` is GET /api/messages?QUERY (a file or its small
-// picture). `watch` opens the stream with QUERY and prints every frame as one JSON line, a
+// picture). `share` sends one file to a chat as the phones' share screens do: the file's own signed
+// upload, then the message that names it. The same --id again is the same share sent a second time, as
+// a phone that never heard the answer does. `watch` opens the stream with QUERY and prints every frame as one JSON line, a
 // `hello` without its messages, until the timeout or until a frame named EVENT whose data
 // holds KEY=VALUE (a dotted key such as `job.state=stopped`) arrives: exit 1 when it never did.
 // With --rows a `hello` keeps its messages. A QUERY with `before=` is answered with a page
@@ -48,10 +51,10 @@ import { createRequire } from 'node:module';
 import { createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, openSync, closeSync, chmodSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const HELP = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
-  .slice(1, 46).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
+  .slice(1, 49).map(l => l.replace(/^\/\/ ?/, '')).join('\n');
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOBILE = join(HERE, '..', '..', '..', 'mobile');
 
@@ -207,7 +210,11 @@ async function main() {
     process.exit(accepted ? 1 : 0);
   }
 
-  if (['post', 'fetch', 'watch'].includes(cmd)) {
+  if (['post', 'fetch', 'share', 'watch'].includes(cmd)) {
+    if (cmd === 'share') {
+      if (!o.thread || !o.file || !o.type) die(2, 'share needs --thread CHAT, --file PATH and --type such as application/pdf');
+      if (!existsSync(o.file)) die(2, `no file at ${o.file}`);
+    }
     const s = loadState(o.state, false);
     const deviceId = s.disk?.api?.deviceId, origin = s.disk?.api?.apiBase;
     if (!deviceId || !origin) die(2, 'this phone state has no paired Mac; pair and confirm it first');
@@ -230,6 +237,21 @@ async function main() {
       let body = text; try { body = JSON.parse(text); } catch { /* not JSON: printed as it came */ }
       console.log(JSON.stringify({ ok: r.status === 200, status: r.status, body }));
       process.exit(r.status === 200 ? 0 : 1);
+    }
+    if (cmd === 'share') {
+      const bytes = readFileSync(o.file), id = o.id || 'qa-share-' + Date.now();
+      const post = async (path, type, body) => {
+        const r = await fetch(origin + path, { method: 'POST', body, signal: AbortSignal.timeout(timeout * 1000),
+          headers: { 'Content-Type': type, Authorization: authorization('POST', path, body) } });
+        const text = await r.text();
+        try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+      };
+      const upload = await post(`/api/messages?kind=attachment&client_id=${encodeURIComponent(id)}&attachment_id=${encodeURIComponent(id + '-file')}&name=${encodeURIComponent(basename(o.file))}`, o.type, bytes);
+      const message = upload.status === 200 ? await post('/api/messages', 'application/json', Buffer.from(JSON.stringify({ client_id: id, thread_id: o.thread, kind: 'attachments', text: o.text || '',
+        attachments: [{ id: id + '-file', sha256: createHash('sha256').update(bytes).digest('hex') }] }))) : null;
+      const ok = message?.status === 200;
+      console.log(JSON.stringify({ ok, id, upload, message }));
+      process.exit(ok ? 0 : 1);
     }
     if (cmd === 'fetch') {
       if (!o.query) die(2, 'fetch needs --query, such as kind=file&file_id=ID&thread_id=CHAT&preview=1');
