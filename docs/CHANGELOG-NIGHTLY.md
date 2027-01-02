@@ -2,6 +2,19 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.4.2-nightly.20270102.196
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.2-nightly.20270102.196)
+
+- Added pausing a RichPlace project: tell Rich to pause it and it stays paused, even after you quit RichOS, while your other jobs go on; ask him in the same chat to show you what is finished so far or to go on with it
+- Improved going on with a RichPlace project that was interrupted, for example because RichOS quit: finished pictures and film parts are checked and used again instead of being made a second time
+- Improved what Rich can tell you while a RichPlace project is running: what his team is doing now, what has been checked and what comes next
+- Improved long file names on the cards of Rich's files in a chat: a name that does not fit is now cut in the middle, the way the Finder does it, so you can tell apart two files whose names differ only at the end
+- Fixed RichPlace dropping its opening questions when you chose to go on despite a usage warning; Rich still asks you the ones that are open
+- Fixed some pictures of a large RichPlace project not reaching you in the chat: you now get the best ones as separate files and all of them together in one ZIP file
+- [technical] Changed RichPlace to refuse its slower rendering unless your choice of it is noted for that picture or film
+- [technical] Fixed research notes, briefs and plans slipping into a commit to a repository marked public when the command was long or a folder name in it contained the letter n
+
 ## 1.4.2-nightly.20270102.195
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.4.2-nightly.20270102.195)
