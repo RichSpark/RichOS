@@ -97,8 +97,9 @@ fn within_cap(bytes: Vec<u8>) -> Option<Vec<u8>> {
     None
 }
 
+/// Reachable by `examples/window_picture_probe.rs`, which pictures a real web view with it.
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use crate::dictation::appkit::{NSPoint, NSRect};
     use objc2::msg_send;
     use objc2::rc::Retained;
@@ -151,8 +152,7 @@ mod mac {
         if view.is_null() {
             return None;
         }
-        // SAFETY: the window and view are live on the main thread. Use the view's own
-        // coordinate system so the pointer scales with the snapshot.
+        // SAFETY: the window and view are live on the main thread.
         unsafe {
             let window: *mut AnyObject = msg_send![view, window];
             if window.is_null() {
@@ -162,16 +162,28 @@ mod mac {
             if !key {
                 return None;
             }
-            let bounds: NSRect = msg_send![view, bounds];
             let mouse: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
-            let point: NSPoint = msg_send![view, convertPoint: mouse, fromView: std::ptr::null::<AnyObject>()];
+            Some(place_in_picture(view, mouse))
+        }
+    }
+
+    /// Where a point of the window is in the view's picture, as fractions of its width and height
+    /// from the top left. Not a number for a point outside it.
+    ///
+    /// # Safety
+    /// `view` is a live WKWebView, and this is the main thread.
+    pub unsafe fn place_in_picture(view: *mut AnyObject, in_window: NSPoint) -> (f32, f32) {
+        // SAFETY: documented NSView methods, under this function's own contract.
+        unsafe {
+            let bounds: NSRect = msg_send![view, bounds];
+            let point: NSPoint = msg_send![view, convertPoint: in_window, fromView: std::ptr::null::<AnyObject>()];
             let flipped: bool = msg_send![view, isFlipped];
             let x = (point.x - bounds.origin.x) / bounds.size.width;
             let y = (point.y - bounds.origin.y) / bounds.size.height;
             if (0. ..1.).contains(&x) && (0. ..1.).contains(&y) {
-                Some((x as f32, if flipped { y } else { 1. - y } as f32))
+                (x as f32, if flipped { y } else { 1. - y } as f32)
             } else {
-                Some((f32::NAN, f32::NAN))
+                (f32::NAN, f32::NAN)
             }
         }
     }
