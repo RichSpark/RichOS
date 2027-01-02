@@ -121,6 +121,11 @@ print(relaunch(sys.argv[1], environment={'RICHOS_CLAUDE_BIN': '/Users/admin/fill
 PY
 
 # ---- a company and a conversation, as a first run makes them ----
+# The app opens on its home screen; the conversation, with its first questions, is behind Talk to Rich.
+for _ in $(seq 1 20); do
+  "$T/ax.sh" "$VM" click --id home-enter --first >/dev/null 2>&1 && break
+  sleep 3
+done
 wait_text 'Not now' 20 || true
 for _ in 1 2 3; do
   "$T/ax.sh" "$VM" find --title 'Add this company' --first >/dev/null 2>&1 && break

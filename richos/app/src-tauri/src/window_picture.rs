@@ -11,6 +11,10 @@
 //! Bust a bug gives one picture to the user's own `claude` as an image block on standard input.
 //! Make a video composites pictures of the focused RichCleaner webview into its video canvas.
 //! Both use in-memory JPEGs at quality 0.6.
+//!
+//! The picture is the page, not the whole view: RichOS's windows lay the view out under the title
+//! bar and WebKit starts the page below it, so a picture of the whole view ends with an empty
+//! strip as high as the title bar (`mac::page_area`).
 
 use std::time::Duration;
 
@@ -56,7 +60,7 @@ pub fn take(window: &tauri::WebviewWindow) -> Option<Vec<u8>> {
     }
 }
 
-/// The focused window's content as two little-endian cursor coordinates followed by a JPEG.
+/// The focused window's page as two little-endian cursor coordinates followed by a JPEG.
 /// An unfocused window returns no frame. Give each request a deadline that can't stall the movie.
 pub async fn take_focused(window: &tauri::WebviewWindow) -> Result<Option<Vec<u8>>, ()> {
     #[cfg(target_os = "macos")]
@@ -97,9 +101,10 @@ fn within_cap(bytes: Vec<u8>) -> Option<Vec<u8>> {
     None
 }
 
+/// Reachable by `examples/window_picture_probe.rs`, which pictures a real web view with it.
 #[cfg(target_os = "macos")]
-mod mac {
-    use crate::dictation::appkit::{NSPoint, NSRect};
+pub(crate) mod mac {
+    use crate::dictation::appkit::{NSPoint, NSRect, NSSize};
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
@@ -131,17 +136,44 @@ mod mac {
         // SAFETY: documented WebKit and Foundation methods, called on the main thread with
         // the view Tauri supplied. WebKit copies the block it is given.
         unsafe {
-            let configuration: Option<Retained<AnyObject>> = width.and_then(|limit| {
-                let class = AnyClass::get(c"WKSnapshotConfiguration")?;
-                let numbers = AnyClass::get(c"NSNumber")?;
+            let configuration: Option<Retained<AnyObject>> = AnyClass::get(c"WKSnapshotConfiguration").map(|class| {
                 let configuration: Retained<AnyObject> = msg_send![class, new];
-                let bounds: NSRect = msg_send![view, bounds];
-                let number: *mut AnyObject = msg_send![numbers, numberWithDouble: bounds.size.width.clamp(1., limit)];
-                let () = msg_send![&*configuration, setSnapshotWidth: number];
-                Some(configuration)
+                let page = page_area(view).size;
+                // WebKit draws the page from the picture's first row, whatever lies over the view.
+                let () = msg_send![&*configuration, setRect: NSRect { origin: NSPoint::default(), size: page }];
+                if let (Some(limit), Some(numbers)) = (width, AnyClass::get(c"NSNumber")) {
+                    let number: *mut AnyObject = msg_send![numbers, numberWithDouble: page.width.clamp(1., limit)];
+                    let () = msg_send![&*configuration, setSnapshotWidth: number];
+                }
+                configuration
             });
             let config = configuration.as_deref().map_or(std::ptr::null(), std::ptr::from_ref);
             let () = msg_send![view, takeSnapshotWithConfiguration: config, completionHandler: &*block];
+        }
+    }
+
+    /// The part of the view its page fills: all of it but what lies under the window's title bar,
+    /// which is nothing in full screen. The Git pane is placed by the same area
+    /// (`OutputGitHost.swift`, `viewport`).
+    ///
+    /// # Safety
+    /// `view` is a live WKWebView, and this is the main thread.
+    unsafe fn page_area(view: *mut AnyObject) -> NSRect {
+        // SAFETY: documented NSView and NSWindow methods, under this function's own contract.
+        unsafe {
+            let bounds: NSRect = msg_send![view, bounds];
+            let window: *mut AnyObject = msg_send![view, window];
+            if window.is_null() {
+                return bounds;
+            }
+            let clear: NSRect = msg_send![window, contentLayoutRect];
+            let clear: NSRect = msg_send![view, convertRect: clear, fromView: std::ptr::null::<AnyObject>()];
+            // A WKWebView counts from its top, so the title bar covers the rows before `clear`.
+            let covered = (clear.origin.y - bounds.origin.y).clamp(0., bounds.size.height);
+            NSRect {
+                origin: NSPoint { x: bounds.origin.x, y: bounds.origin.y + covered },
+                size: NSSize { width: bounds.size.width, height: bounds.size.height - covered },
+            }
         }
     }
 
@@ -151,8 +183,7 @@ mod mac {
         if view.is_null() {
             return None;
         }
-        // SAFETY: the window and view are live on the main thread. Use the view's own
-        // coordinate system so the pointer scales with the snapshot.
+        // SAFETY: the window and view are live on the main thread.
         unsafe {
             let window: *mut AnyObject = msg_send![view, window];
             if window.is_null() {
@@ -162,16 +193,27 @@ mod mac {
             if !key {
                 return None;
             }
-            let bounds: NSRect = msg_send![view, bounds];
             let mouse: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
-            let point: NSPoint = msg_send![view, convertPoint: mouse, fromView: std::ptr::null::<AnyObject>()];
-            let flipped: bool = msg_send![view, isFlipped];
-            let x = (point.x - bounds.origin.x) / bounds.size.width;
-            let y = (point.y - bounds.origin.y) / bounds.size.height;
+            Some(place_in_picture(view, mouse))
+        }
+    }
+
+    /// Where a point of the window is in the view's picture, as fractions of its width and height
+    /// from the top left. Not a number for a point outside it.
+    ///
+    /// # Safety
+    /// `view` is a live WKWebView, and this is the main thread.
+    pub unsafe fn place_in_picture(view: *mut AnyObject, in_window: NSPoint) -> (f32, f32) {
+        // SAFETY: documented NSView methods, under this function's own contract.
+        unsafe {
+            let page = page_area(view);
+            let point: NSPoint = msg_send![view, convertPoint: in_window, fromView: std::ptr::null::<AnyObject>()];
+            let x = (point.x - page.origin.x) / page.size.width;
+            let y = (point.y - page.origin.y) / page.size.height;
             if (0. ..1.).contains(&x) && (0. ..1.).contains(&y) {
-                Some((x as f32, if flipped { y } else { 1. - y } as f32))
+                (x as f32, y as f32)
             } else {
-                Some((f32::NAN, f32::NAN))
+                (f32::NAN, f32::NAN)
             }
         }
     }

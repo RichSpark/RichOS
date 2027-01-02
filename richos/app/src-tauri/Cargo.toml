@@ -290,6 +290,13 @@ test = true
 name = "context_menu_probe"
 path = "examples/context_menu_probe.rs"
 
+# A WINDOW'S PICTURE (src/window_picture.rs) for Make a video and Bust a bug: this Mac's own
+# WebKit, in a window never put on screen. Run by scripts/window-picture-probe.test.sh; its own
+# `main`, as above.
+[[example]]
+name = "window_picture_probe"
+path = "examples/window_picture_probe.rs"
+
 [dev-dependencies]
 # `tauri::test`'s mock runtime, for `src/command_rule_tests.rs`: commands dispatched through
 # Tauri's real IPC path in a unit test. The `test` feature is `test = []` in tauri 2.11.5's
